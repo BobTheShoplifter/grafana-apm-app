@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.29.0
+
+### Features
+
+* an endpoint page for each inbound endpoint and message consumer, opened from the Server tab:
+  requests and errors, errors by status code, latency percentiles and max, the share of time
+  spent in each database, cache, HTTP host or queue it calls, callers and calls on a dependency
+  map, per-version charts and table, error groups with their newest message and trace, a span
+  summary, a sampled trace scatter, and the newest requests with a latency breakdown each.
+  Everything but the scatter and the request list is computed from every span (TraceQL metrics),
+  so Tempo's local-blocks processor needs `filter_server_spans: false` and `flush_to_storage: true`.
+
 ## 0.28.0
 
 ### Features
