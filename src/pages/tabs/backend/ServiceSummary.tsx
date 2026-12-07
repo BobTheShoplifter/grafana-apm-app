@@ -25,6 +25,8 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatMs } from '../../endpoint/format';
+import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
+import { useWeekComparison } from '../../endpoint/weekComparison';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
 
 interface Props {
@@ -57,13 +59,18 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     [namespace, service, fromMs, toMs, tracesUid, traceStatus],
     { skip: !tracesUid }
   );
+  const shape = useTrafficShape({ namespace, service, fromMs, toMs, tracesUid, environment });
+  const week = useWeekComparison({ namespace, service, environment });
 
   const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
   const input = useMemo(
     () => ({ sel, tracesUid, service, from, to, subject: 'the service' }),
     [sel, tracesUid, service, from, to]
   );
-  const summaryScene = useMemo(() => (tracesUid ? buildSummaryScene(input) : null), [input, tracesUid]);
+  const summaryScene = useMemo(
+    () => (tracesUid && week.ready ? buildSummaryScene({ ...input, comparison: week.comparison }) : null),
+    [input, tracesUid, week]
+  );
   const topScene = useMemo(() => (tracesUid ? buildTopEndpointsScene(input) : null), [input, tracesUid]);
   const versionScene = useMemo(() => (tracesUid ? buildVersionScene(input) : null), [input, tracesUid]);
 
@@ -102,8 +109,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
             <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
           </div>
         )}
+        <WeekChange shape={shape.data} />
         {summaryScene && <summaryScene.Component model={summaryScene} />}
       </Section>
+
+      <TrafficShapeSections shape={shape} />
 
       <Section title="Endpoints" icon="list-ul">
         {topScene && <topScene.Component model={topScene} />}

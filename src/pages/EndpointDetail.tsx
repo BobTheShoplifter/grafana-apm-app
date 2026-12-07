@@ -26,6 +26,8 @@ import { DownstreamTable, ErrorGroups, SpanSummary, VersionsTable } from './endp
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatMs } from './endpoint/format';
+import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
+import { useWeekComparison } from './endpoint/weekComparison';
 
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
@@ -74,11 +76,19 @@ function EndpointDetail() {
     [namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus],
     { skip: !name || !tracesUid }
   );
+  const shape = useTrafficShape(
+    { namespace, service, name, kind, fromMs, toMs, tracesUid, environment: envFilter },
+    !name
+  );
+  const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
   const summaryScene = useMemo(
-    () => (tracesUid && name ? buildSummaryScene({ sel, tracesUid, service, from, to }) : null),
-    [sel, tracesUid, service, name, from, to]
+    () =>
+      tracesUid && name && week.ready
+        ? buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison })
+        : null,
+    [sel, tracesUid, service, name, from, to, week]
   );
   const versionScene = useMemo(
     () => (tracesUid && name ? buildVersionScene({ sel, tracesUid, service, from, to }) : null),
@@ -162,10 +172,13 @@ function EndpointDetail() {
             </>
           ) : null}
         </div>
+        <WeekChange shape={shape.data} />
 
         <Section title="Endpoint summary" icon="chart-line">
           {summaryScene && <summaryScene.Component model={summaryScene} />}
         </Section>
+
+        <TrafficShapeSections shape={shape} />
 
         <Section title="Dependencies" icon="sitemap">
           {!d && <SectionLoading loading={detail.loading} />}

@@ -15,6 +15,14 @@ import { DashboardCursorSync, GraphDrawStyle, StackingMode } from '@grafana/sche
 import { map } from 'rxjs';
 import { traceDrawerData } from '../../components/TraceDrawer/traceDrawerData';
 import { EndpointKind } from '../../api/client';
+import {
+  LATENCY_COMPARISON_NOTE,
+  REQUESTS_COMPARISON_NOTE,
+  WeekComparison,
+  addWeekComparison,
+  comparisonName,
+  withComparisonStyle,
+} from './weekComparison';
 
 /**
  * The endpoint page's charts. Every one is a TraceQL metrics query on the traces datasource,
@@ -268,6 +276,8 @@ export interface EndpointSceneInput {
   to: string;
   /** What the requests are: "this endpoint" (default) or "the service". */
   subject?: string;
+  /** Lines for the same time a week earlier, from span metrics (weekComparison.ts). */
+  comparison?: WeekComparison;
 }
 
 /** Requests and errors, errors by status code, latency percentiles, % of time spent. */
@@ -278,6 +288,7 @@ export function buildSummaryScene({
   from,
   to,
   subject = 'this endpoint',
+  comparison,
 }: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
   const rErr = `{${sel.ep} && status=error}`;
@@ -286,11 +297,13 @@ export function buildSummaryScene({
     tempoQuery('A', `{${sel.ep} && status!=error} | rate()`),
     tempoQuery('B', `${rErr} | rate() by (status)`),
   ]);
+  addWeekComparison(requests, comparison, 'requests');
   const errorsByCode = runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (span.http.response.status_code)`)]);
   const latency = runner(tracesUid, [
     tempoQuery('A', `${r} | quantile_over_time(span:duration, .5, .75, .9, .95, .99)`),
     tempoQuery('B', `${r} | max_over_time(span:duration)`),
   ]);
+  addWeekComparison(latency, comparison, 'latency');
   const share = runner(
     tracesUid,
     [
@@ -316,11 +329,15 @@ export function buildSummaryScene({
             height: 230,
             body: bars()
               .setTitle('Requests and errors')
-              .setDescription(`Every request to ${subject}, counted from all spans in the window.`)
-              .setData(transformed(requests, [named((l) => (isErrorSeries(l) ? 'Errors' : 'Requests'))]))
+              .setDescription(
+                `Every request to ${subject}, counted from all spans in the window.${comparison ? REQUESTS_COMPARISON_NOTE : ''}`
+              )
+              .setData(
+                transformed(requests, [named((l) => comparisonName(l) ?? (isErrorSeries(l) ? 'Errors' : 'Requests'))])
+              )
               .setUnit('reqps')
               .setOverrides((b) =>
-                b
+                withComparisonStyle(b)
                   .matchFieldsWithName('Requests')
                   .overrideColor(fixedColor('blue'))
                   .matchFieldsWithName('Errors')
@@ -347,12 +364,16 @@ export function buildSummaryScene({
             height: 250,
             body: PanelBuilders.timeseries()
               .setTitle('Latency')
-              .setDescription('Percentiles of every request in each interval, and the slowest one (max).')
-              .setData(transformed(latency, [named(latencyName)]))
+              .setDescription(
+                `Percentiles of every request in each interval, and the slowest one (max).${comparison ? LATENCY_COMPARISON_NOTE : ''}`
+              )
+              .setData(transformed(latency, [named((l) => comparisonName(l) ?? latencyName(l))]))
               .setUnit('s')
               .setCustomFieldConfig('fillOpacity', 0)
               .setOverrides((b) =>
-                b.matchFieldsWithName('max').overrideCustomFieldConfig('lineStyle', { fill: 'dash', dash: [4, 4] })
+                withComparisonStyle(b)
+                  .matchFieldsWithName('max')
+                  .overrideCustomFieldConfig('lineStyle', { fill: 'dash', dash: [4, 4] })
               )
               .build(),
           }),
