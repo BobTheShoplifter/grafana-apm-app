@@ -8,6 +8,9 @@ import {
   outboundSelector,
   peerName,
   percentileName,
+  rollingShareBuckets,
+  rollingShareWindow,
+  shareWindowNote,
   timeShareFrames,
   topSeries,
   traceQLString,
@@ -92,17 +95,21 @@ describe('series names without refIds', () => {
   });
 });
 
+const MIN = 60_000;
+
+/** n buckets a minute apart from t=0. */
+function minutes(values: number[]): Array<[number, number]> {
+  return values.map((v, i) => [i * MIN, v]);
+}
+
+const db = { 'span.db.system': '"mysql"', 'span.server.address': '"db1"', 'span.messaging.system': 'nil' };
+const values = (f: DataFrame) => f.fields[1].values as number[];
+
 describe('timeShareFrames', () => {
-  it('splits each bucket into the service itself and its calls', () => {
+  it('splits the requests into the service itself and its calls', () => {
     const frames = [
-      frame('A', {}, [
-        [1000, 10],
-        [2000, 4],
-      ]),
-      frame('B', { 'span.db.system': '"mysql"', 'span.server.address': '"db1"', 'span.messaging.system': 'nil' }, [
-        [1000, 4],
-        [2000, 1],
-      ]),
+      frame('A', {}, [[1000, 10]]),
+      frame('B', db, [[1000, 4]]),
       frame(
         'B',
         { 'span.db.system': 'nil', 'span.server.address': '"geo.example.com"', 'span.messaging.system': 'nil' },
@@ -111,10 +118,50 @@ describe('timeShareFrames', () => {
     ];
     const out = timeShareFrames(frames, 'api');
     expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['api', 'mysql · db1', 'geo.example.com']);
-    expect(out[0].fields[1].values).toEqual([50, 75]);
-    expect(out[1].fields[1].values).toEqual([40, 25]);
-    expect(out[2].fields[1].values).toEqual([10, 0]);
+    expect(out.map((f) => values(f)[0])).toEqual([50, 40, 10]);
     expect(out[0].fields[1].config.unit).toBe('percent');
+  });
+
+  it('leaves a steady split unchanged', () => {
+    const out = timeShareFrames(
+      [frame('A', {}, minutes(Array(12).fill(10))), frame('B', db, minutes(Array(12).fill(4)))],
+      'api'
+    );
+    expect(values(out[0])).toEqual(Array(12).fill(60));
+    expect(values(out[1])).toEqual(Array(12).fill(40));
+  });
+
+  it('spreads one slow call over the rolling window instead of a 0-100% jump', () => {
+    const calls = Array(14).fill(0);
+    calls[6] = 10; // one minute where the database took all the time
+    const out = timeShareFrames([frame('A', {}, minutes(Array(14).fill(10))), frame('B', db, minutes(calls))], 'api');
+    // 10 of the 50 request-seconds in each of the 5 windows that hold minute 6: 20%, not 100%.
+    expect(values(out[1])).toEqual([0, 0, 0, 0, 0, 0, 20, 20, 20, 20, 20, 0, 0, 0]);
+    expect(values(out[0])).toEqual([100, 100, 100, 100, 100, 100, 80, 80, 80, 80, 80, 100, 100, 100]);
+  });
+
+  it('weighs the window by traffic, not by bucket', () => {
+    // 50% of a busy minute and 100% of a quiet one: 51/101 of the time, not the 75% average.
+    const out = timeShareFrames([frame('A', {}, minutes([100, 1])), frame('B', db, minutes([50, 1]))], 'api');
+    expect(values(out[1])[1]).toBeCloseTo((51 / 101) * 100);
+  });
+
+  it('sums at least 5 buckets and at least 5 minutes', () => {
+    expect(rollingShareBuckets(MIN)).toBe(5);
+    expect(rollingShareBuckets(10_000)).toBe(30);
+    expect(rollingShareBuckets(6 * 3600_000)).toBe(5);
+    expect(rollingShareWindow(MIN)).toBe('5-minute');
+    expect(rollingShareWindow(15_000)).toBe('5-minute');
+    expect(rollingShareWindow(6 * MIN)).toBe('30-minute');
+    expect(rollingShareWindow(30 * MIN)).toBe('3-hour');
+    expect(shareWindowNote(3600_000)).toMatch(/^5-minute rolling share/);
+    // A 10-second bucket width: the window spans 30 of them.
+    const tenSec = (v: number[]) => v.map((x, i): [number, number] => [i * 10_000, x]);
+    const calls = Array(40).fill(0);
+    calls[0] = 30;
+    const out = timeShareFrames([frame('A', {}, tenSec(Array(40).fill(30))), frame('B', db, tenSec(calls))], 'api');
+    expect(values(out[1])[29]).toBeCloseTo((30 / 900) * 100);
+    expect(values(out[1])[30]).toBe(0);
   });
 
   it('scales parallel calls that add up to more than the request to 100%', () => {
@@ -124,15 +171,15 @@ describe('timeShareFrames', () => {
       frame('B', { 'span.server.address': '"b"' }, [[1000, 1]]),
     ];
     const out = timeShareFrames(frames, 'api');
-    const total = out.reduce((s, f) => s + (f.fields[1].values[0] as number), 0);
-    expect(out[0].fields[1].values).toEqual([0]);
+    const total = out.reduce((s, f) => s + values(f)[0], 0);
+    expect(values(out[0])).toEqual([0]);
     expect(total).toBeCloseTo(100);
   });
 
   it('returns only the service when there are no calls', () => {
     const out = timeShareFrames([frame('A', {}, [[1000, 2]])], 'api');
     expect(out).toHaveLength(1);
-    expect(out[0].fields[1].values).toEqual([100]);
+    expect(values(out[0])).toEqual([100]);
   });
 });
 

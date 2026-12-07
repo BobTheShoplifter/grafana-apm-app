@@ -85,6 +85,7 @@ function EndpointDetail() {
   const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
+  const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const explain = useMemo(
     () => ({
       namespace,
@@ -97,9 +98,12 @@ function EndpointDetail() {
   const summaryScene = useMemo(
     () =>
       tracesUid && name && week.ready
-        ? withExplain(buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison }), explain)
+        ? withExplain(
+            buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
+            explain
+          )
         : null,
-    [sel, tracesUid, service, name, from, to, week, explain]
+    [sel, tracesUid, service, name, from, to, week, windowMs, explain]
   );
   const versionScene = useMemo(
     () => (tracesUid && name ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),

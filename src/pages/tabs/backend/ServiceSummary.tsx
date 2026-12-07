@@ -78,9 +78,10 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const week = useWeekComparison({ namespace, service, environment });
 
   const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
+  const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const input = useMemo(
-    () => ({ sel, tracesUid, service, from, to, subject: 'the service' }),
-    [sel, tracesUid, service, from, to]
+    () => ({ sel, tracesUid, service, from, to, subject: 'the service', windowMs }),
+    [sel, tracesUid, service, from, to, windowMs]
   );
   const explain = useMemo(
     () => ({ namespace, service, environment, page: `service "${service}"` }),

@@ -138,8 +138,12 @@ function series(frame: DataFrame): Map<number, number> {
   return out;
 }
 
-/** Labels the downstream-time query groups by; the total-time series carries none of them. */
-const PEER_LABELS = ['span.db.system', 'span.server.address', 'span.messaging.system'];
+/**
+ * The labels naming a downstream group (database system, host, messaging system), which the
+ * total-time series carries none of: TraceQL's, or span metrics' (SPAN_METRIC_PEER_LABELS).
+ */
+export type PeerLabels = [dbSystem: string, address: string, messaging: string];
+export const TRACEQL_PEER_LABELS: PeerLabels = ['span.db.system', 'span.server.address', 'span.messaging.system'];
 
 /** Is this an error-rate series? The error queries group by status, the others do not. */
 export function isErrorSeries(labels: Labels | undefined): boolean {
@@ -152,13 +156,51 @@ export function latencyName(labels: Labels | undefined): string {
   return p ? percentileName(p) : 'max';
 }
 
+/** The "% of time spent" share is summed over at least this many buckets... */
+export const ROLLING_SHARE_BUCKETS = 5;
+/** ...and at least this long a window. */
+export const ROLLING_SHARE_MIN_MS = 5 * 60_000;
+
+/** How many buckets the rolling share sums: ROLLING_SHARE_BUCKETS, or more to span 5 minutes. */
+export function rollingShareBuckets(stepMs: number): number {
+  return stepMs > 0 ? Math.max(ROLLING_SHARE_BUCKETS, Math.ceil(ROLLING_SHARE_MIN_MS / stepMs)) : ROLLING_SHARE_BUCKETS;
+}
+
+/** "5-minute", "2-hour", "3-day": the rolling window for buckets of stepMs, for descriptions. */
+export function rollingShareWindow(stepMs: number): string {
+  const ms = rollingShareBuckets(stepMs) * Math.max(stepMs, 1);
+  const unit = ms >= 2 * 86400_000 ? [86400_000, 'day'] : ms >= 2 * 3600_000 ? [3600_000, 'hour'] : [60_000, 'minute'];
+  return `${Math.max(1, Math.round(ms / (unit[0] as number)))}-${unit[1]}`;
+}
+
+/** The narrowest gap between two buckets: the bucket width. */
+function bucketWidth(times: number[]): number {
+  let step = Infinity;
+  for (let i = 1; i < times.length; i++) {
+    const d = times[i] - times[i - 1];
+    if (d > 0 && d < step) {
+      step = d;
+    }
+  }
+  return isFinite(step) ? step : 0;
+}
+
 /**
- * Turns "total time in the endpoint" and "time in each downstream group" (the series that
- * carry the peer labels; the Tempo datasource does not keep refIds) into percentages per bucket: one series per downstream group plus the service's own time
- * ("self"), which is what is left. Calls made in parallel can add up to more than the
- * endpoint; then the groups are scaled to 100% and self is 0. Pure, for tests.
+ * Turns "total time in the requests" and "time in each downstream group" (the series that
+ * carry the peer labels; the Tempo datasource does not keep refIds) into percentages: one
+ * series per downstream group plus the service's own time ("self"), which is what is left.
+ *
+ * Each point is a trailing rolling share over the last rollingShareBuckets buckets: the group
+ * time and the total time are summed over those buckets first, then divided, so a bucket with
+ * more traffic weighs more and a quiet bucket with one slow call does not swing the chart
+ * between 0% and 100%. Calls made in parallel can add up to more than the requests; then the
+ * groups are scaled to 100% and self is 0. Pure, for tests.
  */
-export function timeShareFrames(frames: DataFrame[], selfName: string): DataFrame[] {
+export function timeShareFrames(
+  frames: DataFrame[],
+  selfName: string,
+  peerLabels: PeerLabels = TRACEQL_PEER_LABELS
+): DataFrame[] {
   const totals = new Map<number, number>();
   const groups = new Map<string, Map<number, number>>();
   for (const frame of frames) {
@@ -166,13 +208,13 @@ export function timeShareFrames(frames: DataFrame[], selfName: string): DataFram
     if (!v) {
       continue;
     }
-    if (!PEER_LABELS.some((k) => v.labels && k in v.labels)) {
+    if (!peerLabels.some((k) => v.labels && k in v.labels)) {
       series(frame).forEach((val, ts) => totals.set(ts, (totals.get(ts) ?? 0) + val));
     } else {
       const name = peerName(
-        labelValue(v.labels, 'span.db.system'),
-        labelValue(v.labels, 'span.server.address'),
-        labelValue(v.labels, 'span.messaging.system')
+        labelValue(v.labels, peerLabels[0]),
+        labelValue(v.labels, peerLabels[1]),
+        labelValue(v.labels, peerLabels[2])
       );
       const g = groups.get(name) ?? new Map<number, number>();
       series(frame).forEach((val, ts) => g.set(ts, (g.get(ts) ?? 0) + val));
@@ -180,6 +222,19 @@ export function timeShareFrames(frames: DataFrame[], selfName: string): DataFram
     }
   }
   const times = Array.from(totals.keys()).sort((a, b) => a - b);
+  // A single bucket has no width: any window holds it.
+  const width = bucketWidth(times) || 1;
+  const span = rollingShareBuckets(width) * width;
+  // The sum of a series over the window ending at ts: (ts - span, ts].
+  const windowSum = (values: Map<number, number>, ts: number) => {
+    let sum = 0;
+    values.forEach((v, t) => {
+      if (t <= ts && t > ts - span) {
+        sum += v;
+      }
+    });
+    return sum;
+  };
   const build = (name: string, values: number[]): DataFrame => ({
     name,
     refId: 'share',
@@ -193,12 +248,17 @@ export function timeShareFrames(frames: DataFrame[], selfName: string): DataFram
   const groupValues = new Map<string, number[]>();
   groups.forEach((_, name) => groupValues.set(name, []));
   for (const ts of times) {
-    const total = totals.get(ts) ?? 0;
+    const total = windowSum(totals, ts);
+    const inGroups = new Map<string, number>();
     let calls = 0;
-    groups.forEach((g) => (calls += g.get(ts) ?? 0));
+    groups.forEach((g, name) => {
+      const v = windowSum(g, ts);
+      inGroups.set(name, v);
+      calls += v;
+    });
     const whole = Math.max(total, calls);
     selfValues.push(whole > 0 ? ((total - Math.min(calls, total)) / whole) * 100 : 0);
-    groups.forEach((g, name) => groupValues.get(name)!.push(whole > 0 ? ((g.get(ts) ?? 0) / whole) * 100 : 0));
+    inGroups.forEach((v, name) => groupValues.get(name)!.push(whole > 0 ? (v / whole) * 100 : 0));
   }
   const out = [build(selfName, selfValues)];
   Array.from(groupValues.entries())
@@ -232,10 +292,10 @@ export const keepTop =
     source.pipe(map((frames) => topSeries(frames, n, by)));
 
 const timeShare =
-  (selfName: string): CustomTransformOperator =>
+  (selfName: string, peerLabels?: PeerLabels): CustomTransformOperator =>
   () =>
   (source) =>
-    source.pipe(map((frames) => timeShareFrames(frames, selfName)));
+    source.pipe(map((frames) => timeShareFrames(frames, selfName, peerLabels)));
 
 function tempoQuery(refId: string, query: string) {
   return { refId, queryType: 'traceql', query, metricsQueryType: 'range' };
@@ -251,6 +311,15 @@ function runner(
     maxDataPoints,
     queries,
   });
+}
+
+/** The "% of time spent" chart's points per window, so its buckets are known in advance. */
+const SHARE_POINTS = 60;
+
+/** How the rolling share reads in the chart's description. */
+export function shareWindowNote(windowMs?: number): string {
+  const window = windowMs ? `${rollingShareWindow(windowMs / SHARE_POINTS)} rolling share` : 'Rolling share';
+  return `${window}: the time in each over the last ${ROLLING_SHARE_BUCKETS} buckets (at least 5 minutes) divided by all request time in them, so a quiet interval does not swing it.`;
 }
 
 function transformed($data: SceneDataProvider, operators: CustomTransformOperator[]): SceneDataProvider {
@@ -278,6 +347,8 @@ export interface EndpointSceneInput {
   subject?: string;
   /** Lines for the same time a week earlier, from span metrics (weekComparison.ts). */
   comparison?: WeekComparison;
+  /** The window's length, for the rolling share's description. */
+  windowMs?: number;
 }
 
 /** Requests and errors, errors by status code, latency percentiles, % of time spent. */
@@ -289,6 +360,7 @@ export function buildSummaryScene({
   to,
   subject = 'this endpoint',
   comparison,
+  windowMs,
 }: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
   const rErr = `{${sel.ep} && status=error}`;
@@ -313,7 +385,7 @@ export function buildSummaryScene({
         `${r} >> ${outboundSelector(sel)} | sum_over_time(span:duration) by (span.db.system, span.server.address, span.messaging.system)`
       ),
     ],
-    60
+    SHARE_POINTS
   );
 
   const row = (children: SceneFlexItem[]) => new SceneFlexLayout({ direction: 'row', children });
@@ -382,7 +454,7 @@ export function buildSummaryScene({
             body: PanelBuilders.timeseries()
               .setTitle('% of time spent')
               .setDescription(
-                `How each request's time splits between ${service} itself and the calls it makes (databases, caches, HTTP, queues).`
+                `How each request's time splits between ${service} itself and the calls it makes (databases, caches, HTTP, queues). ${shareWindowNote(windowMs)}`
               )
               .setData(new SceneDataTransformer({ $data: share, transformations: [timeShare(service)] }))
               .setUnit('percent')
