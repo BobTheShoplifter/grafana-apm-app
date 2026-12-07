@@ -15,7 +15,7 @@ import { useAppNavigate } from '../../../utils/navigation';
 import { useFetch } from '../../../utils/useFetch';
 import { useTimeRange } from '../../../utils/timeRange';
 import { DependencyMap } from '../../endpoint/DependencyMap';
-import { DownstreamTable, ErrorGroups, VersionsTable } from '../../endpoint/EndpointTables';
+import { DownstreamTable, VersionsTable } from '../../endpoint/EndpointTables';
 import { LoadWarnings, Section, SectionLoading } from '../../endpoint/Section';
 import { RecentTraces, TraceScatter } from '../../endpoint/TraceViews';
 import {
@@ -26,6 +26,8 @@ import {
 } from '../../endpoint/endpointScene';
 import { formatMs } from '../../endpoint/format';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
+import { AllQueriesLink, SlowQueries } from './SlowQueries';
+import { ErrorTracking } from './ErrorTracking';
 
 interface Props {
   service: string;
@@ -136,6 +138,10 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         )}
       </Section>
 
+      <Section title="Slowest database queries" icon="database" right={<AllQueriesLink />}>
+        <SlowQueries namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
+      </Section>
+
       <Section
         title="Traces"
         icon="gf-traces"
@@ -166,7 +172,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
       </Section>
 
       <Section title="Errors" icon="bug">
-        {d ? <ErrorGroups groups={d.errors} whereLabel="Endpoint" whereFallback="(request)" /> : loading}
+        <ErrorTracking namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
       </Section>
     </div>
   );
