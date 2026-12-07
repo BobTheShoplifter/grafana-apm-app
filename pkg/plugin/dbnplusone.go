@@ -261,9 +261,9 @@ func isOracle(system string) bool {
 // db.statement/system/table via select(), grouped per trace. Returns the
 // candidate traces and whether the trace limit was hit.
 //
-// TraceQL: { <svc> = "…" [&& <ns> = "…"] && span.db.system != "" }
+// TraceQL: { <svc> = "…" [&& <ns> = "…"] && <any db.system> }
 //
-//	| select(span.db.statement, span.db.system, span.db.sql.table)
+//	| select(span.db.query.text, span.db.statement, span.db.system.name, span.db.system, …)
 //	| count() > <repeat-1>
 func (a *App) searchNPlusOneTraces(ctx context.Context, headers http.Header, tracesUID, namespace, service string, from, to time.Time) ([]nplusTrace, bool, error) {
 	base := a.proxyURL(tracesUID)
@@ -272,16 +272,19 @@ func (a *App) searchNPlusOneTraces(ctx context.Context, headers http.Header, tra
 	}
 
 	svc := a.otelCfg.TraceQL.ServiceName
-	selector := fmt.Sprintf(`{ %s = %q && span.db.system != "" }`, svc, service)
+	// Both generations of the database conventions: db.system.name / db.query.text are the
+	// current ones, db.system / db.statement the older ones.
+	anyDB := `(span.db.system.name != nil || span.db.system != nil)`
+	selector := fmt.Sprintf(`{ %s = %q && %s }`, svc, service, anyDB)
 	if namespace != "" {
-		selector = fmt.Sprintf(`{ %s = %q && %s = %q && span.db.system != "" }`,
-			svc, service, a.otelCfg.TraceQL.ServiceNamespace, namespace)
+		selector = fmt.Sprintf(`{ %s = %q && %s = %q && %s }`,
+			svc, service, a.otelCfg.TraceQL.ServiceNamespace, namespace, anyDB)
 	}
 	// count() > (repeat-1) is the candidate floor: a trace cannot repeat a single
 	// statement `repeat` times unless it holds at least that many DB spans. The
 	// exact per-statement duplicate count is confirmed in detectNPlusOne.
 	query := selector +
-		` | select(span.db.statement, span.db.system, span.db.sql.table)` +
+		` | select(span.db.query.text, span.db.statement, span.db.system.name, span.db.system, span.db.collection.name, span.db.sql.table)` +
 		fmt.Sprintf(` | count() > %d`, nplusoneRepeatThreshold-1)
 
 	q := url.Values{
@@ -349,13 +352,20 @@ func parseNPlusOneResponse(body []byte) []nplusTrace {
 				}
 				span := dbSpan{traceID: t.TraceID}
 				for _, attr := range sp.Attributes {
+					v := attr.Value.StringValue
 					switch attr.Key {
-					case "db.statement":
-						span.statement = attr.Value.StringValue
-					case "db.system":
-						span.system = attr.Value.StringValue
-					case "db.sql.table":
-						span.table = attr.Value.StringValue
+					case "db.query.text", "db.statement":
+						if span.statement == "" || attr.Key == "db.query.text" {
+							span.statement = v
+						}
+					case "db.system.name", "db.system":
+						if span.system == "" || attr.Key == "db.system.name" {
+							span.system = v
+						}
+					case "db.collection.name", "db.sql.table":
+						if span.table == "" || attr.Key == "db.collection.name" {
+							span.table = v
+						}
 					}
 				}
 				if span.statement == "" {

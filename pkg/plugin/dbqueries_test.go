@@ -3,131 +3,170 @@ package plugin
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
 )
 
-func TestAggregateTopQueries(t *testing.T) {
-	spans := []dbSpan{
-		// Three logically-identical SELECTs (IN-arity differs) → one group.
-		{system: "oracle", statement: "select x from t where id in (?)", durationMs: 10, traceID: "t1", table: "t"},
-		{system: "oracle", statement: "select x from t where id in (?, ?)", durationMs: 20, traceID: "t2"},
-		{system: "oracle", statement: "select x from t where id in (?, ?, ?)", durationMs: 30, traceID: "t3"},
-		// A different, cheaper query → its own group.
-		{system: "postgresql", statement: "update u set n = 'a' where id = 5", durationMs: 5, traceID: "t4"},
-		// Redis calls with different keys → one group.
-		{system: "redis", statement: "GET a", durationMs: 1, traceID: "t5"},
-		{system: "redis", statement: "GET b", durationMs: 3, traceID: "t6"},
-		// Empty statement → skipped.
-		{system: "postgresql", statement: "", durationMs: 99, traceID: "t7"},
+func sqlLabels(text, status string) map[string]string {
+	l := map[string]string{"span.db.system.name": "postgresql", "span.db.system": "postgresql", "span.db.query.text": text, "span.db.statement": ""}
+	if status != "" {
+		l["status"] = status
 	}
+	return l
+}
 
-	got := aggregateTopQueries(spans, 50)
+func kvLabels(op, status string) map[string]string {
+	l := map[string]string{"span.db.system.name": "", "span.db.system": "redis", "span.db.operation.name": "", "span.db.operation": op}
+	if status != "" {
+		l["status"] = status
+	}
+	return l
+}
 
-	if len(got) != 3 {
-		t.Fatalf("expected 3 groups, got %d: %+v", len(got), got)
+func TestAssembleTopQueries(t *testing.T) {
+	byID := "SELECT * FROM orders WHERE id = $1"
+	literal := "SELECT * FROM orders WHERE id = 42"
+	r := map[string][]tmSeries{
+		"sqlCount": {
+			instant(sqlLabels(byID, "unset"), 90),
+			instant(sqlLabels(byID, "error"), 10),
+			instant(sqlLabels(literal, "unset"), 100),
+			instant(sqlLabels("SELECT 1", "unset"), 1000),
+		},
+		"sqlTime": {
+			instant(sqlLabels(byID, ""), 2),       // seconds
+			instant(sqlLabels(literal, ""), 1),    // seconds
+			instant(sqlLabels("SELECT 1", ""), 1), // seconds
+		},
+		"sqlP95": {
+			instant(sqlLabels(byID, ""), 0.03),
+			instant(sqlLabels(literal, ""), 0.01),
+			instant(sqlLabels("SELECT 1", ""), 0.002),
+		},
+		"kvCount": {instant(kvLabels("get", "unset"), 500)},
+		"kvTime":  {instant(kvLabels("get", ""), 0.5)},
+		"kvP95":   {instant(kvLabels("get", ""), 0.004)},
 	}
-	// Default ordering is by total time desc; the oracle group (60ms) leads.
-	top := got[0]
-	if top.DBSystem != "oracle" || top.Count != 3 || top.TotalTimeMs != 60 {
-		t.Errorf("top group wrong: %+v", top)
+	resp := assembleTopQueries(r, `resource.service.name="api"`, 50)
+	if resp.Mode != "traceql" || resp.Statements != 3 || resp.Spans != 1700 {
+		t.Fatalf("resp = %+v", resp)
 	}
-	if top.Statement != "select x from t where id in (?)" {
-		t.Errorf("top statement not normalized/collapsed: %q", top.Statement)
+	approx(t, "total time ms", resp.TotalTimeMs, 4500)
+	q := resp.Queries[0]
+	if q.Statement != "SELECT * FROM orders WHERE id = ?" || q.DBSystem != "postgresql" {
+		t.Fatalf("top statement = %+v", q)
 	}
-	if top.AvgTimeMs != 20 {
-		t.Errorf("avg wrong: %v", top.AvgTimeMs)
+	if q.Count != 200 || q.Errors != 10 {
+		t.Errorf("merged calls/errors = %d/%d, want 200/10", q.Count, q.Errors)
 	}
-	if top.Table != "t" {
-		t.Errorf("table not carried through: %q", top.Table)
+	approx(t, "total ms", q.TotalTimeMs, 3000)
+	approx(t, "avg ms", q.AvgTimeMs, 15)
+	// p95 of the two raw variants, weighted by their calls (100 and 100).
+	approx(t, "p95 ms", q.P95Ms, 20)
+	approx(t, "time share", q.TimeShare, 0.6667)
+	if strings.Contains(q.TraceQL, "42") || !strings.Contains(q.TraceQL, "span.db.query.text=~") {
+		t.Errorf("trace link must use the pattern, never a literal: %s", q.TraceQL)
 	}
-	if top.TraceID != "t1" {
-		t.Errorf("representative traceID wrong: %q", top.TraceID)
+	kv := resp.Queries[2]
+	if kv.Statement != "GET" || kv.DBSystem != "redis" || kv.Count != 500 {
+		t.Errorf("key-value row = %+v", kv)
 	}
+	if kv.TraceQL != `{resource.service.name="api" && span:kind=client && span.db.system="redis" && span.db.operation="get"}` {
+		t.Errorf("key-value link = %s", kv.TraceQL)
+	}
+	if got := assembleTopQueries(r, "x", 1); len(got.Queries) != 1 || got.Statements != 3 {
+		t.Errorf("limit not applied: %d rows, %d statements", len(got.Queries), got.Statements)
+	}
+}
 
-	// Redis group must be present and normalized to GET ?.
-	var redis *TopQuery
-	for i := range got {
-		if got[i].DBSystem == "redis" {
-			redis = &got[i]
+func TestAssembleTopQueriesWithoutText(t *testing.T) {
+	r := map[string][]tmSeries{
+		"sqlCount": {instant(map[string]string{"span.db.system": "mysql"}, 5)},
+		"sqlTime":  {instant(map[string]string{"span.db.system": "mysql"}, 0.1)},
+	}
+	resp := assembleTopQueries(r, "x", 10)
+	if len(resp.Queries) != 1 || resp.Queries[0].Statement != "" || resp.Queries[0].TraceQL != "" || resp.Queries[0].P95Ms != 0 {
+		t.Errorf("a statement without text stays a row without a link: %+v", resp.Queries)
+	}
+}
+
+func TestStatementPatternMatchesRawVariants(t *testing.T) {
+	cases := []struct {
+		raw   string
+		match []string
+		miss  []string
+	}{
+		{
+			raw: "SELECT `u`.`id` FROM `users` `u` WHERE `u`.`id` IN (1, 2, 3) AND name = 'x' LIMIT 10",
+			match: []string{
+				"SELECT `u`.`id` FROM `users` `u` WHERE `u`.`id` IN (?, ?) AND name = ? LIMIT ?",
+				"SELECT  `u`.`id`\nFROM `users` `u` WHERE `u`.`id` IN (7) AND name = 'it''s' LIMIT 1 /*traceparent='00-ab'*/",
+			},
+			miss: []string{"SELECT `u`.`id` FROM `users` `u` WHERE `u`.`id` IN (1) AND other = 2 LIMIT 1"},
+		},
+		{
+			raw:   "UPDATE t SET a = $1 WHERE id = $2;",
+			match: []string{"UPDATE t SET a = 5 WHERE id = 9;", "UPDATE t  SET a = 'z' WHERE id = 9;"},
+			miss:  []string{"UPDATE t SET b = 1 WHERE id = 2"},
+		},
+	}
+	for _, c := range cases {
+		stmt := normalizeStatement("mysql", c.raw)
+		re := regexp.MustCompile("^(?:" + statementPattern(stmt) + ")$")
+		for _, m := range append([]string{c.raw}, c.match...) {
+			if !re.MatchString(m) {
+				t.Errorf("pattern of %q should match %q\npattern: %s", stmt, m, re)
+			}
+		}
+		for _, m := range c.miss {
+			if re.MatchString(m) {
+				t.Errorf("pattern of %q should not match %q", stmt, m)
+			}
 		}
 	}
-	if redis == nil || redis.Statement != "GET ?" || redis.Count != 2 {
-		t.Errorf("redis group wrong: %+v", redis)
+	long := "SELECT " + strings.Repeat("`col`, ", 100) + "x FROM t"
+	stmt := normalizeStatement("mysql", long)
+	if !strings.HasSuffix(stmt, "…") {
+		t.Fatalf("expected a truncated statement")
+	}
+	if !regexp.MustCompile("^(?:" + statementPattern(stmt) + ")$").MatchString(long) {
+		t.Error("a truncated statement's pattern should match the full text")
 	}
 }
 
-func TestAggregateTopQueries_Limit(t *testing.T) {
-	var spans []dbSpan
-	for i := 0; i < 10; i++ {
-		spans = append(spans, dbSpan{system: "postgresql", statement: "select " + string(rune('a'+i)) + " from t", durationMs: 1})
+func TestDBQuerySelectors(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default()}
+	sql, kv := a.dbQuerySelectors("shop", "api")
+	if !strings.HasPrefix(sql, `{resource.service.name="api" && resource.service.namespace="shop" && span:kind=client && (span.db.system.name != nil || span.db.system != nil) && !(`) {
+		t.Errorf("sql selector = %s", sql)
 	}
-	got := aggregateTopQueries(spans, 3)
-	if len(got) != 3 {
-		t.Fatalf("limit not applied: got %d groups", len(got))
+	if !strings.Contains(kv, `span.db.system =~ "redis|`) || strings.Contains(kv, "!(") {
+		t.Errorf("kv selector = %s", kv)
 	}
-}
-
-func TestPercentile95(t *testing.T) {
-	vals := []float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-	// Nearest-rank on the 0-indexed sorted sample: int((10-1)*0.95) = 8 → 9.
-	if p := percentile95(vals); p != 9 {
-		t.Errorf("p95 = %v, want 9", p)
-	}
-	if p := percentile95(nil); p != 0 {
-		t.Errorf("p95 of empty = %v, want 0", p)
-	}
-	if p := percentile95([]float64{42}); p != 42 {
-		t.Errorf("p95 of single = %v, want 42", p)
+	for _, q := range buildTopQueryQueries(sql, kv) {
+		if strings.Count(q.query, "{") != strings.Count(q.query, "}") || !q.instant {
+			t.Errorf("%s: %s", q.key, q.query)
+		}
+		// TraceQL metrics accept at most five group-by attributes.
+		if by := q.query[strings.LastIndex(q.query, "by (")+4:]; strings.Count(by, ",") > 4 {
+			t.Errorf("%s groups by more than five attributes: %s", q.key, by)
+		}
+		if topQuerySections[q.key] == "" {
+			t.Errorf("%s has no section name", q.key)
+		}
 	}
 }
 
-// parseDBSearchResponse must dedupe spans echoed under both spanSet and spanSets,
-// pull the select()'ed attributes, and convert durationNanos to ms.
-func TestParseDBSearchResponse(t *testing.T) {
-	body := []byte(`{
-      "traces": [
-        {
-          "traceID": "abc",
-          "spanSet":  {"spans": [{"spanID": "s1", "durationNanos": "677456", "attributes": [
-            {"key": "db.system", "value": {"stringValue": "mongodb"}},
-            {"key": "db.statement", "value": {"stringValue": "{\"find\": \"t\"}"}}
-          ]}]},
-          "spanSets": [{"spans": [{"spanID": "s1", "durationNanos": "677456", "attributes": [
-            {"key": "db.system", "value": {"stringValue": "mongodb"}},
-            {"key": "db.statement", "value": {"stringValue": "{\"find\": \"t\"}"}}
-          ]}]}]
-        },
-        {
-          "traceID": "def",
-          "spanSets": [{"spans": [{"spanID": "s2", "durationNanos": "1500000", "attributes": [
-            {"key": "db.system", "value": {"stringValue": "postgresql"}},
-            {"key": "db.sql.table", "value": {"stringValue": "users"}},
-            {"key": "db.statement", "value": {"stringValue": "select 1"}}
-          ]}]}]
-        }
-      ]
-    }`)
-
-	spans, traceCount := parseDBSearchResponse(body)
-	if traceCount != 2 {
-		t.Errorf("traceCount = %d, want 2", traceCount)
+func TestTopQueriesPartialIsNotCached(t *testing.T) {
+	if !(TopQueriesResponse{Incomplete: []string{"query p95"}}).uncacheable() {
+		t.Error("a partial answer must not be cached")
 	}
-	if len(spans) != 2 {
-		t.Fatalf("expected 2 deduped spans, got %d: %+v", len(spans), spans)
-	}
-	if spans[0].system != "mongodb" || spans[0].traceID != "abc" || spans[0].durationMs != 0.677456 {
-		t.Errorf("span0 wrong: %+v", spans[0])
-	}
-	if spans[1].table != "users" || spans[1].durationMs != 1.5 {
-		t.Errorf("span1 wrong: %+v", spans[1])
-	}
-}
-
-func TestParseDBSearchResponse_Garbage(t *testing.T) {
-	spans, n := parseDBSearchResponse([]byte("not json"))
-	if spans != nil || n != 0 {
-		t.Errorf("garbage should parse to nothing, got %v %d", spans, n)
+	if (TopQueriesResponse{}).uncacheable() {
+		t.Error("a full answer should be cached")
 	}
 }
 

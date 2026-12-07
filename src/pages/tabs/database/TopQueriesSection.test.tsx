@@ -10,28 +10,31 @@ const mockGetTopQueries = analytics.getTopQueries as jest.MockedFunction<typeof 
 
 const baseResponse: TopQueriesResponse = {
   mode: 'traceql',
-  sampled: 120,
-  truncated: false,
+  spans: 240,
+  totalTimeMs: 1100,
+  statements: 2,
   windowSeconds: 3600,
   queries: [
     {
       statement: 'select x from t where id in (?)',
       dbSystem: 'oracle',
-      table: 't',
       count: 40,
+      errors: 2,
       totalTimeMs: 800,
       avgTimeMs: 20,
       p95Ms: 55,
-      traceId: 'abc123',
+      timeShare: 0.73,
+      traceQL: '{resource.service.name="mysvc" && span.db.query.text=~"select x.+?"}',
     },
     {
-      statement: 'GET ?',
+      statement: 'GET',
       dbSystem: 'redis',
       count: 200,
+      errors: 0,
       totalTimeMs: 300,
       avgTimeMs: 1.5,
       p95Ms: 4,
-      traceId: 'def456',
+      timeShare: 0.27,
     },
   ],
 };
@@ -46,18 +49,19 @@ const renderSection = () =>
 describe('TopQueriesSection', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('renders normalized statements with system, counts and a trace link', async () => {
+  it('renders normalized statements with system, counts, errors and a traces link', async () => {
     mockGetTopQueries.mockResolvedValue(baseResponse);
     renderSection();
 
     await waitFor(() => expect(screen.getByText('select x from t where id in (?)')).toBeInTheDocument());
-    expect(screen.getByText('GET ?')).toBeInTheDocument();
+    expect(screen.getByText('GET')).toBeInTheDocument();
     expect(screen.getByText('oracle')).toBeInTheDocument();
     expect(screen.getByText('redis')).toBeInTheDocument();
-    // Representative trace links point at the traceId via TraceQL Explore.
-    const links = screen.getAllByRole('link', { name: 'View representative trace' });
-    expect(links).toHaveLength(2);
-    expect(links[0]).toHaveAttribute('href', expect.stringContaining('abc123'));
+    // The statement's TraceQL search opens in Explore; a row without one has no link.
+    const links = screen.getAllByRole('link', { name: 'Traces that ran this query' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', expect.stringContaining('span.db.query.text'));
+    expect(screen.getByText('240 database calls counted over 1h, 2 statements.', { exact: false })).toBeInTheDocument();
   });
 
   it('sorts by total time descending by default, and re-sorts by count', async () => {
@@ -68,10 +72,10 @@ describe('TopQueriesSection', () => {
     let rows = screen.getAllByRole('row').slice(1);
     expect(rows[0]).toHaveTextContent('select x from t where id in (?)'); // 800ms total leads
 
-    fireEvent.click(screen.getByRole('button', { name: /Count/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Calls/ }));
     await waitFor(() => {
       const r = screen.getAllByRole('row').slice(1);
-      expect(r[0]).toHaveTextContent('GET ?'); // 200 count leads
+      expect(r[0]).toHaveTextContent('GET'); // 200 calls lead
     });
   });
 
@@ -79,7 +83,7 @@ describe('TopQueriesSection', () => {
     mockGetTopQueries.mockResolvedValue(baseResponse);
     renderSection();
 
-    await waitFor(() => expect(screen.getByText('GET ?')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('GET')).toBeInTheDocument());
     const stmt = screen.getByText('select x from t where id in (?)');
     expect(stmt).toHaveAttribute('title', 'Expand full statement');
     fireEvent.click(stmt);
@@ -90,8 +94,9 @@ describe('TopQueriesSection', () => {
     mockGetTopQueries.mockResolvedValue({
       mode: 'unavailable',
       queries: [],
-      sampled: 0,
-      truncated: false,
+      spans: 0,
+      totalTimeMs: 0,
+      statements: 0,
       windowSeconds: 3600,
       note: 'trace search unavailable (Tempo may be busy) — try a narrower range',
     });
@@ -105,8 +110,9 @@ describe('TopQueriesSection', () => {
     mockGetTopQueries.mockResolvedValue({
       mode: 'traceql',
       queries: [],
-      sampled: 0,
-      truncated: false,
+      spans: 0,
+      totalTimeMs: 0,
+      statements: 0,
       windowSeconds: 3600,
     });
     renderSection();
@@ -114,10 +120,11 @@ describe('TopQueriesSection', () => {
     await waitFor(() => expect(screen.getByText('No query statements found')).toBeInTheDocument());
   });
 
-  it('reports a bounded sample when truncated', async () => {
-    mockGetTopQueries.mockResolvedValue({ ...baseResponse, truncated: true });
+  it('says when only the top statements are listed, and when numbers are missing', async () => {
+    mockGetTopQueries.mockResolvedValue({ ...baseResponse, statements: 80, incomplete: ['query p95'] });
     renderSection();
 
-    await waitFor(() => expect(screen.getByText(/scan limit was reached/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/the 2 with the most total time shown/i)).toBeInTheDocument());
+    expect(screen.getByText(/query p95/)).toBeInTheDocument();
   });
 });

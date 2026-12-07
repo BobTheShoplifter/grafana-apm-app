@@ -111,35 +111,39 @@ export async function getTraceBreakdown(
 export type TopQueriesMode = 'traceql' | 'unavailable';
 
 export interface TopQuery {
-  /** Normalized statement fingerprint — never a raw literal (PII-safe). */
+  /** Normalized statement — literals replaced by ?, never raw (PII-safe). Empty when not recorded. */
   statement: string;
   dbSystem: string;
-  /** db.sql.table when the driver populates it; often empty. */
-  table?: string;
+  /** Calls, and how many of them failed. */
   count: number;
+  errors: number;
   totalTimeMs: number;
   avgTimeMs: number;
   p95Ms: number;
-  /** Representative trace containing this query (for the drill-down link). */
-  traceId?: string;
+  /** Fraction (0..1) of the service's database time spent in this statement. */
+  timeShare: number;
+  /** TraceQL search for the spans that ran this statement. */
+  traceQL?: string;
 }
 
 export interface TopQueriesResponse {
   mode: TopQueriesMode;
+  /** The busiest statements by total time. */
   queries: TopQuery[];
-  /** Number of DB spans the aggregation sampled. */
-  sampled: number;
-  /** True when the trace-scan limit was hit (results are a bounded sample). */
-  truncated: boolean;
-  /** Effective (possibly clamped) window queried, in seconds. */
+  /** Database spans counted (every span in the window) and the time they took. */
+  spans: number;
+  totalTimeMs: number;
+  /** Distinct statements in the window (queries keeps the top ones). */
+  statements: number;
   windowSeconds: number;
   note?: string;
+  /** Numbers Tempo did not answer for: they read 0 but are unknown. */
+  incomplete?: string[];
 }
 
 /**
- * Top normalized DB statements for a service, aggregated from a bounded,
- * cached Tempo trace search on the backend. On-demand only (load on section
- * open) — the backend owns the Tempo cost bounds and the cache.
+ * The service's database statements by total time, counted over every database client
+ * span in the window (TraceQL metrics). Statements are normalized on the backend.
  */
 export async function getTopQueries(
   namespace: string,
@@ -155,6 +159,71 @@ export async function getTopQueries(
       tracesUid,
     }
   );
+}
+
+// ---- Error tracking (errors grouped by stack trace) ----
+
+export interface ErrorTrackingGroup {
+  fingerprint: string;
+  /** "exception": recorded with an exception event; "status": a failed request or call without one. */
+  kind: 'exception' | 'status';
+  type: string;
+  /** Newest message, normalized (numbers, ids, emails and URLs replaced). */
+  message?: string;
+  /** The span the error was recorded on, its kind, and the host a failed call went to. */
+  where: string;
+  spanKind?: string;
+  peer?: string;
+  /** HTTP status of the request it failed. */
+  statusCode?: string;
+  /** Top in-app stack frames, innermost first: "function (file)". */
+  frames?: string[];
+  count: number;
+  buckets: number[];
+  /** Unix ms. First seen looks back up to 7 days before the window. */
+  firstSeen: number;
+  /** True when the group was already there when the lookback starts. */
+  firstSeenBeyond?: boolean;
+  lastSeen: number;
+  /** First appeared after the latest version started serving. */
+  new: boolean;
+  versions?: string[];
+  /** Requests it happened in, most frequent first (from the newest traces). */
+  endpoints?: string[];
+  traceId?: string;
+  spanId?: string;
+}
+
+export interface ErrorDeploy {
+  version: string;
+  /** Unix ms the version started serving; 0 when that was before the version lookback. */
+  at: number;
+  previous?: string;
+}
+
+export interface ErrorTrackingResponse {
+  mode: 'traceql' | 'unavailable';
+  note?: string;
+  groups: ErrorTrackingGroup[];
+  errors: number;
+  bucketMs: number;
+  lookbackFrom: number;
+  deploy?: ErrorDeploy;
+  incomplete?: string[];
+}
+
+/** The service's errors grouped by stack trace, from every error span in the window. */
+export async function getServiceErrors(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number,
+  tracesUid: string
+): Promise<ErrorTrackingResponse> {
+  return fetchResource<ErrorTrackingResponse>(`/services/${nsParam(namespace)}/${encodeURIComponent(service)}/errors`, {
+    ...timeParams(from, to),
+    tracesUid,
+  });
 }
 
 // ---- N+1 query-pattern scan (issue #119 Phase 3) ----

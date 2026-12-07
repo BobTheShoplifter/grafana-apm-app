@@ -47,7 +47,7 @@ func TestTempoClientsRejectRedirects(t *testing.T) {
 						return err
 					},
 					func() error {
-						_, _, err := app.searchDBSpans(ctx, headers, "uid", "ns", "svc", time.Now(), time.Now())
+						_, err := app.newTempoAPI(ctx, headers, "uid").metricsInstant(ctx, "{} | count_over_time()", time.Now(), time.Now())
 						return err
 					},
 					func() error {
