@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.32.0
+
+### Features
+
+* the Backend tab opens with a row of findings when something changed: p95 or errors far off
+  the same hours last week, errors up since a deploy, an endpoint that got much slower, a new
+  error type. Each opens what shows it: the endpoint, the deploy's comparison, or the chart or
+  error section. A quiet service shows nothing.
+* the Deployments table compares each version's deploy: requests, error rate and p50/p95/p99
+  before and after it (15m to 24h on each side), the version's share of the traffic, the
+  endpoints that got worse or better, and error types new after it.
+* the summary charts show the same time last week as a dashed line and deploys as markers.
+* requests per pod (requests, errors, p50/p95/p99, version) and a latency histogram with
+  p50/p95/p99 marked, on the service and endpoint pages.
+* runtime and container charts over time with deploy markers: event loop, GC, heap, CPU,
+  throttling, memory, restarts and OOM kills, replicas.
+* the slowest database queries, counted from every database span, with values replaced by `?`.
+* error tracking: errors grouped by exception type and stack trace (V8, JVM, .NET, Python, Ruby
+  and Go), with count and trend, first and last seen, the versions they ran on, and whether
+  they are new since the latest deploy.
+* code hotspots from continuous profiles, and a Profile button on traces.
+* "Explain this" on charts asks the AI debugger what the chart shows and why.
+* the AI investigation gets runtime_timeline, what_changed, deployment_compare,
+  database_queries, error_groups and profile_hotspots.
+
+### Performance
+
+* the lower sections of the Backend tab load when scrolled to, so they no longer compete with
+  the summary for the trace backend.
+* the service overview no longer runs the error-group queries: the errors section has its own.
+
+### Bug Fixes
+
+* the SLO panel reads the error budget in daily steps that the query cache keeps, instead of
+  one uncached 30-day query that held up other panels, and says how many days it covers.
+
 ## 0.31.0
 
 ### Features
