@@ -32,6 +32,7 @@ import { BackendTab } from './tabs/BackendTab';
 import { FrontendTab } from './tabs/FrontendTab';
 import { DatabaseTab } from './tabs/DatabaseTab';
 import { ProfilingTab } from './tabs/ProfilingTab';
+import { errorText } from '../utils/errorText';
 
 // 'backend' merges the former Endpoints (RED) + Runtime (USE) tabs into one
 // tab (docs/ia-review-2.md). The legacy url values `tab=server` and
@@ -283,7 +284,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
       setCreatingAlert(false);
       getAppEvents().publish({
         type: AppEvents.alertError.name,
-        payload: ['Could not prepare alert rule', err instanceof Error ? err.message : String(err)],
+        payload: ['Could not prepare alert rule', errorText(err)],
       });
     }
   }, [namespace, service, envFilter]);

@@ -21,6 +21,7 @@ import {
   formatSloTarget,
   sloSelector,
 } from './sloData';
+import { errorText } from '../../../utils/errorText';
 
 interface SloPanelProps {
   namespace: string;
@@ -95,7 +96,7 @@ export function SloPanel({ namespace, service, environment }: SloPanelProps) {
         setCreating(null);
         getAppEvents().publish({
           type: AppEvents.alertError.name,
-          payload: ['Could not prepare burn-rate alert', err instanceof Error ? err.message : String(err)],
+          payload: ['Could not prepare burn-rate alert', errorText(err)],
         });
       }
     },

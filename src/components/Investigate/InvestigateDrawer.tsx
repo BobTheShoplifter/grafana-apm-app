@@ -9,6 +9,7 @@ import {
   InvestigationUsage,
   runInvestigation,
 } from '../../api/investigate';
+import { errorText } from '../../utils/errorText';
 
 interface InvestigateProps {
   namespace: string;
@@ -188,7 +189,7 @@ export function InvestigateDrawer({
         setPhase('stopped');
         return;
       }
-      setView((v) => ({ ...v, error: err instanceof Error ? err.message : String(err) }));
+      setView((v) => ({ ...v, error: errorText(err) }));
       setPhase('error');
     }
   }, [namespace, service, environment, question, fromMs, toMs, focus, dependency]);

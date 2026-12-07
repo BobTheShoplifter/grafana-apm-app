@@ -17,6 +17,7 @@ import { useFetch } from '../../utils/useFetch';
 import { useUrlParams } from '../../utils/useUrlState';
 import { hasAlertRoutingContext } from '../../utils/alertRouting';
 import { FiringAlertDrawer } from './alerts/FiringAlertDrawer';
+import { errorText } from '../../utils/errorText';
 
 interface AlertsTabProps {
   service: string;
@@ -127,7 +128,7 @@ export function AlertsTab({ service, namespace, environment }: AlertsTabProps) {
         setCreating(null);
         getAppEvents().publish({
           type: AppEvents.alertError.name,
-          payload: ['Could not prepare alert rule', err instanceof Error ? err.message : String(err)],
+          payload: ['Could not prepare alert rule', errorText(err)],
         });
       }
     },

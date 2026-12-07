@@ -8,6 +8,7 @@ import { buildAlertRuleUrl, getAlertTemplate } from '../api/client';
 import { apmDocs } from '../utils/docsLinks';
 import { useFetch } from '../utils/useFetch';
 import { hasAlertRoutingContext } from '../utils/alertRouting';
+import { errorText } from '../utils/errorText';
 
 interface ScorecardBadgeProps {
   namespace: string;
@@ -182,7 +183,7 @@ function CheckActions({ check, namespace, service, environment }: { check: Score
       setCreatingAlert(false);
       getAppEvents().publish({
         type: AppEvents.alertError.name,
-        payload: ['Could not prepare alert rule', err instanceof Error ? err.message : String(err)],
+        payload: ['Could not prepare alert rule', errorText(err)],
       });
     }
   }, [namespace, service, environment]);

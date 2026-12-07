@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getOpsWatchlist, saveOpsWatchlist, OpsWatchlistEntry } from '../api/client';
+import { errorText } from './errorText';
 
 export type { OpsWatchlistEntry } from '../api/client';
 
@@ -43,7 +44,7 @@ export function useOpsWatchlist(): UseOpsWatchlistResult {
       })
       .catch((err) => {
         if (mountedRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorText(err));
           setLoading(false);
         }
       });

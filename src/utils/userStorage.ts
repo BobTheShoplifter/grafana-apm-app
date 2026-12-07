@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePluginUserStorage } from '@grafana/runtime';
+import { errorText } from './errorText';
 
 const pendingMetricWrites = new Map<string, Promise<void>>();
 
@@ -107,7 +108,7 @@ export function usePinnedMetrics(namespace: string, service: string) {
             key,
             metrics: [],
             loaded: true,
-            error: error instanceof Error ? error.message : String(error),
+            error: errorText(error),
           });
         }
       })
@@ -117,7 +118,7 @@ export function usePinnedMetrics(namespace: string, service: string) {
             key,
             metrics: [],
             loaded: true,
-            error: `Could not load saved metrics: ${error instanceof Error ? error.message : String(error)}`,
+            error: `Could not load saved metrics: ${errorText(error)}`,
           });
         }
       });
@@ -140,7 +141,7 @@ export function usePinnedMetrics(namespace: string, service: string) {
             current.key === key
               ? {
                   ...current,
-                  error: `Could not save selected metrics: ${error instanceof Error ? error.message : String(error)}`,
+                  error: `Could not save selected metrics: ${errorText(error)}`,
                 }
               : current
           );

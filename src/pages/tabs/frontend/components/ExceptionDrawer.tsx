@@ -54,6 +54,7 @@ import {
 } from '../exception-utils';
 import { probeReplay, ReplayProbeResult } from '../replay/fetchReplay';
 import { ReplaySection } from '../replay/ReplaySection';
+import { errorText } from '../../../../utils/errorText';
 
 /**
  * Pad session-scoped queries (breadcrumbs, replay chunks) by an hour on both
@@ -410,7 +411,7 @@ export function ExceptionDrawer({
       setCreatingAlert(false);
       getAppEvents().publish({
         type: AppEvents.alertError.name,
-        payload: ['Could not prepare alert rule', err instanceof Error ? err.message : String(err)],
+        payload: ['Could not prepare alert rule', errorText(err)],
       });
     }
   };
@@ -476,7 +477,7 @@ export function ExceptionDrawer({
     try {
       setDiagnosis(await getSourcemapDoctor(namespace, service, scriptUrl));
     } catch (err) {
-      setDiagnosisError(err instanceof Error ? err.message : String(err));
+      setDiagnosisError(errorText(err));
     } finally {
       setDiagnosing(false);
     }

@@ -1,6 +1,7 @@
 import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
+import { errorText } from '../utils/errorText';
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
 
@@ -1307,38 +1308,7 @@ export interface OpsWatchlistEntry {
 }
 
 function extractErrorDetail(error: unknown): string {
-  if (typeof error !== 'object' || error === null) {
-    return String(error);
-  }
-
-  const data = (error as { data?: unknown }).data;
-  if (typeof data === 'string') {
-    return data;
-  }
-  if (typeof data === 'object' && data !== null) {
-    const detail = data as { message?: unknown; error?: unknown; status?: unknown };
-    if (typeof detail.message === 'string' && detail.message.trim()) {
-      return detail.message.trim();
-    }
-    if (typeof detail.error === 'string' && detail.error.trim()) {
-      return detail.error.trim();
-    }
-    if (typeof detail.status === 'string' && detail.status.trim()) {
-      return detail.status.trim();
-    }
-  }
-
-  const message = (error as { message?: unknown }).message;
-  if (typeof message === 'string' && message.trim()) {
-    return message.trim();
-  }
-
-  const statusText = (error as { statusText?: unknown }).statusText;
-  if (typeof statusText === 'string' && statusText.trim()) {
-    return statusText.trim();
-  }
-
-  return 'unknown error';
+  return errorText(error);
 }
 
 function formatWatchlistError(action: string, error: unknown): Error {

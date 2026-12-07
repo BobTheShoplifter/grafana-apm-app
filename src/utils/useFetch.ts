@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { errorText } from './errorText';
 
 interface FetchState<T> {
   data: T | null;
@@ -76,7 +77,7 @@ export function useFetch<T>(
           setState((s) => ({
             data: s.data,
             loading: false,
-            error: e instanceof Error ? e.message : String(e),
+            error: errorText(e),
             stale: false,
           }));
         }
