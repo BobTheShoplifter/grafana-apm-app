@@ -124,6 +124,7 @@ func investigationTools() map[string]investigationTool {
 	tools = append(tools, profileInvestigationTools()...)
 	tools = append(tools, runtimeInvestigationTools()...)
 	tools = append(tools, changeInvestigationTools()...)
+	tools = append(tools, backendInvestigationTools()...)
 	out := make(map[string]investigationTool, len(tools))
 	for _, t := range tools {
 		out[t.name] = t

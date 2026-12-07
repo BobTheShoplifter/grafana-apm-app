@@ -176,9 +176,10 @@ func TestInvestigationRequestShape(t *testing.T) {
 		t.Errorf("effort = %q", req.OutputConfig.Effort)
 	}
 	// 5 telemetry tools plus the 4 APM tools (service, endpoint, dependency, TraceQL metrics),
-	// the profile tool, the runtime timeline and the 2 change tools (what changed, deployment comparison).
-	if len(req.Tools) != 13 {
-		t.Errorf("tools = %d, want 13", len(req.Tools))
+	// the profile tool, the runtime timeline, the 2 change tools (what changed, deployment
+	// comparison) and the 2 backend tools (database queries, error groups).
+	if len(req.Tools) != 15 {
+		t.Errorf("tools = %d, want 15", len(req.Tools))
 	}
 	if req.Fallbacks.OfDefault != "default" || req.Thinking.OfAdaptive.Display != "updates" || len(req.Betas) != 2 {
 		t.Errorf("default model should use fallbacks and progress updates: fallbacks=%q display=%q betas=%v",

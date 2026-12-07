@@ -8,9 +8,10 @@ import { DataState } from '../../../components/DataState';
 import { SortHeader, useTableSort, getTableStyles } from '../../../components/SortableTable';
 import { DepTypeIcon } from '../../../components/DepTypeIcon';
 import { formatDuration } from '../../../utils/format';
-import { openTraceOnClick, traceDrawerHref, validTraceId } from '../../../components/TraceDrawer/traceLinks';
+import { LoadWarnings } from '../../endpoint/Section';
+import { queryTracesUrl, statementLabel } from './queryLinks';
 
-type SortField = 'statement' | 'dbSystem' | 'count' | 'totalTimeMs' | 'avgTimeMs' | 'p95Ms';
+type SortField = 'statement' | 'dbSystem' | 'count' | 'errors' | 'totalTimeMs' | 'avgTimeMs' | 'p95Ms';
 
 interface TopQueriesSectionProps {
   namespace: string;
@@ -24,9 +25,8 @@ interface TopQueriesSectionProps {
  * "Top queries" — the Database tab's per-statement analysis (issue #119 §4.2).
  *
  * Answers the app-developer question "which of my queries should I optimize?"
- * by aggregating normalized db.statement fingerprints from a bounded, cached
- * Tempo trace search (the backend owns the cost bounds and normalization —
- * every statement here is a fingerprint, never a raw literal, §6). The one
+ * with every database call in the window counted (TraceQL metrics on the
+ * backend), grouped by normalized statement — never a raw literal (§6). The one
  * list is re-sortable by the three PRD lenses: total time (the expensive one),
  * count (the frequent one), and p95 (the tail).
  */
@@ -54,18 +54,17 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
     <div className={styles.section}>
       <h4 className={styles.sectionTitle}>Top queries</h4>
       <p className={styles.sectionSubtitle}>
-        Normalized database statements aggregated from a bounded, cached sample of this service&apos;s traces. Sort by
-        total time (the most expensive), count (the most frequent), or P95 (the slow tail) to decide what to optimize.
-        Literals are stripped to a fingerprint before display.
+        Every database call in the window, grouped by statement. Sort by total time (the most expensive), calls (the
+        most frequent), or P95 (the slow tail) to decide what to optimize. Values in statements are replaced by ?.
       </p>
 
       <DataState
         loading={loading}
         error={fetchError ?? null}
         empty={isEmpty}
-        loadingText="Sampling traces for query statements…"
+        loadingText="Counting every database call in the window…"
         emptyTitle="No query statements found"
-        emptyMessage="No database client spans carrying db.statement were found in the sampled window. Widen the range, or check that the service exports CLIENT spans with a db.statement attribute."
+        emptyMessage="No database client spans were found in the window. Widen the range, or check that the service exports CLIENT spans with a db.system.name (or db.system) attribute."
       >
         {unavailable ? (
           <div className={styles.notice}>
@@ -76,14 +75,16 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
           </div>
         ) : (
           <>
+            <LoadWarnings error={null} hasData incomplete={data?.incomplete} />
             <table className={styles.table} aria-label="Top database queries">
               <colgroup>
                 <col style={{ width: 'auto' }} />
                 <col style={{ width: '12%' }} />
                 <col style={{ width: '9%' }} />
-                <col style={{ width: '13%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '11%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '10%' }} />
                 <col style={{ width: '44px' }} />
               </colgroup>
               <thead>
@@ -102,7 +103,14 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
                     sortDir={sortDir}
                     onSort={toggleSort}
                   />
-                  <SortHeader field="count" label="Count" sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
+                  <SortHeader field="count" label="Calls" sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
+                  <SortHeader
+                    field="errors"
+                    label="Errors"
+                    sortField={sortField}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
                   <SortHeader
                     field="totalTimeMs"
                     label="Total time"
@@ -118,21 +126,28 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
                     onSort={toggleSort}
                   />
                   <SortHeader field="p95Ms" label="P95" sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
-                  <th scope="col" aria-label="Trace link" />
+                  <th scope="col" aria-label="Traces" />
                 </tr>
               </thead>
               <tbody>
                 {sorted.map((q, i) => (
-                  <QueryRow key={`${q.dbSystem}:${q.statement}:${i}`} query={q} tracesUid={tracesUid} />
+                  <QueryRow
+                    key={`${q.dbSystem}:${q.statement}:${i}`}
+                    query={q}
+                    tracesUid={tracesUid}
+                    fromMs={fromMs}
+                    toMs={toMs}
+                  />
                 ))}
               </tbody>
             </table>
             <p className={styles.footnote}>
               {data && (
                 <>
-                  Sampled {data.sampled.toLocaleString()} DB span{data.sampled === 1 ? '' : 's'} over the last{' '}
-                  {formatWindow(data.windowSeconds)}
-                  {data.truncated && ' (bounded sample — the scan limit was reached)'}.
+                  {data.spans.toLocaleString()} database call{data.spans === 1 ? '' : 's'} counted over{' '}
+                  {formatWindow(data.windowSeconds)}, {data.statements.toLocaleString()} statement
+                  {data.statements === 1 ? '' : 's'}
+                  {data.statements > queries.length && ` (the ${queries.length} with the most total time shown)`}.
                 </>
               )}
             </p>
@@ -143,15 +158,22 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
   );
 }
 
-function QueryRow({ query, tracesUid }: { query: TopQuery; tracesUid: string }) {
+function QueryRow({
+  query,
+  tracesUid,
+  fromMs,
+  toMs,
+}: {
+  query: TopQuery;
+  tracesUid: string;
+  fromMs: number;
+  toMs: number;
+}) {
   const styles = useStyles2(getStyles);
   const [expanded, setExpanded] = useState(false);
   const isKeyValue = /redis|valkey|keydb|memcached/i.test(query.dbSystem);
-  const opWord = isKeyValue ? 'operation' : 'query';
-
-  // Opens in the drawer over the page; a new-tab click opens the same drawer in a new tab.
-  const traceId = tracesUid ? validTraceId(query.traceId) : '';
-  const traceHref = traceId ? traceDrawerHref(traceId) : undefined;
+  const opWord = isKeyValue ? 'command' : 'query';
+  const traceHref = tracesUid && query.traceQL ? queryTracesUrl(tracesUid, query.traceQL, fromMs, toMs) : undefined;
 
   return (
     <tr>
@@ -162,9 +184,8 @@ function QueryRow({ query, tracesUid }: { query: TopQuery; tracesUid: string }) 
           onClick={() => setExpanded((v) => !v)}
           title={expanded ? 'Collapse' : 'Expand full statement'}
         >
-          {query.statement}
+          {statementLabel(query.statement)}
         </button>
-        {query.table && <span className={styles.tableTag}>{query.table}</span>}
       </td>
       <td>
         <span className={styles.systemCell}>
@@ -173,18 +194,14 @@ function QueryRow({ query, tracesUid }: { query: TopQuery; tracesUid: string }) 
         </span>
       </td>
       <td className={styles.numCell}>{query.count.toLocaleString()}</td>
+      <td className={query.errors > 0 ? styles.numCellError : styles.numCell}>{query.errors.toLocaleString()}</td>
       <td className={styles.numCell}>{formatDuration(query.totalTimeMs, 'ms')}</td>
       <td className={styles.numCell}>{formatDuration(query.avgTimeMs, 'ms')}</td>
       <td className={styles.numCell}>{formatDuration(query.p95Ms, 'ms')}</td>
       <td className={styles.linkCell}>
         {traceHref ? (
-          <Tooltip content={`View a representative trace for this ${opWord}`}>
-            <a
-              href={traceHref}
-              onClick={openTraceOnClick(traceId)}
-              className={styles.traceLink}
-              aria-label="View representative trace"
-            >
+          <Tooltip content={`Traces that ran this ${opWord}`}>
+            <a href={traceHref} className={styles.traceLink} aria-label={`Traces that ran this ${opWord}`}>
               <Icon name="compass" size="sm" />
             </a>
           </Tooltip>
@@ -209,6 +226,11 @@ function formatWindow(seconds: number): string {
 
 const getStyles = (theme: GrafanaTheme2) => ({
   ...getTableStyles(theme),
+  numCellError: css`
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: ${theme.colors.error.text};
+  `,
   section: css`
     display: flex;
     flex-direction: column;
@@ -257,17 +279,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     color: ${theme.colors.text.primary};
     white-space: pre-wrap;
     word-break: break-word;
-  `,
-  tableTag: css`
-    display: inline-block;
-    margin-top: ${theme.spacing(0.5)};
-    padding: 0 ${theme.spacing(0.75)};
-    border-radius: ${theme.shape.radius.default};
-    background: ${theme.colors.background.secondary};
-    border: 1px solid ${theme.colors.border.weak};
-    color: ${theme.colors.text.secondary};
-    font-size: ${theme.typography.bodySmall.fontSize};
-    font-family: ${theme.typography.fontFamilyMonospace};
   `,
   systemCell: css`
     display: inline-flex;
