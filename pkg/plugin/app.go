@@ -421,6 +421,7 @@ func (a *App) routes() []appRoute {
 		{"/services/{namespace}/{service}/scorecard", a.handleScorecard},
 		{"/services/{namespace}/{service}/alerts", a.handleServiceAlerts},
 		{"/services/{namespace}/{service}/investigate", a.handleInvestigate},
+		{"/services/{namespace}/{service}/profiles/hotspots", a.handleProfileHotspots},
 		{"/investigate/status", a.handleInvestigateStatus},
 		{"/jobs", a.handleJobs},
 		{"/service-map", a.handleServiceMap},

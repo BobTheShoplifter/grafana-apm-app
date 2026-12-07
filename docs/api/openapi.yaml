@@ -777,6 +777,15 @@ paths:
                 from: { type: integer, description: "Window start, epoch ms. Default: an hour ago." }
                 to: { type: integer, description: "Window end, epoch ms. Default: now." }
                 environment: { type: string }
+                focus:
+                  type: string
+                  maxLength: 6000
+                  description: >
+                    What the user is looking at, e.g. a chart's title, queries, time range and a summary
+                    of its series ("Explain this"). Passed to the model as data. Longer text is cut.
+                dependency:
+                  type: string
+                  description: Set when the question is about a dependency (host, database or queue) rather than the service.
       responses:
         "200":
           description: The event stream.
@@ -785,6 +794,66 @@ paths:
               schema: { type: string }
         "403": { description: The caller is not an Editor or Admin. }
         "412": { description: No Anthropic API key is configured. }
+
+  /services/{namespace}/{service}/profiles/hotspots:
+    get:
+      tags: [experimental]
+      summary: Where a service spends its time in code, from continuous profiles (Pyroscope).
+      description: |
+        The service's top functions by self and total time in the window, from the detected
+        Pyroscope datasource (through Grafana's datasource proxy). Values are in the profile
+        type's sample unit (`unit`, nanoseconds for CPU and wall time). A profile covers whole
+        processes, not single requests. Without a Pyroscope datasource the answer is empty with
+        `available: false`.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: profileType
+          in: query
+          description: Profile type id (name:sampleType:sampleUnit:periodType:periodUnit). Default CPU time.
+          schema: { type: string }
+        - name: version
+          in: query
+          description: Only this deployed version (service_version label).
+          schema: { type: string }
+        - name: pod
+          in: query
+          description: Only this pod.
+          schema: { type: string }
+        - name: limit
+          in: query
+          description: Functions per list (1-100, default 20).
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Top functions.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  note: { type: string }
+                  profileType: { type: string }
+                  profileTypes: { type: array, items: { type: string } }
+                  unit: { type: string }
+                  selector: { type: string }
+                  total: { type: integer, format: int64 }
+                  idle: { type: integer, format: int64, description: The runtime's idle pseudo-frame, left out of the lists. }
+                  truncated: { type: integer, format: int64, description: Small frames Pyroscope folded into "other". }
+                  versions: { type: array, items: { type: string } }
+                  functions:
+                    type: array
+                    description: Top functions by self time.
+                    items: { $ref: "#/components/schemas/ProfileFunction" }
+                  byTotal:
+                    type: array
+                    description: Top functions by total time.
+                    items: { $ref: "#/components/schemas/ProfileFunction" }
+        "400": { description: Invalid profileType or time range. }
+        "500": { description: Pyroscope did not answer. }
 
   /investigate/status:
     get:
@@ -1115,6 +1184,14 @@ components:
               error: { type: string, example: "missing or invalid service" }
 
   schemas:
+    ProfileFunction:
+      type: object
+      properties:
+        name: { type: string, description: The frame as the profiler wrote it. }
+        function: { type: string }
+        file: { type: string, description: "File and line for file:function:line frames (node_modules paths shortened)." }
+        self: { type: integer, format: int64 }
+        total: { type: integer, format: int64 }
     Capabilities:
       type: object
       properties:
