@@ -1554,7 +1554,16 @@ export interface EndpointErrorGroup {
   spanId?: string;
 }
 
+export interface EndpointStatusErrors {
+  /** Empty for failed requests without an HTTP status code. */
+  statusCode: string;
+  count: number;
+  /** Per span-metric step (metricsStepMs), from the step the status code starts in. */
+  buckets: number[];
+}
+
 export interface EndpointDetailResponse {
+  /** 'traceql' when the numbers are there; `source` says where they come from. */
   mode: 'traceql' | 'unavailable';
   note?: string;
   endpoint: string;
@@ -1580,6 +1589,23 @@ export interface EndpointDetailResponse {
   /** Sections whose queries Tempo did not answer: their numbers read 0 but are unknown. */
   incomplete?: string[];
   bucketMs: number;
+  /** TraceQL metrics over the window, or span metrics for windows over 6 hours. */
+  source?: 'traceql' | 'spanmetrics';
+  /** Span metrics: the bucket width (an hour, or a day over three days). */
+  metricsStepMs?: number;
+  /** Span metrics: the sections still read from the traces, over traceFrom..traceTo only. */
+  traceSections?: string[];
+  /** Span metrics: the part of the window the traces (and the trace lists) cover; absent when none. */
+  traceFrom?: number;
+  traceTo?: number;
+  /** Set when the versions cover only the window from this time on. */
+  versionsFrom?: number;
+  /** Span metrics: failed requests by HTTP status code. */
+  errorsByStatus?: EndpointStatusErrors[];
+  /** Set when errorsByStatus covers only the window from this time on. */
+  statusCodesFrom?: number;
+  /** Span metrics: the latency histogram's highest bucket; a percentile at it is at least this. */
+  latencyCapMs?: number;
 }
 
 export interface ServiceEndpointRow {
@@ -1631,6 +1657,9 @@ export interface EndpointTracesResponse {
   note?: string;
   points: EndpointTracePoint[];
   traces: EndpointTraceRow[];
+  /** Set when the sample covers only this part of a long window. */
+  from?: number;
+  to?: number;
 }
 
 function endpointParams(
@@ -1651,11 +1680,12 @@ export async function getEndpointDetail(
   kind: EndpointKind,
   from: number,
   to: number,
-  tracesUid: string
+  tracesUid: string,
+  environment?: string
 ): Promise<EndpointDetailResponse> {
   return fetchResource<EndpointDetailResponse>(
     `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/endpoint`,
-    endpointParams(name, kind, from, to, tracesUid)
+    endpointParams(name, kind, from, to, tracesUid, environment ? { environment } : undefined)
   );
 }
 
@@ -1758,13 +1788,15 @@ export async function getServiceOverview(
   service: string,
   from: number,
   to: number,
-  tracesUid: string
+  tracesUid: string,
+  environment?: string
 ): Promise<EndpointDetailResponse> {
   return fetchResource<EndpointDetailResponse>(
     `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/overview`,
     {
       ...timeParams(from, to),
       tracesUid,
+      ...(environment ? { environment } : {}),
     }
   );
 }

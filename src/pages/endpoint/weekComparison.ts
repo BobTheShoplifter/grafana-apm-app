@@ -40,6 +40,8 @@ export interface WeekComparison {
   requests: string;
   /** p95 in seconds from span metrics, now ("p95") and a week earlier ("p95_last_week"). */
   latency: string;
+  /** Only the week-earlier p95, for a latency chart that is span metrics itself. */
+  latencyLastWeek: string;
 }
 
 export interface WeekComparisonInput {
@@ -60,9 +62,10 @@ export interface WeekComparisonInput {
 
 /**
  * The span-metrics matcher for the requests a page shows (no braces): the service's server and
- * consumer spans, or one endpoint's. Null when the service name cannot go into PromQL safely.
+ * consumer spans, or one endpoint's; with spanKinds, the service's spans of those kinds (its
+ * calls out: client and producer). Null when the service name cannot go into PromQL safely.
  */
-export function spanMetricsMatcher(input: WeekComparisonInput): string | null {
+export function spanMetricsMatcher(input: WeekComparisonInput, spanKinds?: string[]): string | null {
   const service = sanitizeLabelValue(input.service);
   if (!service) {
     return null;
@@ -76,7 +79,9 @@ export function spanMetricsMatcher(input: WeekComparisonInput): string | null {
     }
     parts.push(`${input.serviceNamespaceLabel || l.serviceNamespace}="${ns}"`);
   }
-  if (input.name) {
+  if (spanKinds) {
+    parts.push(`${l.spanKind}=~"${spanKinds.join('|')}"`);
+  } else if (input.name) {
     const kind = input.kind === 'consumer' ? otel.spanKinds.consumer : otel.spanKinds.server;
     // JSON string escaping is valid PromQL string escaping.
     parts.push(`${l.spanName}=${JSON.stringify(input.name)}`, `${l.spanKind}="${kind}"`);
@@ -99,7 +104,9 @@ function tagged(expr: string, name: string): string {
 }
 
 /** The two comparison queries; pure, for tests. Null when the page's requests cannot be matched. */
-export function weekComparisonQueries(input: WeekComparisonInput): { requests: string; latency: string } | null {
+export function weekComparisonQueries(
+  input: WeekComparisonInput
+): { requests: string; latency: string; latencyLastWeek: string } | null {
   const m = spanMetricsMatcher(input);
   if (!m || !input.callsMetric || !input.durationMetric) {
     return null;
@@ -112,6 +119,7 @@ export function weekComparisonQueries(input: WeekComparisonInput): { requests: s
   return {
     requests: `${tagged(calls(m), 'requests')} or ${tagged(calls(errors), 'errors')}`,
     latency: `${tagged(p95(''), 'p95')} or ${tagged(p95(' offset 7d'), 'p95_last_week')}`,
+    latencyLastWeek: tagged(p95(' offset 7d'), 'p95_last_week'),
   };
 }
 
@@ -130,7 +138,7 @@ const MIXED_DATASOURCE = { type: 'mixed', uid: '-- Mixed --' };
 export function addWeekComparison(
   runner: SceneQueryRunner,
   comparison: WeekComparison | undefined,
-  which: 'requests' | 'latency'
+  which: 'requests' | 'latency' | 'latencyLastWeek'
 ): SceneQueryRunner {
   if (!comparison) {
     return runner;

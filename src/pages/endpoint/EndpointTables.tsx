@@ -2,7 +2,13 @@ import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Badge, Button, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
-import { EndpointErrorGroup, EndpointPeer, EndpointSpanRow, EndpointVersion } from '../../api/client';
+import {
+  EndpointErrorGroup,
+  EndpointPeer,
+  EndpointSpanRow,
+  EndpointStatusErrors,
+  EndpointVersion,
+} from '../../api/client';
 import { openTraceDrawer } from '../../components/TraceDrawer/traceLinks';
 import { formatErrorRate, formatRate } from '../../utils/format';
 import { formatMs, shortVersion, timeAgo } from './format';
@@ -14,13 +20,15 @@ import { formatMs, shortVersion, timeAgo } from './format';
 export function VersionsTable({
   versions,
   onCompare,
+  emptyText = 'No version information on these spans (resource attribute service.version).',
 }: {
   versions: EndpointVersion[];
   onCompare?: (version: string) => void;
+  emptyText?: string;
 }) {
   const styles = useStyles2(getStyles);
   if (versions.length === 0) {
-    return <p className={styles.empty}>No version information on these spans (resource attribute service.version).</p>;
+    return <p className={styles.empty}>{emptyText}</p>;
   }
   return (
     <table className={styles.table}>
@@ -149,6 +157,43 @@ function Sparkline({ buckets }: { buckets: number[] }) {
         />
       ))}
     </svg>
+  );
+}
+
+/**
+ * Failed requests by HTTP status code over the window (span metrics), with their volume per
+ * step. `since` is set when span metrics carry the status code only from that time on.
+ */
+export function StatusErrors({ rows, since }: { rows: EndpointStatusErrors[]; since?: number }) {
+  const styles = useStyles2(getStyles);
+  if (rows.length === 0) {
+    return null;
+  }
+  return (
+    <>
+      <div className={styles.caption}>
+        Failed requests by HTTP status
+        {since ? `, since ${dateTimeFormat(since)} (span metrics carry it from then on)` : ''}
+      </div>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th>Status</th>
+            <th className={styles.num}>Count</th>
+            <th>Volume</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.statusCode}>
+              <td>{r.statusCode ? `HTTP ${r.statusCode}` : 'No status code'}</td>
+              <td className={styles.num}>{Math.round(r.count).toLocaleString()}</td>
+              <td>{r.buckets.length > 1 && <Sparkline buckets={r.buckets} />}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
   );
 }
 
@@ -323,6 +368,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
   empty: css`
     color: ${theme.colors.text.secondary};
     margin: ${theme.spacing(1, 0)};
+  `,
+  caption: css`
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    margin-top: ${theme.spacing(1)};
   `,
   errorTitle: css`
     font-weight: ${theme.typography.fontWeightMedium};

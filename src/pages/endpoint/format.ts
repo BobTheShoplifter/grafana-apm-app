@@ -15,6 +15,14 @@ export function formatMs(ms: number): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
+/**
+ * A percentile from span metrics: at the histogram's highest bucket (capMs) the true value is
+ * at least that, so it reads "≥ 4.10s".
+ */
+export function formatLatency(ms: number, capMs?: number): string {
+  return capMs && ms >= capMs ? `≥ ${formatMs(capMs)}` : formatMs(ms);
+}
+
 /** "3 minutes ago", "2 hours ago", "4 days ago". */
 export function timeAgo(ms: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));

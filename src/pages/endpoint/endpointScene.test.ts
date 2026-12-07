@@ -15,6 +15,7 @@ import {
   topSeries,
   traceQLString,
 } from './endpointScene';
+import { SPAN_METRIC_PEER_LABELS } from './longRange';
 import { formatMs, shortVersion, timeAgo } from './format';
 
 function frame(refId: string, labels: Record<string, string>, points: Array<[number, number]>): DataFrame {
@@ -180,6 +181,20 @@ describe('timeShareFrames', () => {
     const out = timeShareFrames([frame('A', {}, [[1000, 2]])], 'api');
     expect(out).toHaveLength(1);
     expect(values(out[0])).toEqual([100]);
+  });
+
+  it('reads span metrics peer labels, and a marked peer without any labels', () => {
+    const frames = [
+      frame('A', {}, [[1000, 10]]),
+      frame('B', { db_system: 'mysql', server_address: 'db1', apm_peer: '1' }, [[1000, 3]]),
+      frame('B', { apm_peer: '1' }, [[1000, 2]]),
+    ];
+    const out = timeShareFrames(frames, 'api', SPAN_METRIC_PEER_LABELS);
+    expect(out.map((f) => [f.fields[1].config.displayName, values(f)[0]])).toEqual([
+      ['api', 50],
+      ['mysql · db1', 30],
+      ['unknown host', 20],
+    ]);
   });
 });
 

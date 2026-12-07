@@ -41,16 +41,19 @@ export function Section({
 
 /**
  * Says when a page's numbers are stale or missing: a failed load keeps the previous load's
- * numbers on screen, and a partial answer from Tempo shows some numbers as 0.
+ * numbers on screen, and a partial answer shows some numbers as 0.
  */
 export function LoadWarnings({
   error,
   hasData,
   incomplete,
+  source,
 }: {
   error: string | null;
   hasData: boolean;
   incomplete?: string[];
+  /** Where the numbers come from: 'spanmetrics' over a long window. */
+  source?: string;
 }) {
   return (
     <>
@@ -62,12 +65,19 @@ export function LoadWarnings({
       )}
       {incomplete && incomplete.length > 0 && (
         <Alert severity="warning" title="Some numbers are missing">
-          Tempo did not answer in time for: {incomplete.join(', ')}. Those show as 0 here. Reload to try again, or pick
-          a shorter time range.
+          {source === 'spanmetrics'
+            ? `The metrics store or Tempo did not answer for: ${incomplete.join(', ')}. Those show as 0 here. Reload to try again.`
+            : `Tempo did not answer in time for: ${incomplete.join(', ')}. Those show as 0 here. Reload to try again, or pick a shorter time range.`}
         </Alert>
       )}
     </>
   );
+}
+
+/** One quiet line under a page's warnings, e.g. where its numbers come from. */
+export function PageNote({ text }: { text: string | null }) {
+  const styles = useStyles2(getStyles);
+  return text ? <div className={styles.note}>{text}</div> : null;
 }
 
 /** Shown in a section while numbers over every span are being computed. */
@@ -100,5 +110,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   body: css`
     padding: ${theme.spacing(1.5)};
+  `,
+  note: css`
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
   `,
 });

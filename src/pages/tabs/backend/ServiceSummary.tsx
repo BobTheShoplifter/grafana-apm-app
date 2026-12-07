@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { css } from '@emotion/css';
-import { GrafanaTheme2 } from '@grafana/data';
+import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Alert, RadioButtonGroup, useStyles2 } from '@grafana/ui';
 import {
   EndpointDetailResponse,
@@ -15,8 +15,8 @@ import { useAppNavigate } from '../../../utils/navigation';
 import { useFetch } from '../../../utils/useFetch';
 import { useTimeRange } from '../../../utils/timeRange';
 import { DependencyMap } from '../../endpoint/DependencyMap';
-import { DownstreamTable, VersionsTable } from '../../endpoint/EndpointTables';
-import { LoadWarnings, Section, SectionLoading } from '../../endpoint/Section';
+import { DownstreamTable, StatusErrors, VersionsTable } from '../../endpoint/EndpointTables';
+import { LoadWarnings, PageNote, Section, SectionLoading } from '../../endpoint/Section';
 import { RecentTraces, TraceScatter } from '../../endpoint/TraceViews';
 import {
   buildSummaryScene,
@@ -24,7 +24,8 @@ import {
   buildVersionScene,
   serviceSelectors,
 } from '../../endpoint/endpointScene';
-import { formatMs } from '../../endpoint/format';
+import { formatLatency } from '../../endpoint/format';
+import { isLongRange, spanMetricsNote, topEndpointNames, useSpanMetricsCharts } from '../../endpoint/longRange';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
 import { useWeekComparison } from '../../endpoint/weekComparison';
 import { useDeployMarkers } from '../../endpoint/deployMarkers';
@@ -50,7 +51,8 @@ interface Props {
 /**
  * The service as one page, like an APM tool's service page: summary charts, every endpoint
  * (sortable), deployments, dependencies, traces and errors. Everything but the trace scatter
- * and the request list counts every span in the window (TraceQL metrics).
+ * and the request list counts every span in the window (TraceQL metrics), or over a long
+ * window every request in span metrics (longRange.ts).
  */
 export function ServiceSummary({ service, namespace, environment, onOpenEndpoint }: Props) {
   const styles = useStyles2(getStyles);
@@ -65,8 +67,8 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const openCompare = (version: string) => updateParams({ [DEPLOY_COMPARE_PARAM]: version });
 
   const overview = useFetch<EndpointDetailResponse>(
-    () => getServiceOverview(namespace, service, fromMs, toMs, tracesUid),
-    [namespace, service, fromMs, toMs, tracesUid],
+    () => getServiceOverview(namespace, service, fromMs, toMs, tracesUid, environment),
+    [namespace, service, fromMs, toMs, tracesUid, environment],
     { skip: !tracesUid }
   );
   const traces = useFetch<EndpointTracesResponse>(
@@ -78,10 +80,23 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const week = useWeekComparison({ namespace, service, environment });
 
   const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
+  // Over a long window the charts read span metrics, like the numbers (longRange.ts).
+  const long = isLongRange(fromMs, toMs);
+  const spanMetrics = useSpanMetricsCharts({ namespace, service, environment });
+  const chartsReady = !long || spanMetrics.ready;
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const input = useMemo(
-    () => ({ sel, tracesUid, service, from, to, subject: 'the service', windowMs }),
-    [sel, tracesUid, service, from, to, windowMs]
+    () => ({
+      sel,
+      tracesUid,
+      service,
+      from,
+      to,
+      subject: 'the service',
+      spanMetrics: long ? spanMetrics.charts : undefined,
+      windowMs,
+    }),
+    [sel, tracesUid, service, from, to, long, spanMetrics.charts, windowMs]
   );
   const explain = useMemo(
     () => ({ namespace, service, environment, page: `service "${service}"` }),
@@ -90,18 +105,24 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
   const summaryScene = useMemo(
     () =>
-      tracesUid && week.ready
+      tracesUid && week.ready && chartsReady
         ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain)
         : null,
-    [input, tracesUid, week, explain, mark]
+    [input, tracesUid, week, chartsReady, explain, mark]
   );
-  const topScene = useMemo(
-    () => (tracesUid ? withExplain(mark(buildTopEndpointsScene(input)), explain) : null),
-    [input, tracesUid, explain, mark]
-  );
+  // Over span metrics the top-endpoint charts show the endpoints the table ranks first.
+  const rows = overview.data?.endpoints;
+  const topKey = input.spanMetrics && rows ? JSON.stringify(topEndpointNames(rows)) : '';
+  const topScene = useMemo(() => {
+    if (!tracesUid || !chartsReady || (input.spanMetrics && !topKey)) {
+      return null;
+    }
+    const top = topKey ? JSON.parse(topKey) : undefined;
+    return withExplain(mark(buildTopEndpointsScene(input, top)), explain);
+  }, [input, tracesUid, chartsReady, topKey, explain, mark]);
   const versionScene = useMemo(
-    () => (tracesUid ? withExplain(mark(buildVersionScene(input)), explain) : null),
-    [input, tracesUid, explain, mark]
+    () => (tracesUid && chartsReady ? withExplain(mark(buildVersionScene(input)), explain) : null),
+    [input, tracesUid, chartsReady, explain, mark]
   );
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
@@ -143,16 +164,17 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
           {d.note || 'TraceQL metrics are unavailable.'}
         </Alert>
       )}
-      <LoadWarnings error={overview.error} hasData={!!d} incomplete={d?.incomplete} />
+      <LoadWarnings error={overview.error} hasData={!!d} incomplete={d?.incomplete} source={d?.source} />
+      <PageNote text={spanMetricsNote(d, fromMs)} />
 
       <Section title="Service summary" icon="chart-line" id={backendSectionId.summary}>
         {d && d.mode === 'traceql' && (
           <div className={styles.stats}>
             <Stat label="Requests" value={formatRate(d.summary.rate)} />
             <Stat label="Errors" value={formatErrorRate(d.summary.errorRate)} error={d.summary.errorRate > 0} />
-            <Stat label="p50" value={formatMs(d.summary.p50Ms)} />
-            <Stat label="p95" value={formatMs(d.summary.p95Ms)} />
-            <Stat label="p99" value={formatMs(d.summary.p99Ms)} />
+            <Stat label="p50" value={formatLatency(d.summary.p50Ms, d.latencyCapMs)} />
+            <Stat label="p95" value={formatLatency(d.summary.p95Ms, d.latencyCapMs)} />
+            <Stat label="p99" value={formatLatency(d.summary.p99Ms, d.latencyCapMs)} />
             <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
           </div>
         )}
@@ -169,7 +191,20 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
 
       <Section title="Deployments" icon="code-branch" id={backendSectionId.deployments}>
         {versionScene && <versionScene.Component model={versionScene} />}
-        {d ? <VersionsTable versions={d.versions} onCompare={openCompare} /> : loading}
+        {d?.versionsFrom ? (
+          <p className={styles.empty}>
+            Versions since {dateTimeFormat(d.versionsFrom)}: span metrics carry the version from then on.
+          </p>
+        ) : null}
+        {d ? (
+          <VersionsTable
+            versions={d.versions}
+            onCompare={openCompare}
+            emptyText={d.source === 'spanmetrics' ? 'No versions in the span metrics of this window.' : undefined}
+          />
+        ) : (
+          loading
+        )}
       </Section>
 
       <Section title="Dependencies" icon="sitemap">
@@ -223,17 +258,22 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         {traces.error && <p className={styles.empty}>Could not load traces: {traces.error}</p>}
         {traces.data && (
           <>
-            <TraceScatter points={traces.data.points} fromMs={fromMs} toMs={toMs} />
+            <TraceScatter
+              points={traces.data.points}
+              fromMs={traces.data.from ?? fromMs}
+              toMs={traces.data.to ?? toMs}
+            />
             {traces.data.traces.length > 0 ? (
               <RecentTraces rows={traces.data.traces} showName />
             ) : (
-              <p className={styles.empty}>No requests in the window.</p>
+              <p className={styles.empty}>{traces.data.note ?? 'No requests in the window.'}</p>
             )}
           </>
         )}
       </Section>
 
       <Section title="Errors" icon="bug" id={backendSectionId.errors}>
+        <StatusErrors rows={d?.errorsByStatus ?? []} since={d?.statusCodesFrom} />
         <LoadWhenVisible>
           <ErrorTracking namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
         </LoadWhenVisible>

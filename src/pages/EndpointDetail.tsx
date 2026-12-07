@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
-import { GrafanaTheme2, PageLayoutType } from '@grafana/data';
+import { GrafanaTheme2, PageLayoutType, dateTimeFormat } from '@grafana/data';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Badge, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
 import {
@@ -21,11 +21,12 @@ import { sanitizeParam, tableViewParams, useAppNavigate } from '../utils/navigat
 import { useFetch } from '../utils/useFetch';
 import { useTimeRange } from '../utils/timeRange';
 import { DependencyMap } from './endpoint/DependencyMap';
-import { LoadWarnings, Section, SectionLoading } from './endpoint/Section';
-import { DownstreamTable, ErrorGroups, SpanSummary, VersionsTable } from './endpoint/EndpointTables';
+import { LoadWarnings, PageNote, Section, SectionLoading } from './endpoint/Section';
+import { DownstreamTable, ErrorGroups, SpanSummary, StatusErrors, VersionsTable } from './endpoint/EndpointTables';
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
-import { formatMs } from './endpoint/format';
+import { formatLatency } from './endpoint/format';
+import { isLongRange, spanMetricsNote, useSpanMetricsCharts } from './endpoint/longRange';
 import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
@@ -49,8 +50,9 @@ function splitMethod(name: string): [string, string] {
 
 /**
  * One endpoint of a service in detail: what an APM tool's resource page shows. Charts and
- * tables come from TraceQL metrics over every span in the window; the scatter and the
- * newest-requests list are samples, as everywhere else.
+ * tables come from TraceQL metrics over every span in the window, or over a long window from
+ * span metrics (longRange.ts); the scatter and the newest-requests list are samples, as
+ * everywhere else.
  */
 function EndpointDetail() {
   const { namespace: rawNs = '_', service = '' } = useParams<{ namespace: string; service: string }>();
@@ -69,8 +71,8 @@ function EndpointDetail() {
   const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
 
   const detail = useFetch<EndpointDetailResponse>(
-    () => getEndpointDetail(namespace, service, name, kind, fromMs, toMs, tracesUid),
-    [namespace, service, name, kind, fromMs, toMs, tracesUid],
+    () => getEndpointDetail(namespace, service, name, kind, fromMs, toMs, tracesUid, envFilter || undefined),
+    [namespace, service, name, kind, fromMs, toMs, tracesUid, envFilter],
     { skip: !name || !tracesUid }
   );
   const traces = useFetch<EndpointTracesResponse>(
@@ -85,6 +87,11 @@ function EndpointDetail() {
   const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
+  // Over a long window the charts read span metrics, like the numbers (longRange.ts).
+  const long = isLongRange(fromMs, toMs);
+  const spanMetrics = useSpanMetricsCharts({ namespace, service, environment: envFilter, name, kind });
+  const chartsReady = !long || spanMetrics.ready;
+  const sm = long ? spanMetrics.charts : undefined;
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const explain = useMemo(
     () => ({
@@ -97,17 +104,29 @@ function EndpointDetail() {
   );
   const summaryScene = useMemo(
     () =>
-      tracesUid && name && week.ready
+      tracesUid && name && week.ready && chartsReady
         ? withExplain(
-            buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
+            buildSummaryScene({
+              sel,
+              tracesUid,
+              service,
+              from,
+              to,
+              comparison: week.comparison,
+              spanMetrics: sm,
+              windowMs,
+            }),
             explain
           )
         : null,
-    [sel, tracesUid, service, name, from, to, week, windowMs, explain]
+    [sel, tracesUid, service, name, from, to, week, chartsReady, sm, windowMs, explain]
   );
   const versionScene = useMemo(
-    () => (tracesUid && name ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),
-    [sel, tracesUid, service, name, from, to, explain]
+    () =>
+      tracesUid && name && chartsReady
+        ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to, spanMetrics: sm }), explain)
+        : null,
+    [sel, tracesUid, service, name, from, to, chartsReady, sm, explain]
   );
 
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
@@ -171,7 +190,8 @@ function EndpointDetail() {
             {d.note || 'TraceQL metrics are unavailable.'}
           </Alert>
         )}
-        <LoadWarnings error={detail.error} hasData={!!d} incomplete={d?.incomplete} />
+        <LoadWarnings error={detail.error} hasData={!!d} incomplete={d?.incomplete} source={d?.source} />
+        <PageNote text={spanMetricsNote(d, fromMs)} />
 
         <div className={styles.stats}>
           {detail.loading && !d ? (
@@ -180,9 +200,9 @@ function EndpointDetail() {
             <>
               <Stat label="Requests" value={formatRate(d.summary.rate)} />
               <Stat label="Errors" value={formatErrorRate(d.summary.errorRate)} error={d.summary.errorRate > 0} />
-              <Stat label="p50" value={formatMs(d.summary.p50Ms)} />
-              <Stat label="p95" value={formatMs(d.summary.p95Ms)} />
-              <Stat label="p99" value={formatMs(d.summary.p99Ms)} />
+              <Stat label="p50" value={formatLatency(d.summary.p50Ms, d.latencyCapMs)} />
+              <Stat label="p95" value={formatLatency(d.summary.p95Ms, d.latencyCapMs)} />
+              <Stat label="p99" value={formatLatency(d.summary.p99Ms, d.latencyCapMs)} />
               <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
             </>
           ) : null}
@@ -242,23 +262,46 @@ function EndpointDetail() {
           {traces.loading && !traces.data && <LoadingPlaceholder text="Sampling traces…" />}
           {traces.data && (
             <>
-              <TraceScatter points={traces.data.points} fromMs={fromMs} toMs={toMs} />
+              <TraceScatter
+                points={traces.data.points}
+                fromMs={traces.data.from ?? fromMs}
+                toMs={traces.data.to ?? toMs}
+              />
               {traces.data.traces.length > 0 ? (
                 <RecentTraces rows={traces.data.traces} />
               ) : (
-                <p className={styles.empty}>No requests in the window.</p>
+                <p className={styles.empty}>{traces.data.note ?? 'No requests in the window.'}</p>
               )}
             </>
           )}
         </Section>
 
         <Section title="Errors" icon="bug">
-          {d ? <ErrorGroups groups={d.errors} /> : <SectionLoading loading={detail.loading} />}
+          {d ? (
+            <>
+              <StatusErrors rows={d.errorsByStatus ?? []} since={d.statusCodesFrom} />
+              <ErrorGroups groups={d.errors} />
+            </>
+          ) : (
+            <SectionLoading loading={detail.loading} />
+          )}
         </Section>
 
         <Section title="Deployments" icon="code-branch">
           {versionScene && <versionScene.Component model={versionScene} />}
-          {d ? <VersionsTable versions={d.versions} /> : <SectionLoading loading={detail.loading} />}
+          {d?.versionsFrom ? (
+            <p className={styles.empty}>
+              Versions since {dateTimeFormat(d.versionsFrom)}: span metrics carry the version from then on.
+            </p>
+          ) : null}
+          {d ? (
+            <VersionsTable
+              versions={d.versions}
+              emptyText={d.source === 'spanmetrics' ? 'No versions in the span metrics of this window.' : undefined}
+            />
+          ) : (
+            <SectionLoading loading={detail.loading} />
+          )}
         </Section>
 
         <Section title="Span summary" icon="list-ul">
