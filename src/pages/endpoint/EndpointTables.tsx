@@ -1,14 +1,23 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
-import { Badge, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
+import { Badge, Button, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
 import { EndpointErrorGroup, EndpointPeer, EndpointSpanRow, EndpointVersion } from '../../api/client';
 import { openTraceDrawer } from '../../components/TraceDrawer/traceLinks';
 import { formatErrorRate, formatRate } from '../../utils/format';
 import { formatMs, shortVersion, timeAgo } from './format';
 
-/** Deployed versions that served this endpoint in the window, newest first. */
-export function VersionsTable({ versions }: { versions: EndpointVersion[] }) {
+/**
+ * Deployed versions that served this endpoint in the window, newest first. With onCompare,
+ * each version gets a Compare action (before against after its deploy).
+ */
+export function VersionsTable({
+  versions,
+  onCompare,
+}: {
+  versions: EndpointVersion[];
+  onCompare?: (version: string) => void;
+}) {
   const styles = useStyles2(getStyles);
   if (versions.length === 0) {
     return <p className={styles.empty}>No version information on these spans (resource attribute service.version).</p>;
@@ -23,6 +32,7 @@ export function VersionsTable({ versions }: { versions: EndpointVersion[] }) {
           <th className={styles.num}>Requests/s</th>
           <th className={styles.num}>Error rate</th>
           <th className={styles.num}>p95 latency</th>
+          {onCompare && <th />}
         </tr>
       </thead>
       <tbody>
@@ -38,6 +48,21 @@ export function VersionsTable({ versions }: { versions: EndpointVersion[] }) {
             <td className={styles.num}>{formatRate(v.rate)}</td>
             <td className={v.errorRate > 0 ? styles.numError : styles.num}>{formatErrorRate(v.errorRate)}</td>
             <td className={styles.num}>{formatMs(v.p95Ms)}</td>
+            {onCompare && (
+              <td className={styles.num}>
+                {v.version !== 'unknown' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fill="text"
+                    onClick={() => onCompare(v.version)}
+                    tooltip="Before against after this deploy"
+                  >
+                    Compare
+                  </Button>
+                )}
+              </td>
+            )}
           </tr>
         ))}
       </tbody>

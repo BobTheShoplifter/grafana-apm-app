@@ -257,6 +257,63 @@ paths:
             application/json:
               schema: { type: object }
 
+  /services/{namespace}/{service}/anomalies:
+    get:
+      tags: [experimental]
+      summary: What changed for a service, against the same hours last week and the hour before the latest deploy.
+      description: >-
+        Flags only clear changes (p95 latency, error rate, request volume, per-endpoint regressions, new error types),
+        with minimum traffic and absolute deltas. Requests, errors and latency come from span metrics (every request);
+        deploys (a service.version first serving, or a new ReplicaSet when spans carry no version) and error types come
+        from Tempo when tracesUid is given. A partial answer lists the missing comparisons in `incomplete` and is not
+        cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - { $ref: "#/components/parameters/environment" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Change flags, the latest deploy and the compared windows.
+          content:
+            application/json:
+              schema: { type: object }
+
+  /services/{namespace}/{service}/deployments/compare:
+    get:
+      tags: [experimental]
+      summary: One deploy of a service, before against after.
+      description: >-
+        The deploy time is when the version first served a request (TraceQL metrics by service.version, up to 7 days
+        back). Requests, error rate, p50/p95/p99 and per-endpoint changes compare equally long windows before and after
+        it (span metrics); error types new after the deploy come from Tempo. `mode` is `unavailable` with a `note` when
+        the version cannot be compared (not found, already running when the traces begin, deployed minutes ago).
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - name: version
+          in: query
+          required: true
+          schema: { type: string, maxLength: 256 }
+        - name: window
+          in: query
+          description: Length of each side in seconds (300-86400, default 3600). Shorter when the deploy is more recent.
+          schema: { type: integer, minimum: 300, maximum: 86400 }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Before and after numbers, endpoint regressions and improvements, new error types.
+          content:
+            application/json:
+              schema: { type: object }
+
   /services/{namespace}/{service}/frontend:
     get:
       tags: [experimental]

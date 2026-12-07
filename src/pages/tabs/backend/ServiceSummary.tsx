@@ -31,6 +31,10 @@ import { useDeployMarkers } from '../../endpoint/deployMarkers';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
 import { withExplain } from '../../../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../../../components/Profiles/CodeHotspots';
+import { useUrlParams } from '../../../utils/useUrlState';
+import { ChangeFlags } from './ChangeFlags';
+import { DeploymentCompareDrawer } from './DeploymentCompare';
+import { DEPLOY_COMPARE_PARAM, backendSectionId } from './changeLinks';
 
 interface Props {
   service: string;
@@ -51,6 +55,8 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const ds = usePluginDatasources(environment || undefined);
   const tracesUid = ds.tracesUid ?? '';
   const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
+  const updateParams = useUrlParams();
+  const openCompare = (version: string) => updateParams({ [DEPLOY_COMPARE_PARAM]: version });
 
   const overview = useFetch<EndpointDetailResponse>(
     () => getServiceOverview(namespace, service, fromMs, toMs, tracesUid),
@@ -108,6 +114,23 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
 
   return (
     <div className={styles.page}>
+      <ChangeFlags
+        service={service}
+        namespace={namespace}
+        environment={environment}
+        fromMs={fromMs}
+        toMs={toMs}
+        tracesUid={tracesUid}
+        onOpenEndpoint={onOpenEndpoint}
+        onCompare={openCompare}
+      />
+      <DeploymentCompareDrawer
+        service={service}
+        namespace={namespace}
+        environment={environment}
+        tracesUid={tracesUid}
+        onOpenEndpoint={onOpenEndpoint}
+      />
       {d?.mode === 'unavailable' && (
         <Alert severity="warning" title="Tempo did not answer">
           {d.note || 'TraceQL metrics are unavailable.'}
@@ -115,7 +138,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
       )}
       <LoadWarnings error={overview.error} hasData={!!d} incomplete={d?.incomplete} />
 
-      <Section title="Service summary" icon="chart-line">
+      <Section title="Service summary" icon="chart-line" id={backendSectionId.summary}>
         {d && d.mode === 'traceql' && (
           <div className={styles.stats}>
             <Stat label="Requests" value={formatRate(d.summary.rate)} />
@@ -132,14 +155,14 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
 
       <TrafficShapeSections shape={shape} />
 
-      <Section title="Endpoints" icon="list-ul">
+      <Section title="Endpoints" icon="list-ul" id={backendSectionId.endpoints}>
         {topScene && <topScene.Component model={topScene} />}
         {d ? <ServiceEndpointsTable rows={d.endpoints ?? []} onOpen={onOpenEndpoint} /> : loading}
       </Section>
 
-      <Section title="Deployments" icon="code-branch">
+      <Section title="Deployments" icon="code-branch" id={backendSectionId.deployments}>
         {versionScene && <versionScene.Component model={versionScene} />}
-        {d ? <VersionsTable versions={d.versions} /> : loading}
+        {d ? <VersionsTable versions={d.versions} onCompare={openCompare} /> : loading}
       </Section>
 
       <Section title="Dependencies" icon="sitemap">
@@ -194,7 +217,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         )}
       </Section>
 
-      <Section title="Errors" icon="bug">
+      <Section title="Errors" icon="bug" id={backendSectionId.errors}>
         {d ? <ErrorGroups groups={d.errors} whereLabel="Endpoint" whereFallback="(request)" /> : loading}
       </Section>
     </div>
