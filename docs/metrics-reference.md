@@ -341,6 +341,7 @@ Each group shows rate, error rate, and p50/p95/p99 duration per operation.
 | `service.namespace` | Groups services by team/domain (maps to k8s namespace) | Recommended |
 | `deployment.environment` | Enables environment filtering | Recommended |
 | `telemetry.sdk.language` | Shows SDK language icon next to service names | Optional |
+| `k8s.pod.name` | Splits requests, errors and latency per pod (Pods section of the service and endpoint pages) | Optional |
 | `http.route` | Produces clean operation names instead of raw URLs | Optional |
 
 ### Span Metric Dimensions
