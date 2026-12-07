@@ -25,6 +25,7 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatMs } from '../../endpoint/format';
+import { useDeployMarkers } from '../../endpoint/deployMarkers';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
 
 interface Props {
@@ -63,9 +64,10 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     () => ({ sel, tracesUid, service, from, to, subject: 'the service' }),
     [sel, tracesUid, service, from, to]
   );
-  const summaryScene = useMemo(() => (tracesUid ? buildSummaryScene(input) : null), [input, tracesUid]);
-  const topScene = useMemo(() => (tracesUid ? buildTopEndpointsScene(input) : null), [input, tracesUid]);
-  const versionScene = useMemo(() => (tracesUid ? buildVersionScene(input) : null), [input, tracesUid]);
+  const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
+  const summaryScene = useMemo(() => (tracesUid ? mark(buildSummaryScene(input)) : null), [input, tracesUid, mark]);
+  const topScene = useMemo(() => (tracesUid ? mark(buildTopEndpointsScene(input)) : null), [input, tracesUid, mark]);
+  const versionScene = useMemo(() => (tracesUid ? mark(buildVersionScene(input)) : null), [input, tracesUid, mark]);
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>

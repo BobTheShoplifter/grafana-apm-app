@@ -7,6 +7,7 @@ import { ServerTab } from './ServerTab';
 import { ServiceSummary } from './backend/ServiceSummary';
 import { EndpointKind } from '../../api/client';
 import { RuntimeTab } from './RuntimeTab';
+import { RuntimeTimeline } from './backend/RuntimeTimeline';
 
 interface BackendTabProps {
   service: string;
@@ -76,6 +77,7 @@ export function BackendTab({
 
       <section className={styles.section}>
         <CollapsibleSection label="Runtime and infrastructure — container and process resources" defaultOpen>
+          <RuntimeTimeline service={service} namespace={namespace} environment={environment} />
           <RuntimeTab service={service} namespace={namespace} environment={environment} fromMs={fromMs} toMs={toMs} />
         </CollapsibleSection>
       </section>
