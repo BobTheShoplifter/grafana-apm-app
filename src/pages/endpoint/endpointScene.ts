@@ -124,9 +124,23 @@ function series(frame: DataFrame): Map<number, number> {
   return out;
 }
 
+/** Labels the downstream-time query groups by; the total-time series carries none of them. */
+const PEER_LABELS = ['span.db.system', 'span.server.address', 'span.messaging.system'];
+
+/** Is this an error-rate series? The error queries group by status, the others do not. */
+export function isErrorSeries(labels: Labels | undefined): boolean {
+  return labelValue(labels, 'status') === 'error';
+}
+
+/** Latency series: a quantile carries its `p` label, the max series none. */
+export function latencyName(labels: Labels | undefined): string {
+  const p = labelValue(labels, 'p');
+  return p ? percentileName(p) : 'max';
+}
+
 /**
- * Turns "total time in the endpoint" (refId A) and "time in each downstream group" (refId B)
- * into percentages per bucket: one series per downstream group plus the service's own time
+ * Turns "total time in the endpoint" and "time in each downstream group" (the series that
+ * carry the peer labels; the Tempo datasource does not keep refIds) into percentages per bucket: one series per downstream group plus the service's own time
  * ("self"), which is what is left. Calls made in parallel can add up to more than the
  * endpoint; then the groups are scaled to 100% and self is 0. Pure, for tests.
  */
@@ -135,9 +149,12 @@ export function timeShareFrames(frames: DataFrame[], selfName: string): DataFram
   const groups = new Map<string, Map<number, number>>();
   for (const frame of frames) {
     const v = valueField(frame);
-    if (frame.refId === 'A') {
+    if (!v) {
+      continue;
+    }
+    if (!PEER_LABELS.some((k) => v.labels && k in v.labels)) {
       series(frame).forEach((val, ts) => totals.set(ts, (totals.get(ts) ?? 0) + val));
-    } else if (frame.refId === 'B' && v) {
+    } else {
       const name = peerName(
         labelValue(v.labels, 'span.db.system'),
         labelValue(v.labels, 'span.server.address'),
@@ -224,7 +241,7 @@ export function buildSummaryScene({ sel, tracesUid, service, from, to }: Endpoin
 
   const requests = runner(tracesUid, [
     tempoQuery('A', `{${sel.ep} && status!=error} | rate()`),
-    tempoQuery('B', `${rErr} | rate()`),
+    tempoQuery('B', `${rErr} | rate() by (status)`),
   ]);
   const errorsByCode = runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (span.http.response.status_code)`)]);
   const latency = runner(tracesUid, [
@@ -253,7 +270,7 @@ export function buildSummaryScene({ sel, tracesUid, service, from, to }: Endpoin
             body: bars()
               .setTitle('Requests and errors')
               .setDescription('Every request to this endpoint, counted from all spans in the window.')
-              .setData(transformed(requests, [named((_, f) => (f.refId === 'B' ? 'Errors' : 'Requests'))]))
+              .setData(transformed(requests, [named((l) => (isErrorSeries(l) ? 'Errors' : 'Requests'))]))
               .setUnit('reqps')
               .setOverrides((b) =>
                 b
@@ -284,9 +301,7 @@ export function buildSummaryScene({ sel, tracesUid, service, from, to }: Endpoin
             body: PanelBuilders.timeseries()
               .setTitle('Latency')
               .setDescription('Percentiles of every request in each interval, and the slowest one (max).')
-              .setData(
-                transformed(latency, [named((l, f) => (f.refId === 'B' ? 'max' : percentileName(labelValue(l, 'p'))))])
-              )
+              .setData(transformed(latency, [named(latencyName)]))
               .setUnit('s')
               .setCustomFieldConfig('fillOpacity', 0)
               .setOverrides((b) =>

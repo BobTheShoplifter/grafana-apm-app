@@ -56,6 +56,11 @@ function Section({
   );
 }
 
+/** Shown in a section while the endpoint's tables are computed (every span, so it can take a while). */
+function SectionLoading({ loading }: { loading: boolean }) {
+  return loading ? <LoadingPlaceholder text="Counting every request in the window…" /> : null;
+}
+
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
   return (
@@ -193,6 +198,7 @@ function EndpointDetail() {
         </Section>
 
         <Section title="Dependencies" icon="sitemap">
+          {!d && <SectionLoading loading={detail.loading} />}
           {d && (
             <>
               <DependencyMap
@@ -240,16 +246,20 @@ function EndpointDetail() {
         </Section>
 
         <Section title="Errors" icon="bug">
-          {d && <ErrorGroups groups={d.errors} />}
+          {d ? <ErrorGroups groups={d.errors} /> : <SectionLoading loading={detail.loading} />}
         </Section>
 
         <Section title="Deployments" icon="code-branch">
           {versionScene && <versionScene.Component model={versionScene} />}
-          {d && <VersionsTable versions={d.versions} />}
+          {d ? <VersionsTable versions={d.versions} /> : <SectionLoading loading={detail.loading} />}
         </Section>
 
         <Section title="Span summary" icon="list-ul">
-          {d && <SpanSummary downstream={d.spansDownstream} upstream={d.spansUpstream} />}
+          {d ? (
+            <SpanSummary downstream={d.spansDownstream} upstream={d.spansUpstream} />
+          ) : (
+            <SectionLoading loading={detail.loading} />
+          )}
         </Section>
       </div>
 

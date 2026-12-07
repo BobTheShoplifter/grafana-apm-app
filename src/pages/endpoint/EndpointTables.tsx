@@ -168,7 +168,9 @@ export function ErrorGroups({
               <td>
                 <div className={styles.errorTitle}>
                   {title}
-                  {g.type && g.statusCode && <Badge text={g.statusCode} color="red" className={styles.badge} />}
+                  {g.type && g.statusCode && g.statusCode !== g.type && (
+                    <Badge text={g.statusCode} color="red" className={styles.badge} />
+                  )}
                 </div>
                 {g.message && (
                   <div className={styles.errorMessage} title={g.message}>

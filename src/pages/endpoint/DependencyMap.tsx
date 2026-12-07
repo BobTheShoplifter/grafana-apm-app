@@ -205,6 +205,8 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   svg: css`
     width: 100%;
+    max-width: ${WIDTH}px;
+    margin: 0 auto;
     min-width: 760px;
     height: auto;
     display: block;

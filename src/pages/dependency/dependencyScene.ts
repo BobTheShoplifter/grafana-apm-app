@@ -14,7 +14,7 @@ import {
 import { DashboardCursorSync, GraphDrawStyle, StackingMode } from '@grafana/schema';
 import { map } from 'rxjs';
 import { traceDrawerData } from '../../components/TraceDrawer/traceDrawerData';
-import { labelValue, nameSeries, percentileName, traceQLString } from '../endpoint/endpointScene';
+import { isErrorSeries, labelValue, latencyName, nameSeries, traceQLString } from '../endpoint/endpointScene';
 
 /**
  * The dependency page's charts, from TraceQL metrics over every client and producer span that
@@ -39,10 +39,10 @@ function runner(tracesUid: string, queries: Array<ReturnType<typeof tempoQuery>>
 }
 
 const named =
-  (name: (labels: Labels | undefined, refId?: string) => string): CustomTransformOperator =>
+  (name: (labels: Labels | undefined) => string): CustomTransformOperator =>
   () =>
   (source) =>
-    source.pipe(map((frames) => nameSeries(frames, (l, f) => name(l, f.refId))));
+    source.pipe(map((frames) => nameSeries(frames, (l) => name(l))));
 
 function transformed($data: SceneDataProvider, op: CustomTransformOperator): SceneDataProvider {
   return traceDrawerData(new SceneDataTransformer({ $data, transformations: [op] }));
@@ -75,7 +75,7 @@ export function buildDependencySummaryScene({ name, tracesUid, from, to }: Depen
   const dErr = `{${sel} && status=error}`;
   const calls = runner(tracesUid, [
     tempoQuery('A', `{${sel} && status!=error} | rate()`),
-    tempoQuery('B', `${dErr} | rate()`),
+    tempoQuery('B', `${dErr} | rate() by (status)`),
   ]);
   const errorsByType = runner(tracesUid, [
     tempoQuery('A', `${dErr} | rate() by (event.exception.type, span.error.type, span.http.response.status_code)`),
@@ -89,12 +89,14 @@ export function buildDependencySummaryScene({ name, tracesUid, from, to }: Depen
   ]);
 
   const errorName = (l: Labels | undefined) =>
-    [
-      labelValue(l, 'event.exception.type') || labelValue(l, 'span.error.type'),
-      labelValue(l, 'span.http.response.status_code'),
-    ]
-      .filter(Boolean)
-      .join(' · ') || 'error';
+    Array.from(
+      new Set(
+        [
+          labelValue(l, 'event.exception.type') || labelValue(l, 'span.error.type'),
+          labelValue(l, 'span.http.response.status_code'),
+        ].filter(Boolean)
+      )
+    ).join(' · ') || 'error';
 
   return new EmbeddedScene({
     $timeRange: new SceneTimeRange({ from, to }),
@@ -111,7 +113,7 @@ export function buildDependencySummaryScene({ name, tracesUid, from, to }: Depen
               .setData(
                 transformed(
                   calls,
-                  named((_, refId) => (refId === 'B' ? 'Errors' : 'Requests'))
+                  named((l) => (isErrorSeries(l) ? 'Errors' : 'Requests'))
                 )
               )
               .setUnit('reqps')
@@ -140,12 +142,7 @@ export function buildDependencySummaryScene({ name, tracesUid, from, to }: Depen
             body: PanelBuilders.timeseries()
               .setTitle('Latency')
               .setDescription('Percentiles of every call in each interval, and the slowest one (max).')
-              .setData(
-                transformed(
-                  latency,
-                  named((l, refId) => (refId === 'B' ? 'max' : percentileName(labelValue(l, 'p'))))
-                )
-              )
+              .setData(transformed(latency, named(latencyName)))
               .setUnit('s')
               .setOverrides((b) =>
                 b.matchFieldsWithName('max').overrideCustomFieldConfig('lineStyle', { fill: 'dash', dash: [4, 4] })

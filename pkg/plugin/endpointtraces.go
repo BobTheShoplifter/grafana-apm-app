@@ -58,7 +58,7 @@ const (
 	scatterSlices       = 30
 	scatterPerSlice     = 20
 	endpointTraceRows   = 25
-	endpointTraceSpans  = 300
+	endpointTraceSpans  = 100 // Tempo's default max_spans_per_span_set; more is refused
 	scatterConcurrency  = 6
 	endpointTracesLimit = 3 * time.Minute
 )

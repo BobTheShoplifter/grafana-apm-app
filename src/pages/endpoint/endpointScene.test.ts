@@ -1,6 +1,8 @@
 import { DataFrame, FieldType } from '@grafana/data';
 import {
   endpointSelectors,
+  isErrorSeries,
+  latencyName,
   labelValue,
   nameSeries,
   outboundSelector,
@@ -66,6 +68,26 @@ describe('labels and names', () => {
     const [out] = nameSeries([frame('A', { p: '0.5' }, [[1, 1]])], (l) => percentileName(labelValue(l, 'p')));
     expect(out.fields[1].config.displayName).toBe('p50');
     expect(out.fields[0].config.displayName).toBeUndefined();
+  });
+});
+
+describe('series names without refIds', () => {
+  it('tells errors and max apart by their labels', () => {
+    expect(isErrorSeries({ status: '"error"' })).toBe(true);
+    expect(isErrorSeries({})).toBe(false);
+    expect(latencyName({ p: '0.99' })).toBe('p99');
+    expect(latencyName({})).toBe('max');
+  });
+
+  it('finds the total-time series by its missing peer labels, whatever its refId', () => {
+    const frames = [
+      frame('X', {}, [[1000, 4]]),
+      frame('X', { 'span.db.system': '"redis"', 'span.server.address': 'nil', 'span.messaging.system': 'nil' }, [
+        [1000, 1],
+      ]),
+    ];
+    const out = timeShareFrames(frames, 'api');
+    expect(out.map((f) => f.fields[1].values[0])).toEqual([75, 25]);
   });
 });
 

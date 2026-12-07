@@ -117,6 +117,10 @@ function DependencyDetail() {
   };
   const a = analysis.data;
   const traceBased = a?.mode === 'traceql';
+  // With trace data the header counts every call too, like the charts below it.
+  const traceRate = a ? a.calls / Math.max(1, (toMs - fromMs) / 1000) : 0;
+  const traceErrorRate = a && a.calls > 0 ? (a.errors / a.calls) * 100 : 0;
+  const shownErrorRate = traceBased ? traceErrorRate : (data?.dependency.errorRate ?? 0);
 
   // Detect whether operations have database or messaging detail to show conditional columns
   const hasDbDetail = useMemo(() => (data?.operations ?? []).some((op) => op.dbName || op.dbOperation), [data]);
@@ -262,12 +266,14 @@ function DependencyDetail() {
                 <div className={styles.summaryStats}>
                   <div className={styles.statItem}>
                     <span className={styles.statLabel}>Throughput</span>
-                    <span className={styles.statValue}>{formatRate(data.dependency.rate)}</span>
+                    <span className={styles.statValue}>
+                      {formatRate(traceBased ? traceRate : data.dependency.rate)}
+                    </span>
                   </div>
                   <div className={styles.statItem}>
                     <span className={styles.statLabel}>Error Rate</span>
-                    <span className={data.dependency.errorRate > 0 ? styles.statValueError : styles.statValue}>
-                      {formatErrorRate(data.dependency.errorRate)}
+                    <span className={shownErrorRate > 0 ? styles.statValueError : styles.statValue}>
+                      {formatErrorRate(shownErrorRate)}
                     </span>
                   </div>
                   <div className={styles.statItem}>
