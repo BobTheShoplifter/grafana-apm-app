@@ -13,7 +13,7 @@ import {
 } from '../../api/client';
 import { formatDuration } from '../../utils/format';
 import { useFetch } from '../../utils/useFetch';
-import { useUrlString, useUrlNumber } from '../../utils/useUrlState';
+import { useUrlString, useUrlNumber, useUrlParams } from '../../utils/useUrlState';
 
 interface ServerTabProps {
   service: string;
@@ -254,9 +254,9 @@ function EndpointSection({
   const styles = useStyles2(getStyles);
 
   // URL-backed state when urlPrefix is provided, otherwise local state
-  const [urlSortField, setUrlSortField] = useUrlString(urlPrefix ? `${urlPrefix}Sort` : '', 'rate');
-  const [urlSortDir, setUrlSortDir] = useUrlString(urlPrefix ? `${urlPrefix}Dir` : '', 'desc');
-  const [urlSearch, setUrlSearch] = useUrlString(urlPrefix ? `${urlPrefix}Search` : '', '');
+  const [urlSortField] = useUrlString(urlPrefix ? `${urlPrefix}Sort` : '', 'rate');
+  const [urlSortDir] = useUrlString(urlPrefix ? `${urlPrefix}Dir` : '', 'desc');
+  const [urlSearch] = useUrlString(urlPrefix ? `${urlPrefix}Search` : '', '');
   const [urlPage, setUrlPage] = useUrlNumber(urlPrefix ? `${urlPrefix}Page` : '', 0);
 
   const [localSortField, setLocalSortField] = useState<SortField>('rate');
@@ -270,18 +270,38 @@ function EndpointSection({
   const search = urlPrefix ? urlSearch : localSearch;
   const page = urlPrefix ? urlPage : localPage;
 
-  const setSortField = urlPrefix ? (v: SortField) => setUrlSortField(v) : setLocalSortField;
-  const setSortDir = urlPrefix ? (v: 'asc' | 'desc') => setUrlSortDir(v) : setLocalSortDir;
-  const setSearch = urlPrefix ? setUrlSearch : setLocalSearch;
+  // Several URL params that change together must change in ONE update: React Router hands
+  // every setSearchParams call of a render the same "previous" params, so a second call
+  // undoes the first (switching the sort column only flipped the direction, and typing a
+  // search was lost when the page reset).
+  const setUrl = useUrlParams();
   const setPage = urlPrefix ? setUrlPage : setLocalPage;
+  const setSort = useCallback(
+    (field: SortField, dir: 'asc' | 'desc') => {
+      if (urlPrefix) {
+        setUrl({
+          [`${urlPrefix}Sort`]: field === 'rate' ? null : field,
+          [`${urlPrefix}Dir`]: dir === 'desc' ? null : dir,
+        });
+      } else {
+        setLocalSortField(field);
+        setLocalSortDir(dir);
+      }
+    },
+    [urlPrefix, setUrl]
+  );
 
   // Reset page when search changes
   const onSearch = useCallback(
     (v: string) => {
-      setSearch(v);
-      setPage(0);
+      if (urlPrefix) {
+        setUrl({ [`${urlPrefix}Search`]: v || null, [`${urlPrefix}Page`]: null });
+      } else {
+        setLocalSearch(v);
+        setLocalPage(0);
+      }
     },
-    [setSearch, setPage]
+    [urlPrefix, setUrl]
   );
 
   const filtered = useMemo(() => {
@@ -312,10 +332,9 @@ function EndpointSection({
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
-      setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+      setSort(field, sortDir === 'asc' ? 'desc' : 'asc');
     } else {
-      setSortField(field);
-      setSortDir('desc');
+      setSort(field, field === 'spanName' ? 'asc' : 'desc');
     }
   };
 
@@ -525,10 +544,11 @@ function GraphQLSection({
 }) {
   const styles = useStyles2(getStyles);
 
-  const [urlSortField, setUrlSortField] = useUrlString(urlPrefix ? `${urlPrefix}Sort` : '', 'rate');
-  const [urlSortDir, setUrlSortDir] = useUrlString(urlPrefix ? `${urlPrefix}Dir` : '', 'desc');
-  const [urlSearch, setUrlSearch] = useUrlString(urlPrefix ? `${urlPrefix}Search` : '', '');
+  const [urlSortField] = useUrlString(urlPrefix ? `${urlPrefix}Sort` : '', 'rate');
+  const [urlSortDir] = useUrlString(urlPrefix ? `${urlPrefix}Dir` : '', 'desc');
+  const [urlSearch] = useUrlString(urlPrefix ? `${urlPrefix}Search` : '', '');
   const [urlPage, setUrlPage] = useUrlNumber(urlPrefix ? `${urlPrefix}Page` : '', 0);
+  const setUrl = useUrlParams();
 
   const [localSortField, setLocalSortField] = useState<GQLSortField>('rate');
   const [localSortDir, setLocalSortDir] = useState<'asc' | 'desc'>('desc');
@@ -541,17 +561,33 @@ function GraphQLSection({
   const search = urlPrefix ? urlSearch : localSearch;
   const page = urlPrefix ? urlPage : localPage;
 
-  const setSortField = urlPrefix ? (v: GQLSortField) => setUrlSortField(v) : setLocalSortField;
-  const setSortDir = urlPrefix ? (v: 'asc' | 'desc') => setUrlSortDir(v) : setLocalSortDir;
-  const setSearch = urlPrefix ? setUrlSearch : setLocalSearch;
+  // One URL update per change: see EndpointSection.
   const setPage = urlPrefix ? setUrlPage : setLocalPage;
+  const setSort = useCallback(
+    (field: GQLSortField, dir: 'asc' | 'desc') => {
+      if (urlPrefix) {
+        setUrl({
+          [`${urlPrefix}Sort`]: field === 'rate' ? null : field,
+          [`${urlPrefix}Dir`]: dir === 'desc' ? null : dir,
+        });
+      } else {
+        setLocalSortField(field);
+        setLocalSortDir(dir);
+      }
+    },
+    [urlPrefix, setUrl]
+  );
 
   const onSearch = useCallback(
     (v: string) => {
-      setSearch(v);
-      setPage(0);
+      if (urlPrefix) {
+        setUrl({ [`${urlPrefix}Search`]: v || null, [`${urlPrefix}Page`]: null });
+      } else {
+        setLocalSearch(v);
+        setLocalPage(0);
+      }
     },
-    [setSearch, setPage]
+    [urlPrefix, setUrl]
   );
 
   const filtered = useMemo(() => {
@@ -601,10 +637,9 @@ function GraphQLSection({
 
   const toggleSort = (field: GQLSortField) => {
     if (sortField === field) {
-      setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+      setSort(field, sortDir === 'asc' ? 'desc' : 'asc');
     } else {
-      setSortField(field);
-      setSortDir('desc');
+      setSort(field, field === 'name' ? 'asc' : 'desc');
     }
   };
 
