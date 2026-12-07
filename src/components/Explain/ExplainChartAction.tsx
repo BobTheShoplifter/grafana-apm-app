@@ -109,7 +109,7 @@ function ExplainChartActionRenderer({ model }: SceneComponentProps<ExplainChartA
         variant="secondary"
         fill="text"
         icon="ai"
-        tooltip="Ask Claude what this chart shows and why"
+        tooltip="Ask the AI debugger what this chart shows and why"
         onClick={() => setOpen(explainFocus(panel, context))}
       >
         Explain this

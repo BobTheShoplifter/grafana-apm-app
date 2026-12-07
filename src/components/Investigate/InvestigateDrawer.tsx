@@ -224,7 +224,7 @@ export function InvestigateDrawer({
             />
             {focus && (
               <details className={styles.steps}>
-                <summary>What Claude gets about this chart</summary>
+                <summary>What the AI debugger gets about this chart</summary>
                 <pre className={styles.preview} data-testid="investigate-focus">
                   {focus}
                 </pre>

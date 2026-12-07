@@ -37,6 +37,8 @@ import { DeploymentCompareDrawer } from './DeploymentCompare';
 import { DEPLOY_COMPARE_PARAM, backendSectionId } from './changeLinks';
 import { AllQueriesLink, SlowQueries } from './SlowQueries';
 import { ErrorTracking } from './ErrorTracking';
+import { LoadWhenVisible } from '../../../components/LoadWhenVisible';
+import { useInView } from '../../../utils/useInView';
 
 interface Props {
   service: string;
@@ -57,6 +59,8 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const ds = usePluginDatasources(environment || undefined);
   const tracesUid = ds.tracesUid ?? '';
   const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
+  // The trace list sits low on the page: sample traces only once someone scrolls to it.
+  const [tracesRef, tracesVisible] = useInView();
   const updateParams = useUrlParams();
   const openCompare = (version: string) => updateParams({ [DEPLOY_COMPARE_PARAM]: version });
 
@@ -68,7 +72,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const traces = useFetch<EndpointTracesResponse>(
     () => getServiceOverviewTraces(namespace, service, fromMs, toMs, tracesUid, traceStatus || undefined),
     [namespace, service, fromMs, toMs, tracesUid, traceStatus],
-    { skip: !tracesUid }
+    { skip: !tracesUid || !tracesVisible }
   );
   const shape = useTrafficShape({ namespace, service, fromMs, toMs, tracesUid, environment });
   const week = useWeekComparison({ namespace, service, environment });
@@ -188,9 +192,14 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         )}
       </Section>
 
-      <CodeHotspots namespace={namespace} service={service} fromMs={fromMs} toMs={toMs} environment={environment} />
+      {/* Sections below load when scrolled to, so their queries do not compete with the ones above. */}
+      <LoadWhenVisible>
+        <CodeHotspots namespace={namespace} service={service} fromMs={fromMs} toMs={toMs} environment={environment} />
+      </LoadWhenVisible>
       <Section title="Slowest database queries" icon="database" right={<AllQueriesLink />}>
-        <SlowQueries namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
+        <LoadWhenVisible>
+          <SlowQueries namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
+        </LoadWhenVisible>
       </Section>
 
       <Section
@@ -208,6 +217,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
           />
         }
       >
+        <div ref={tracesRef} />
         <SectionLoading loading={traces.loading && !traces.data} text="Sampling traces…" />
         {traces.error && <p className={styles.empty}>Could not load traces: {traces.error}</p>}
         {traces.data && (
@@ -223,7 +233,9 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
       </Section>
 
       <Section title="Errors" icon="bug" id={backendSectionId.errors}>
-        <ErrorTracking namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
+        <LoadWhenVisible>
+          <ErrorTracking namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
+        </LoadWhenVisible>
       </Section>
     </div>
   );

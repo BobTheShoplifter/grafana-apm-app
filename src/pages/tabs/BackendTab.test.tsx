@@ -14,6 +14,11 @@ import {
 } from '../../api/client';
 
 // The service summary (Tempo, Scenes) has its own tests; here it is a stub.
+// The sections load when scrolled to; render them at once here.
+jest.mock('../../components/LoadWhenVisible', () => ({
+  LoadWhenVisible: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 jest.mock('./backend/ServiceSummary', () => ({
   ServiceSummary: () => <div>service summary</div>,
 }));

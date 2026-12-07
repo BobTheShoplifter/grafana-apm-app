@@ -1,5 +1,6 @@
 import React from 'react';
 import { CollapsibleSection } from '../../components/CollapsibleSection';
+import { LoadWhenVisible } from '../../components/LoadWhenVisible';
 import { useStyles2 } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
@@ -64,21 +65,25 @@ export function BackendTab({
             Inbound, outbound, database, messaging and internal spans, from span metrics
           </span>
         </div>
-        <ServerTab
-          service={service}
-          namespace={namespace}
-          fromMs={fromMs}
-          toMs={toMs}
-          environment={environment}
-          onViewTraces={onViewTraces}
-          onOpenEndpoint={onOpenEndpoint}
-        />
+        <LoadWhenVisible>
+          <ServerTab
+            service={service}
+            namespace={namespace}
+            fromMs={fromMs}
+            toMs={toMs}
+            environment={environment}
+            onViewTraces={onViewTraces}
+            onOpenEndpoint={onOpenEndpoint}
+          />
+        </LoadWhenVisible>
       </section>
 
       <section className={styles.section}>
         <CollapsibleSection label="Runtime and infrastructure — container and process resources" defaultOpen>
-          <RuntimeTimeline service={service} namespace={namespace} environment={environment} />
-          <RuntimeTab service={service} namespace={namespace} environment={environment} fromMs={fromMs} toMs={toMs} />
+          <LoadWhenVisible>
+            <RuntimeTimeline service={service} namespace={namespace} environment={environment} />
+            <RuntimeTab service={service} namespace={namespace} environment={environment} fromMs={fromMs} toMs={toMs} />
+          </LoadWhenVisible>
         </CollapsibleSection>
       </section>
     </div>
