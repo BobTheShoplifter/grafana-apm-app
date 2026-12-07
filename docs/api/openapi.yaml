@@ -609,6 +609,46 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RuntimeResponse" }
 
+  /services/{namespace}/{service}/runtime/timeline:
+    get:
+      tags: [experimental]
+      summary: Runtime and infrastructure over time (event loop, GC, heap, CPU, throttling, memory, restarts, replicas).
+      description: >
+        A few range queries over every pod, one point per step (about 120 over the window). Series
+        are keyed by `metric` (eventLoopDelayP99, eventLoopUtilization, eventLoopUtilizationMax,
+        gcPause, heapUsed, heapCommitted, heapLimit, cpuUsed, cpuUsedMax, cpuRequest, cpuLimit,
+        cpuThrottled, cpuThrottledMax, memoryUsed, memoryUsedMax, memoryRequest, memoryLimit, pods,
+        hpaCurrent, hpaMin, hpaMax, restarts, oomKills); only what the service emits is present.
+        A partial answer names the missing sections in `incomplete` and is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The runtime timeline.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuntimeTimeline" }
+
+  /services/{namespace}/{service}/deploys:
+    get:
+      tags: [experimental]
+      summary: Rollouts in the window (new ReplicaSets of the workload), with the image version.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The deploys, oldest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeploysResponse" }
+
   /services/{namespace}/{service}/custom-metrics:
     get:
       tags: [experimental]
@@ -1581,6 +1621,39 @@ components:
         go: { type: object }
         dbPool: { type: object }
         kafka: { type: object }
+
+    RuntimeTimeline:
+      type: object
+      properties:
+        from: { type: integer, format: int64, description: Unix seconds of the first point. }
+        to: { type: integer, format: int64, description: Unix seconds of the last point. }
+        step: { type: integer, description: Seconds between points; each point covers the interval before it. }
+        runtime: { type: string, enum: [nodejs, jvm, go], description: The detected runtime; absent when none. }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              metric: { type: string }
+              label: { type: string, description: Breakdown value, e.g. the GC kind for gcPause. }
+              points:
+                type: array
+                description: "[unix seconds, value] pairs."
+                items: { type: array, items: { type: number } }
+        incomplete: { type: array, items: { type: string } }
+
+    DeploysResponse:
+      type: object
+      properties:
+        deploys:
+          type: array
+          items:
+            type: object
+            properties:
+              time: { type: integer, format: int64, description: Unix seconds the ReplicaSet was created. }
+              replicaSet: { type: string }
+              version: { type: string, description: Image tag, or a short digest. }
+        incomplete: { type: array, items: { type: string } }
 
     AlertTemplateResponse:
       type: object

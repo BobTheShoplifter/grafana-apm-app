@@ -214,6 +214,7 @@ type NodeJSMetrics struct {
 	EventLoopUtil  string // nodejs_eventloop_utilization_ratio — gauge (0-1)
 	HeapUsed       string // nodejs_heap_size_used_bytes — gauge
 	HeapTotal      string // nodejs_heap_size_total_bytes — gauge
+	HeapLimit      string // nodejs_heap_size_limit_bytes — gauge
 	ExternalMem    string // nodejs_external_memory_bytes — gauge
 	RSS            string // process_resident_memory_bytes — gauge
 	GCDuration     string // nodejs_gc_duration_seconds — histogram
@@ -290,6 +291,25 @@ type GoMetrics struct {
 	Info       string // go_info — info metric with version label
 }
 
+// KubeMetrics defines the cAdvisor and kube-state-metrics names the runtime
+// timeline and deploy markers read, besides ContainerMetrics. They use the
+// same container/namespace labels as ContainerMetrics.
+type KubeMetrics struct {
+	MemoryWorkingSet     string // container_memory_working_set_bytes — gauge
+	CPUPeriods           string // container_cpu_cfs_periods_total — counter
+	CPUThrottledPeriods  string // container_cpu_cfs_throttled_periods_total — counter
+	LastTerminatedReason string // kube_pod_container_status_last_terminated_reason — gauge (reason label)
+	ContainerRunning     string // kube_pod_container_status_running — gauge (0/1)
+	ContainerInfo        string // kube_pod_container_info — gauge (image_spec, image labels)
+	HPAInfo              string // kube_horizontalpodautoscaler_info — gauge (scaletargetref_name label)
+	HPACurrent           string // kube_horizontalpodautoscaler_status_current_replicas — gauge
+	HPAMin               string // kube_horizontalpodautoscaler_spec_min_replicas — gauge
+	HPAMax               string // kube_horizontalpodautoscaler_spec_max_replicas — gauge
+	ReplicaSetCreated    string // kube_replicaset_created — gauge (unix seconds)
+	ReplicaSetOwner      string // kube_replicaset_owner — gauge (owner_kind, owner_name labels)
+	OOMKilledReason      string // "OOMKilled" — reason label value
+}
+
 // RuntimeMetrics groups all runtime metric naming conventions.
 type RuntimeMetrics struct {
 	Labels    RuntimeLabels
@@ -299,6 +319,7 @@ type RuntimeMetrics struct {
 	DBPool    DBPoolMetrics
 	Kafka     KafkaMetrics
 	Container ContainerMetrics
+	Kube      KubeMetrics
 }
 
 // ---------------------------------------------------------------------------
@@ -485,6 +506,7 @@ func Default() Config {
 				EventLoopUtil:  "nodejs_eventloop_utilization_ratio",
 				HeapUsed:       "nodejs_heap_size_used_bytes",
 				HeapTotal:      "nodejs_heap_size_total_bytes",
+				HeapLimit:      "nodejs_heap_size_limit_bytes",
 				ExternalMem:    "nodejs_external_memory_bytes",
 				RSS:            "process_resident_memory_bytes",
 				GCDuration:     "nodejs_gc_duration_seconds",
@@ -544,6 +566,21 @@ func Default() Config {
 				DesiredReplicas: "kube_deployment_spec_replicas",
 				ContainerLabel:  "container",
 				ResourceLabel:   "resource",
+			},
+			Kube: KubeMetrics{
+				MemoryWorkingSet:     "container_memory_working_set_bytes",
+				CPUPeriods:           "container_cpu_cfs_periods_total",
+				CPUThrottledPeriods:  "container_cpu_cfs_throttled_periods_total",
+				LastTerminatedReason: "kube_pod_container_status_last_terminated_reason",
+				ContainerRunning:     "kube_pod_container_status_running",
+				ContainerInfo:        "kube_pod_container_info",
+				HPAInfo:              "kube_horizontalpodautoscaler_info",
+				HPACurrent:           "kube_horizontalpodautoscaler_status_current_replicas",
+				HPAMin:               "kube_horizontalpodautoscaler_spec_min_replicas",
+				HPAMax:               "kube_horizontalpodautoscaler_spec_max_replicas",
+				ReplicaSetCreated:    "kube_replicaset_created",
+				ReplicaSetOwner:      "kube_replicaset_owner",
+				OOMKilledReason:      "OOMKilled",
 			},
 		},
 	}
