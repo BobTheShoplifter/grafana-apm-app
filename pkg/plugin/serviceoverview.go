@@ -10,7 +10,8 @@ import (
 
 // The service overview: the endpoint page's numbers for every request a service answers
 // (all its server and consumer spans together), plus a table of its endpoints. Same queries
-// and payload as the endpoint page (endpointdetail.go), from every span in the window.
+// and payload as the endpoint page (endpointdetail.go), from every span in the window,
+// except the error groups: the Backend tab's errors section (errortracking.go) has its own.
 
 // handleServiceOverview serves GET /services/{namespace}/{service}/overview?from=&to=&tracesUid=
 func (a *App) handleServiceOverview(w http.ResponseWriter, req *http.Request) {
@@ -42,7 +43,7 @@ func (a *App) queryServiceOverview(ctx context.Context, headers http.Header, tra
 	if api == nil {
 		return emptyEndpointDetail(service, "service", "traces datasource not configured")
 	}
-	return a.requestDetail(ctx, api, a.serviceSelectors(namespace, service), service, "service", true, from, to, logger)
+	return a.requestDetail(ctx, api, a.serviceSelectors(namespace, service), service, "service", detailScope{service: true}, from, to, logger)
 }
 
 // handleServiceOverviewTraces serves GET /services/{namespace}/{service}/overview/traces?from=&to=&tracesUid=&status=

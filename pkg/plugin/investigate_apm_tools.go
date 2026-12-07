@@ -123,7 +123,7 @@ func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.Ra
 	}
 	ns, svc := inv.serviceArg(args)
 	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc}, start, end)
-	resp := inv.app.requestDetail(ctx, api, inv.app.serviceSelectors(ns, svc), svc, "service", true, start, end, log.DefaultLogger)
+	resp := inv.app.requestDetail(ctx, api, inv.app.serviceSelectors(ns, svc), svc, "service", detailScope{service: true, errorGroups: true}, start, end, log.DefaultLogger)
 	return withTrafficShape(formatRequestDetail("Service "+svc, resp, start, end), shape()), nil
 }
 
@@ -153,7 +153,7 @@ func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.Raw
 	}
 	ns, svc := inv.serviceArg(args.apmServiceArgs)
 	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc, endpoint: args.Endpoint, kind: kind}, start, end)
-	resp := inv.app.requestDetail(ctx, api, inv.app.endpointSelectors(ns, svc, args.Endpoint, kind), args.Endpoint, kind, false, start, end, log.DefaultLogger)
+	resp := inv.app.requestDetail(ctx, api, inv.app.endpointSelectors(ns, svc, args.Endpoint, kind), args.Endpoint, kind, detailScope{errorGroups: true}, start, end, log.DefaultLogger)
 	return withTrafficShape(formatRequestDetail(fmt.Sprintf("Endpoint %q of %s", args.Endpoint, svc), resp, start, end), shape()), nil
 }
 

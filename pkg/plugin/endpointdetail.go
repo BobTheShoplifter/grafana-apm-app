@@ -250,15 +250,32 @@ func (a *App) queryEndpointDetail(ctx context.Context, headers http.Header, trac
 	if api == nil {
 		return emptyEndpointDetail(name, kind, "traces datasource not configured")
 	}
-	return a.requestDetail(ctx, api, a.endpointSelectors(namespace, service, name, kind), name, kind, false, from, to, logger)
+	return a.requestDetail(ctx, api, a.endpointSelectors(namespace, service, name, kind), name, kind, detailScope{errorGroups: true}, from, to, logger)
 }
 
+// detailScope says what requestDetail covers.
+type detailScope struct {
+	// service covers every request of the service: it adds the endpoints table and leaves
+	// out the span summary.
+	service bool
+	// errorGroups adds the error groups with an example each (two metrics queries and two
+	// searches). The service page's Backend tab leaves them out: its errors section
+	// (errortracking.go) has its own.
+	errorGroups bool
+}
+
+// errorGroupQueries are the query keys only the error groups read.
+var errorGroupQueries = map[string]bool{"errSelf": true, "errInner": true}
+
 // requestDetail computes the detail payload for the requests `s.ep` matches: one endpoint, or
-// (serviceScope) every request of the service, which adds the endpoints table and leaves out
-// the span summary.
-func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelectors, name, kind string, serviceScope bool, from, to time.Time, logger log.Logger) EndpointDetailResponse {
+// every request of the service (scope.service).
+func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelectors, name, kind string, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
+	serviceScope := scope.service
 	step := metricsStep(from, to)
 	qs := buildEndpointQueries(s, serviceScope)
+	if !scope.errorGroups {
+		qs = withoutErrorGroups(qs)
+	}
 	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
 	if len(results.failed) == len(qs) {
 		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
@@ -275,8 +292,21 @@ func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelect
 
 	// The newest message and trace of each error group, from a small search (the metrics
 	// above count every error but cannot carry a free-text message).
-	a.attachErrorExamples(ctx, api, s, &resp, serviceScope, from, to, logger)
+	if scope.errorGroups {
+		a.attachErrorExamples(ctx, api, s, &resp, serviceScope, from, to, logger)
+	}
 	return resp
+}
+
+// withoutErrorGroups drops the queries only the error groups read. Pure, for tests.
+func withoutErrorGroups(qs []endpointQuery) []endpointQuery {
+	out := make([]endpointQuery, 0, len(qs))
+	for _, q := range qs {
+		if !errorGroupQueries[q.key] {
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuery {

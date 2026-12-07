@@ -107,6 +107,26 @@ func TestEndpointSelectorsQuoteAndScope(t *testing.T) {
 	}
 }
 
+func TestWithoutErrorGroups(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default()}
+	all := buildEndpointQueries(a.serviceSelectors("staging", "api"), true)
+	kept := withoutErrorGroups(all)
+	if len(kept) != len(all)-len(errorGroupQueries) {
+		t.Fatalf("kept %d of %d queries, want all but %d", len(kept), len(all), len(errorGroupQueries))
+	}
+	keys := map[string]bool{}
+	for _, q := range kept {
+		keys[q.key] = true
+	}
+	if keys["errSelf"] || keys["errInner"] {
+		t.Errorf("error-group queries kept: %v", keys)
+	}
+	// The summary's error count is not an error group.
+	if !keys["errors"] || !keys["verErrors"] || !keys["epErrors"] {
+		t.Errorf("summary, version or endpoint error counts dropped: %v", keys)
+	}
+}
+
 func TestMetricsStep(t *testing.T) {
 	from := time.Unix(0, 0)
 	if got := metricsStep(from, from.Add(30*time.Minute)); got != time.Minute {
