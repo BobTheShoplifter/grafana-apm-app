@@ -10,11 +10,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 )
 
 // Deployment comparison: one version's deploy, before against after, like an APM tool's
-// deployment tracking. The deploy time is when the version first served a request (TraceQL
-// metrics by service.version); the windows before and after it are equally long (an hour by
+// deployment tracking. The deploy time is when the version first served a request (span
+// metrics by service_version, refined with TraceQL metrics; TraceQL alone for older versions); the windows before and after it are equally long (an hour by
 // default, less when the deploy is more recent). Requests, errors and latency come from span
 // metrics (every request); error types from the traces.
 
@@ -142,6 +144,29 @@ func (a *App) handleDeploymentCompare(w http.ResponseWriter, req *http.Request) 
 	})
 }
 
+// versionFirstSeen lists the versions that served over the last 7 days, coarsely, and the
+// bucket width. From span metrics by the hour when they carried the version from before it
+// served (one cached query instead of seven days of TraceQL); for a version that predates
+// that, from the traces in buckets of compareCoarseStep.
+func (a *App) versionFirstSeen(ctx context.Context, src changeSources, namespace, service, env, version string, now time.Time) ([]versionPresence, time.Duration, error) {
+	t := detailTarget{namespace: namespace, service: service, env: env}
+	if src.spanMetrics(t) {
+		ps, err := a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, now.Add(-tracesReach), now, log.DefaultLogger)
+		if err == nil {
+			labelStart := tracesCoverageStart(ps)
+			for _, p := range ps {
+				if p.Version == version && p.FirstMs > labelStart+time.Hour.Milliseconds() {
+					return ps, time.Hour, nil
+				}
+			}
+		}
+	}
+	tctx, cancel := context.WithTimeout(ctx, changeTracesTimeout)
+	defer cancel()
+	ps, err := versionTimeline(tctx, src.tempo, a.serviceSelectors(namespace, service), now.Add(-tracesReach), now, compareCoarseStep)
+	return ps, compareCoarseStep, err
+}
+
 // clampCompareWindow keeps the window between 5 minutes and a day, in whole minutes.
 func clampCompareWindow(w time.Duration) time.Duration {
 	if w <= 0 {
@@ -164,10 +189,8 @@ func (a *App) compareDeployment(ctx context.Context, src changeSources, namespac
 	window = clampCompareWindow(window)
 	sel := a.serviceSelectors(namespace, service)
 
-	// When did the version first serve? First over everything the traces keep, coarsely.
-	tctx, cancel := context.WithTimeout(ctx, changeTracesTimeout)
-	coarse, err := versionTimeline(tctx, src.tempo, sel, now.Add(-tracesReach), now, compareCoarseStep)
-	cancel()
+	// When did the version first serve? First over the last 7 days, coarsely.
+	coarse, coarseStep, err := a.versionFirstSeen(ctx, src, namespace, service, env, version, now)
 	if err != nil {
 		return emptyDeploymentComparison(version, "Tempo did not answer when the version was deployed: "+truncateStr(err.Error()))
 	}
@@ -181,7 +204,7 @@ func (a *App) compareDeployment(ctx context.Context, src changeSources, namespac
 		return emptyDeploymentComparison(version, "No requests were served by this version in the traces of the last 7 days.")
 	}
 	coverage := tracesCoverageStart(coarse)
-	if mine.FirstMs <= coverage+compareCoarseStep.Milliseconds() {
+	if mine.FirstMs <= coverage+coarseStep.Milliseconds() {
 		return emptyDeploymentComparison(version, fmt.Sprintf(
 			"This version was already running when the traces begin (%s), so there is nothing before it to compare with.",
 			time.UnixMilli(coverage).UTC().Format(time.RFC3339)))
@@ -189,12 +212,12 @@ func (a *App) compareDeployment(ctx context.Context, src changeSources, namespac
 
 	// Then to the minute (or a 60th of the window), with the versions on both sides.
 	fineStep := changeStep(window, 60)
-	fineFrom := time.UnixMilli(mine.FirstMs).Add(-compareCoarseStep - window)
-	fineTo := time.UnixMilli(mine.FirstMs).Add(compareCoarseStep + window)
+	fineFrom := time.UnixMilli(mine.FirstMs).Add(-coarseStep - window)
+	fineTo := time.UnixMilli(mine.FirstMs).Add(coarseStep + window)
 	if fineTo.After(now) {
 		fineTo = now
 	}
-	tctx, cancel = context.WithTimeout(ctx, changeTracesTimeout)
+	tctx, cancel := context.WithTimeout(ctx, changeTracesTimeout)
 	fine, err := versionTimeline(tctx, src.tempo, sel, fineFrom, fineTo, fineStep)
 	cancel()
 	deployedAt := mine.FirstMs

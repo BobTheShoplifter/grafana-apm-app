@@ -165,8 +165,29 @@ func parseTempoMetrics(body []byte) ([]tmSeries, error) {
 	return out, nil
 }
 
-// metricsRange runs a TraceQL metrics query over [from, to] in buckets of step.
+// tempoMaxRange is Tempo's default limit on a query's time range (the query frontend's
+// max_duration, 168h): a longer range is refused with HTTP 400.
+const tempoMaxRange = 168 * time.Hour
+
+// clampTempoRange moves from forward so [from, to] stays under tempoMaxRange even after Tempo
+// widens it to whole steps (start down, end up): from lands on a step boundary at least two
+// steps inside the limit. A range already inside it is left alone. Pure.
+func clampTempoRange(from, to time.Time, step time.Duration) time.Time {
+	if step <= 0 {
+		step = time.Minute
+	}
+	earliest := to.Add(-tempoMaxRange + 2*step)
+	if !from.Before(earliest) {
+		return from
+	}
+	s := int64(step)
+	return time.Unix(0, (earliest.UnixNano()+s-1)/s*s)
+}
+
+// metricsRange runs a TraceQL metrics query over [from, to] in buckets of step (from clamped by
+// clampTempoRange).
 func (t *tempoAPI) metricsRange(ctx context.Context, query string, from, to time.Time, step time.Duration) ([]tmSeries, error) {
+	from = clampTempoRange(from, to, step)
 	body, err := t.get(ctx, "/api/metrics/query_range", url.Values{
 		"q":     {query},
 		"start": {strconv.FormatInt(from.Unix(), 10)},
@@ -183,6 +204,7 @@ func (t *tempoAPI) metricsRange(ctx context.Context, query string, from, to time
 // a count_over_time is the count in the whole window, a quantile_over_time the exact
 // quantile of every span in it.
 func (t *tempoAPI) metricsInstant(ctx context.Context, query string, from, to time.Time) ([]tmSeries, error) {
+	from = clampTempoRange(from, to, time.Minute)
 	body, err := t.get(ctx, "/api/metrics/query", url.Values{
 		"q":     {query},
 		"start": {strconv.FormatInt(from.Unix(), 10)},
@@ -305,6 +327,7 @@ func padTraceID(id string) string {
 
 // search runs one TraceQL search. spss caps the spans returned per span set.
 func (t *tempoAPI) search(ctx context.Context, query string, from, to time.Time, limit, spss int) ([]tempoTrace, error) {
+	from = clampTempoRange(from, to, time.Minute)
 	body, err := t.get(ctx, "/api/search", url.Values{
 		"q":     {query},
 		"start": {strconv.FormatInt(from.Unix(), 10)},

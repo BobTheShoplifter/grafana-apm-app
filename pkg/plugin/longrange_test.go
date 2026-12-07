@@ -125,13 +125,10 @@ func TestPlanSpanMetrics(t *testing.T) {
 		t.Errorf("covered %v", covered)
 	}
 
-	// Past three days: daily steps on UTC midnights.
+	// Longer windows: whole hours that divide a day, at most 60 points.
 	p = planSpanMetrics(to.Add(-14*24*time.Hour), to)
-	if p.step != 24*time.Hour || p.first.Unix()%86400 != 0 || p.last.Unix()%86400 != 0 || p.fullSteps() != 13 {
-		t.Errorf("14d plan = %+v", p)
-	}
-	if p = planSpanMetrics(to.Add(-72*time.Hour), to); p.step != time.Hour {
-		t.Errorf("3d step = %v", p.step)
+	if p.step != 6*time.Hour || p.first.Unix()%21600 != 0 || p.last.Unix()%21600 != 0 || p.fullSteps() != 55 {
+		t.Errorf("14d plan = %+v (%d steps)", p, p.fullSteps())
 	}
 
 	// Aligned ends need no parts; a part under a minute is left out.
@@ -141,6 +138,26 @@ func TestPlanSpanMetrics(t *testing.T) {
 	}
 	if p = planSpanMetrics(aligned.Add(-8*time.Hour), aligned.Add(30*time.Second)); len(p.parts) != 0 {
 		t.Errorf("a 30s tail should be left out: %+v", p.parts)
+	}
+}
+
+func TestSpanMetricsStep(t *testing.T) {
+	for _, c := range []struct{ window, want time.Duration }{
+		{7 * time.Hour, time.Hour},
+		{60 * time.Hour, time.Hour},
+		{72 * time.Hour, 2 * time.Hour},
+		{7 * 24 * time.Hour, 3 * time.Hour},
+		{14 * 24 * time.Hour, 6 * time.Hour},
+		{30 * 24 * time.Hour, 12 * time.Hour},
+		{35 * 24 * time.Hour, 24 * time.Hour},
+		{90 * 24 * time.Hour, 24 * time.Hour},
+	} {
+		if got := spanMetricsStep(c.window); got != c.want {
+			t.Errorf("%v: step %v, want %v", c.window, got, c.want)
+		}
+		if 24*time.Hour%spanMetricsStep(c.window) != 0 {
+			t.Errorf("%v: a step must divide a day", c.window)
+		}
 	}
 }
 
@@ -203,7 +220,9 @@ func TestSpanMetricQueriesQuoteAndScope(t *testing.T) {
 	for _, q := range qs {
 		keys[q.key] = q
 	}
-	if len(qs) != 6 || keys["smOutCalls"].key != "" || keys["sgCalls"].key != "" {
+	// An endpoint's calls out and callers come from the traces; only the whole service's call
+	// time is read, for the chart.
+	if len(qs) != 7 || keys["smOutCalls"].key != "" || keys["sgCalls"].key != "" || keys["smOutTime"].metric != "traces_spanmetrics_latency_sum" {
 		t.Errorf("endpoint scope queries: %v", qs)
 	}
 	f := keys["smCalls"].filter
@@ -483,9 +502,12 @@ func serviceModel(labelsSince int64) map[string][]fakeSeries {
 		fakeCalls + "|db_system, server_address, messaging_system, status_code": {
 			{fakeLabels("db_system", "mysql", "server_address", "db1", "status_code", "STATUS_CODE_UNSET"), steady(4.95, 0, 0)},
 			{fakeLabels("db_system", "mysql", "server_address", "db1", "status_code", "STATUS_CODE_ERROR"), steady(0.05, 0, 0)},
+			// A background job's HTTP calls, outside any request.
+			{fakeLabels("server_address", "api.example.com", "status_code", "STATUS_CODE_UNSET"), steady(0.01, 0, 0)},
 		},
 		fakeLatSum + "|db_system, server_address, messaging_system": {
 			{fakeLabels("db_system", "mysql", "server_address", "db1"), steady(0.004, 0, 0)},
+			{fakeLabels("server_address", "api.example.com"), steady(0.002, 0, 0)},
 		},
 		"traces_service_graph_request_total|client, connection_type": {
 			{fakeLabels("client", "frontend"), steady(1.5, 0, 0)},
@@ -509,6 +531,8 @@ func serviceModel(labelsSince int64) map[string][]fakeSeries {
 
 func longRangeApp(t *testing.T, promURL string) (*App, detailSources) {
 	t.Helper()
+	// A fake store's port can come round again: answers from another test must not be shared.
+	spanMetricsAnswers = &spanMetricsMemo{entries: map[string]*spanMetricsMemoEntry{}}
 	a := newTestApp(t, promURL, longRangeCaps())
 	return a, detailSources{prom: queries.NewPrometheusClient(promURL, "").WithMaxResponseBytes(spanMetricsMaxResponse)}
 }
@@ -570,17 +594,20 @@ func TestServiceOverviewFromSpanMetrics(t *testing.T) {
 func checkServiceDependencies(t *testing.T, resp EndpointDetailResponse, secs float64) {
 	t.Helper()
 	rank := func(pct, n float64) float64 { return math.Ceil(pct * n / 100) }
-	if len(resp.Downstreams) != 1 {
-		t.Fatalf("downstreams = %+v", resp.Downstreams)
+	// Span metrics cannot tell calls inside requests from a background job's: each peer's share
+	// is of all the time spent in calls out, and calls per request are unknown.
+	if len(resp.Downstreams) != 2 || !resp.CallShares {
+		t.Fatalf("downstreams = %+v (call shares %v)", resp.Downstreams, resp.CallShares)
 	}
 	d := resp.Downstreams[0]
-	if d.Name != "mysql · db1" || d.Type != "database" {
-		t.Errorf("downstream = %+v", d)
+	if d.Name != "mysql · db1" || d.Type != "database" || resp.Downstreams[1].Name != "api.example.com" {
+		t.Errorf("downstreams = %+v", resp.Downstreams)
 	}
 	approx(t, "db rate", d.Rate, 5)
 	approx(t, "db error rate", d.ErrorRate, 1)
-	approx(t, "db per request", d.PerRequest, 5.0/3)
-	approx(t, "db time share", d.TimeShare, 0.004/0.015)
+	approx(t, "db per request", d.PerRequest, 0)
+	approx(t, "db share of call time", d.TimeShare, 0.004/0.006)
+	approx(t, "http share of call time", resp.Downstreams[1].TimeShare, 0.002/0.006)
 	half := 2.5 * secs
 	approx(t, "db p95", d.P95Ms, 2*math.Pow(2, (rank(95, 2*half)-half)/half))
 
@@ -657,7 +684,7 @@ func TestSpanMetricsDailyWindow(t *testing.T) {
 	a, src := longRangeApp(t, srv.URL)
 
 	resp := a.detail(context.Background(), src, detailTarget{service: "api"}, detailScope{service: true}, from, to, log.DefaultLogger)
-	if resp.MetricsStepMs != (24 * time.Hour).Milliseconds() {
+	if resp.MetricsStepMs != (6 * time.Hour).Milliseconds() {
 		t.Fatalf("step = %d", resp.MetricsStepMs)
 	}
 	approx(t, "requests", resp.Summary.Requests, 3*to.Sub(from).Seconds())
@@ -669,8 +696,8 @@ func TestSpanMetricsDailyWindow(t *testing.T) {
 		if !strings.HasSuffix(c.path, "/query_range") {
 			continue
 		}
-		// Versions and status codes are read by the hour, the rest by the day.
-		step := int64(86400)
+		// Versions and status codes are read by the hour, the rest in the window's 6-hour steps.
+		step := int64(21600)
 		if strings.HasSuffix(c.keys[0], "|service_version, status_code") || strings.HasSuffix(c.keys[0], "|http_response_status_code, status_code") {
 			step = 3600
 		}
@@ -701,15 +728,17 @@ func TestSpanMetricsDailyWindowLabelStartsToTheHour(t *testing.T) {
 	if len(resp.ErrorsByStatus) != 1 {
 		t.Fatalf("errors by status = %+v", resp.ErrorsByStatus)
 	}
-	// Daily sparkline buckets from the day the code starts in to the last whole day.
+	// Sparkline buckets of the window's 6-hour steps, from the one the code starts in to the
+	// last whole one.
 	st := resp.ErrorsByStatus[0]
-	day := time.Unix(labelsSince, 0).UTC().Truncate(24 * time.Hour)
-	lastDay := time.Unix(to.Unix()/86400*86400, 0)
-	if want := int(lastDay.Sub(day) / (24 * time.Hour)); len(st.Buckets) != want {
+	const six = 6 * 3600
+	first := time.Unix(labelsSince/six*six, 0)
+	last := time.Unix(to.Unix()/six*six, 0)
+	if want := int(last.Sub(first) / (6 * time.Hour)); len(st.Buckets) != want {
 		t.Fatalf("%d buckets, want %d: %v", len(st.Buckets), want, st.Buckets)
 	}
-	approx(t, "first day's 500s", st.Buckets[0], 0.1*float64(day.Add(24*time.Hour).Unix()-labelsSince))
-	approx(t, "a whole day's 500s", st.Buckets[len(st.Buckets)-1], 0.1*86400)
+	approx(t, "first step's 500s", st.Buckets[0], 0.1*float64(first.Unix()+six-labelsSince))
+	approx(t, "a whole step's 500s", st.Buckets[len(st.Buckets)-1], 0.1*six)
 	approx(t, "500s", st.Count, 0.1*float64(to.Unix()-labelsSince))
 }
 
@@ -844,8 +873,10 @@ func TestEndpointFromSpanMetricsWithTraceWindow(t *testing.T) {
 		}
 	}
 	for _, c := range recorded() {
-		if strings.Contains(c.query, "traces_service_graph") || strings.Contains(c.query, "SPAN_KIND_CLIENT") {
-			t.Errorf("an endpoint reads its callers and calls from the traces, not %q", c.query)
+		for _, k := range c.keys {
+			if strings.HasPrefix(k, "traces_service_graph") || strings.HasPrefix(k, fakeCalls+"|db_system") || strings.HasPrefix(k, fakeLatency+"|db_system") {
+				t.Errorf("an endpoint reads its callers and calls from the traces, not %q", k)
+			}
 		}
 	}
 }

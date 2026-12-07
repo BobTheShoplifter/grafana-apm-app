@@ -33,15 +33,18 @@ import (
 // The queries are range queries of `sum by (...) (increase(metric[step]))` with start and end
 // on step boundaries, so the query frontend splits and caches them by day; the partial steps
 // at either end of the window are one small instant query per metric (`@` evaluated at the
-// end of each part). The points are summed here.
+// end of each part). The points are summed here for the tables and kept per step for the
+// charts (the timeline), so a long window's charts send no queries of their own. The handlers
+// of one page (the overview, the change flags, the traffic shape) ask for the same windows at
+// once; spanMetricsAnswers lets them share the answers.
 
 const (
 	// longRangeThreshold: longer windows read span metrics instead of TraceQL metrics.
 	longRangeThreshold = 6 * time.Hour
 	// longRangeTraceWindow is how much of a long window the trace-only parts cover, from its end.
 	longRangeTraceWindow = 24 * time.Hour
-	// spanMetricsHourlyUpTo: windows up to this long are read in hourly steps, longer ones daily.
-	spanMetricsHourlyUpTo = 72 * time.Hour
+	// spanMetricsMaxPoints caps the whole steps of a window: the charts' points.
+	spanMetricsMaxPoints = 60
 	// spanMetricsMinPart: a partial step shorter than this at either end of the window is left
 	// out (increase() over less than a scrape interval or two is noise).
 	spanMetricsMinPart = time.Minute
@@ -61,12 +64,20 @@ const (
 // isLongRange says whether a window is read from span metrics.
 func isLongRange(from, to time.Time) bool { return to.Sub(from) > longRangeThreshold }
 
-// spanMetricsStep is the bucket width for a window: hourly up to three days, daily beyond.
+// spanMetricsSteps are the bucket widths a window can be read in: whole hours that divide a
+// day, so every step boundary is also on the query frontend's day boundaries.
+var spanMetricsSteps = []time.Duration{time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
+
+// spanMetricsStep is the bucket width for a window: the finest of spanMetricsSteps that gives
+// at most spanMetricsMaxPoints whole steps (hourly up to 60 hours, 3 hours over a week, 12 over
+// 30 days).
 func spanMetricsStep(window time.Duration) time.Duration {
-	if window <= spanMetricsHourlyUpTo {
-		return time.Hour
+	for _, s := range spanMetricsSteps {
+		if window/s <= spanMetricsMaxPoints {
+			return s
+		}
 	}
-	return 24 * time.Hour
+	return spanMetricsSteps[len(spanMetricsSteps)-1]
 }
 
 // traceOnlyWindow is the part of a long window the trace-only sections cover: its last
@@ -339,6 +350,77 @@ func mergeSeries(in []smSeries) []smSeries {
 	return out
 }
 
+// spanMetricsMemo shares answers between the handlers of one page load, which ask for the same
+// windows at once: a request waits for the same one already in flight, and an answer is kept
+// for spanMetricsMemoTTL. A failed answer is not kept.
+type spanMetricsMemo struct {
+	mu      sync.Mutex
+	entries map[string]*spanMetricsMemoEntry
+}
+
+type spanMetricsMemoEntry struct {
+	done chan struct{}
+	res  []queries.PromResult
+	err  error
+	at   time.Time
+}
+
+const (
+	spanMetricsMemoTTL  = time.Minute
+	spanMetricsMemoSize = 256
+)
+
+var spanMetricsAnswers = &spanMetricsMemo{entries: map[string]*spanMetricsMemoEntry{}}
+
+// do answers key from the memo, or runs fetch. An empty key is never shared.
+func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]queries.PromResult, error)) ([]queries.PromResult, error) {
+	if key == "" {
+		return fetch()
+	}
+	m.mu.Lock()
+	if e, ok := m.entries[key]; ok && time.Since(e.at) < spanMetricsMemoTTL {
+		m.mu.Unlock()
+		select {
+		case <-e.done:
+			return e.res, e.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if len(m.entries) >= spanMetricsMemoSize {
+		for k, e := range m.entries {
+			if time.Since(e.at) >= spanMetricsMemoTTL {
+				delete(m.entries, k)
+			}
+		}
+	}
+	e := &spanMetricsMemoEntry{done: make(chan struct{}), at: time.Now()}
+	if len(m.entries) < spanMetricsMemoSize {
+		m.entries[key] = e
+	}
+	m.mu.Unlock()
+	e.res, e.err = fetch()
+	close(e.done)
+	if e.err != nil {
+		m.mu.Lock()
+		if m.entries[key] == e {
+			delete(m.entries, key)
+		}
+		m.mu.Unlock()
+	}
+	return e.res, e.err
+}
+
+// spanMetricsMemoKey names the metrics store and org a request's answers may be shared within;
+// "" (no sharing) when the client cannot say which store it is.
+func spanMetricsMemoKey(ctx context.Context, prom promQuerier) string {
+	id, ok := prom.(interface{ Identity() string })
+	if !ok || id.Identity() == "" {
+		return ""
+	}
+	return id.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+}
+
 // spanMetricsRetryDelay is the first wait before asking again after the metrics store said its
 // queue is full (it doubles each time).
 var spanMetricsRetryDelay = time.Second
@@ -377,6 +459,13 @@ func daySplits(p smPlan) int64 {
 // spanMetricsQueueBudget. failed holds the keys of the queries of the batches with a request
 // that did not answer (their series are dropped).
 func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, windowPlan smPlan, logger log.Logger) (spanMetricsData, []string) {
+	memo := spanMetricsMemoKey(ctx, prom)
+	shared := func(parts ...string) string {
+		if memo == "" {
+			return ""
+		}
+		return memo + "|" + strings.Join(parts, "|")
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	budget := semaphore.NewWeighted(spanMetricsQueueBudget)
@@ -412,8 +501,12 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 		if !plan.first.IsZero() {
 			wg.Add(1)
 			go run(b, daySplits(plan), func() (map[string][]smSeries, error) {
-				res, err := querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
-					return prom.RangeQuery(ctx, b.rangeExpr(plan.step), plan.first, plan.last, plan.step)
+				expr := b.rangeExpr(plan.step)
+				key := shared("range", expr, plan.first.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String())
+				res, err := spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
+						return prom.RangeQuery(ctx, expr, plan.first, plan.last, plan.step)
+					})
 				})
 				if err != nil {
 					return nil, err
@@ -424,8 +517,11 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 		if len(plan.parts) > 0 {
 			wg.Add(1)
 			go run(b, 1, func() (map[string][]smSeries, error) {
-				res, err := querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
-					return prom.InstantQuery(ctx, b.partsExpr(plan.parts), plan.to)
+				expr := b.partsExpr(plan.parts)
+				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func() ([]queries.PromResult, error) {
+					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
+						return prom.InstantQuery(ctx, expr, plan.to)
+					})
 				})
 				if err != nil {
 					return nil, err
@@ -577,10 +673,11 @@ func (a *App) spanMetricQueries(caps queries.Capabilities, t detailTarget, servi
 		{key: "smVersions", batch: "labels", hourly: true, metric: calls, filter: req, by: by(l.ServiceVersion, l.StatusCode)},
 		{key: "smStatus", batch: "labels", hourly: true, metric: calls, filter: req, by: by(l.HTTPStatusCode, l.StatusCode)},
 	}
-	if !serviceScope {
-		return qs
-	}
 	out := base + fmt.Sprintf(`, %s=~"%s|%s"`, l.SpanKind, kinds.Client, kinds.Producer)
+	if !serviceScope {
+		// The whole service's call time, for the chart (an endpoint's own calls come from the traces).
+		return append(qs, smQuery{key: "smOutTime", batch: "calls out", metric: sums, filter: out, by: by(l.DBSystem, l.ServerAddress, l.MessagingSystem)})
+	}
 	qs = append(qs,
 		smQuery{key: "smOutCalls", batch: "calls out", metric: calls, filter: out, by: by(l.DBSystem, l.ServerAddress, l.MessagingSystem, l.StatusCode)},
 		smQuery{key: "smOutLatency", batch: "calls out", metric: buckets, filter: out, by: by(l.DBSystem, l.ServerAddress, l.MessagingSystem, l.Le)},
@@ -808,7 +905,7 @@ func (a *App) assembleSpanMetricsDetail(name, kind string, d spanMetricsData, pl
 		}
 		return e
 	}
-	var requests, errs, totalTime float64
+	var requests, errs float64
 	all := histogram{}
 	for _, s := range d["smCalls"] {
 		v := s.total()
@@ -826,13 +923,12 @@ func (a *App) assembleSpanMetricsDetail(name, kind string, d spanMetricsData, pl
 		all.add(s.labels[l.Le], v)
 	}
 	for _, s := range d["smTime"] {
-		v := toSec(s.total())
-		endpointOf(s.labels).row.TotalSec += v
-		totalTime += v
+		endpointOf(s.labels).row.TotalSec += toSec(s.total())
 	}
 	resp.Summary = EndpointSummary{Requests: requests, Errors: errs, Rate: requests / secs, ErrorRate: pct(errs, requests)}
 	resp.Summary.P50Ms, resp.Summary.P95Ms, resp.Summary.P99Ms = all.quantiles(unit)
 	resp.LatencyCapMs = all.highestFiniteMs(unit)
+	resp.Latency = all.distribution(unit)
 
 	if serviceScope {
 		rows := make([]ServiceEndpointRow, 0, len(endpoints))
@@ -854,7 +950,15 @@ func (a *App) assembleSpanMetricsDetail(name, kind string, d spanMetricsData, pl
 		})
 		resp.Endpoints = rows
 
-		resp.Downstreams = buildDownstreams(a.spanMetricPeers(d, unit), requests, totalTime, secs)
+		// Client spans outside requests (background jobs) count too, so a peer's time is
+		// shown as its share of all the time spent in calls out, not of request time.
+		peers := a.spanMetricPeers(d, unit)
+		var callTime float64
+		for _, s := range peers["downTime"] {
+			callTime += finite(s.Value)
+		}
+		resp.Downstreams = buildDownstreams(peers, 0, callTime, secs)
+		resp.CallShares = true
 		resp.Upstreams = buildUpstreams(a.serviceGraphCallers(d), secs)
 		if _, ok := d["sgCalls"]; ok {
 			var traced float64
@@ -869,6 +973,11 @@ func (a *App) assembleSpanMetricsDetail(name, kind string, d spanMetricsData, pl
 
 	resp.Versions, resp.VersionsFrom = a.spanMetricVersions(d["smVersions"], d["smVersionLatency"], plan, unit)
 	resp.ErrorsByStatus, resp.StatusCodesFrom = a.spanMetricStatusErrors(d["smStatus"], plan)
+	var rows []ServiceEndpointRow
+	if serviceScope {
+		rows = resp.Endpoints
+	}
+	resp.Timeline = a.spanMetricsTimeline(d, plan, unit, rows)
 	return resp
 }
 

@@ -123,6 +123,12 @@ func (c *PrometheusClient) WithMaxResponseBytes(n int64) *PrometheusClient {
 	return &clone
 }
 
+// Identity names the store the client queries (its datasource), for sharing answers between
+// requests to the same one.
+func (c *PrometheusClient) Identity() string {
+	return c.baseURL
+}
+
 // ServiceToken returns the configured Grafana service account token, if any.
 func (c *PrometheusClient) ServiceToken() string {
 	return c.serviceToken

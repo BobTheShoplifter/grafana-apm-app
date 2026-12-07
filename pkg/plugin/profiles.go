@@ -427,6 +427,10 @@ type ProfileHotspotsResponse struct {
 	Versions     []string          `json:"versions"`
 	Functions    []ProfileFunction `json:"functions"`
 	ByTotal      []ProfileFunction `json:"byTotal"`
+	// From and To (unix ms) are set when the profiles cover only part of a long window: its
+	// last 24 hours (merging days of profiles does not answer in time).
+	From int64 `json:"from,omitempty"`
+	To   int64 `json:"to,omitempty"`
 }
 
 type hotspotOptions struct {
@@ -515,6 +519,10 @@ func (a *App) handleProfileHotspots(w http.ResponseWriter, req *http.Request) {
 	if to.Sub(from) > maxProfileWindow {
 		from = to.Add(-maxProfileWindow)
 	}
+	narrowed := isLongRange(from, to)
+	if narrowed {
+		from = to.Add(-longRangeTraceWindow)
+	}
 	q := req.URL.Query()
 	target := profileTarget{
 		Service:   service,
@@ -550,6 +558,9 @@ func (a *App) handleProfileHotspots(w http.ResponseWriter, req *http.Request) {
 		if err != nil {
 			log.DefaultLogger.Warn("profile hotspots failed", "service", service, "error", err)
 			return nil, errors.New("pyroscope query failed")
+		}
+		if narrowed {
+			resp.From, resp.To = from.UnixMilli(), to.UnixMilli()
 		}
 		return resp, nil
 	})

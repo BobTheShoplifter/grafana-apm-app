@@ -112,18 +112,19 @@ type compareFixture struct {
 func newCompareFixture(t *testing.T) compareFixture {
 	t.Helper()
 	now := time.Unix(1_700_000_000, 0)
-	deployAt := now.Add(-3 * time.Hour).Add(7 * time.Minute)
+	deployAt := now.Add(-3 * time.Hour).Add(7 * time.Minute).Truncate(time.Minute)
 	traceStart := now.Add(-2 * 24 * time.Hour)
 
 	tempo, tempoQueries := fakeTempo(t, func(q string, start, end time.Time, step time.Duration) []tmSeries {
 		switch {
 		case strings.Contains(q, "by (resource.service.version)"):
 			var old, cur []tmPoint
-			// Like Tempo, the bucket at the end of the range is included.
+			// Like Tempo, the bucket at the end of the range is included, and a bucket stamped
+			// ts counts [ts, ts+step).
 			for ts := start; !ts.After(end); ts = ts.Add(step) {
 				switch {
 				case ts.Before(traceStart):
-				case ts.Before(deployAt):
+				case !ts.Add(step).After(deployAt):
 					old = append(old, tmPoint{TimeMs: ts.UnixMilli(), Value: 60})
 				default:
 					// A canary: the new version takes a third of the traffic.
@@ -195,7 +196,13 @@ func TestCompareDeploymentEndToEnd(t *testing.T) {
 	if r.Before.P95Ms != 100 || r.After.P95Ms != 910 {
 		t.Errorf("p95 should rise: %v -> %v", r.Before.P95Ms, r.After.P95Ms)
 	}
+	var windowQueries int
 	for _, q := range *promQueries {
+		if strings.Contains(q, `"apm_q"`) {
+			// Looking for the version's first hour in span metrics (none here: TraceQL then).
+			continue
+		}
+		windowQueries++
 		if !strings.Contains(q, fmt.Sprintf("[3600s] @ %d", deployAt.Unix())) || !strings.Contains(q, fmt.Sprintf("[3600s] @ %d", deployAt.Add(time.Hour).Unix())) {
 			t.Errorf("query lacks the two windows: %s", q)
 		}
@@ -207,8 +214,8 @@ func TestCompareDeploymentEndToEnd(t *testing.T) {
 		t.Errorf("regressions = %+v", r.Regressions)
 	}
 	// Versions coarse and fine, error types in the windows and the day before.
-	if len(*f.tempoQueries) != 4 || len(*promQueries) != 2 {
-		t.Errorf("queries: Tempo %d, metrics store %d", len(*f.tempoQueries), len(*promQueries))
+	if len(*f.tempoQueries) != 4 || windowQueries != 2 || len(*promQueries) != 4 {
+		t.Errorf("queries: Tempo %d, metrics store %d (%d for the windows)", len(*f.tempoQueries), len(*promQueries), windowQueries)
 	}
 }
 

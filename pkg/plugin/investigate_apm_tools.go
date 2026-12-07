@@ -321,13 +321,22 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 		}
 	}
 	if len(r.Downstreams) > 0 {
-		b.WriteString("\nCalls out (share of request time):\n")
+		if r.CallShares {
+			b.WriteString("\nCalls out (share of all the service's call time, background jobs included; calls per request unknown):\n")
+		} else {
+			b.WriteString("\nCalls out (share of request time):\n")
+		}
 		for i, d := range r.Downstreams {
 			if i == maxAPMRows {
 				break
 			}
-			fmt.Fprintf(&b, "- %s [%s]: %.2f calls/request, %.3f/s, %.2f%% errors, p95 %s, %.1f%% of time",
-				d.Name, d.Type, d.PerRequest, d.Rate, d.ErrorRate, fmtMs(d.P95Ms), d.TimeShare*100)
+			if r.CallShares {
+				fmt.Fprintf(&b, "- %s [%s]: %.3f/s, %.2f%% errors, p95 %s, %.1f%% of call time",
+					d.Name, d.Type, d.Rate, d.ErrorRate, fmtMs(d.P95Ms), d.TimeShare*100)
+			} else {
+				fmt.Fprintf(&b, "- %s [%s]: %.2f calls/request, %.3f/s, %.2f%% errors, p95 %s, %.1f%% of time",
+					d.Name, d.Type, d.PerRequest, d.Rate, d.ErrorRate, fmtMs(d.P95Ms), d.TimeShare*100)
+			}
 			if d.Address != "" {
 				fmt.Fprintf(&b, " (dependency_detail name: %s)", d.Address)
 			}

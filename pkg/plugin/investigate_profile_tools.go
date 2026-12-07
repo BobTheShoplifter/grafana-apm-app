@@ -23,13 +23,18 @@ func profileInvestigationTools() []investigationTool {
 			"against a healthy one, or a new version against the previous. A profile covers the whole process, not " +
 			"one request: spans carry no profile id, so use a short window around a slow request to see what the " +
 			"process was doing then. Profiles arrive about once a minute, so keep the window at least two minutes. " +
-			"Defaults to CPU time; pass profile_type for another (the result lists the ones the service has).",
+			"Defaults to CPU time; pass profile_type for another (the result lists the ones the service has). " +
+			"A Node service's own wall profile puts all native-thread CPU in one frame, \":Non JS threads activity\", " +
+			"and GC in \"(garbage collector)\". When either has a large share, call again with profile_type " +
+			"process_cpu:cpu:nanoseconds:cpu:nanoseconds: that eBPF CPU profile breaks it down (GC in v8::internal::*, " +
+			"libuv thread-pool work such as bcrypt Blowfish_encipher or zlib/brotli, kernel time), and is the only " +
+			"CPU profile of a service without a profiling SDK.",
 		properties: withTimeProps(map[string]any{
 			"service":      map[string]any{"type": "string", "description": "Another service instead of the investigated one."},
 			"namespace":    map[string]any{"type": "string", "description": "That service's namespace."},
 			"pod":          map[string]any{"type": "string", "description": "Only this pod (k8s.pod.name on spans)."},
 			"version":      map[string]any{"type": "string", "description": "Only this deployed version (service.version on spans)."},
-			"profile_type": map[string]any{"type": "string", "description": "A profile type id such as wall:cpu:nanoseconds:wall:nanoseconds or memory:inuse_space:bytes:inuse_space:bytes. Default: CPU time."},
+			"profile_type": map[string]any{"type": "string", "description": "A profile type id such as wall:cpu:nanoseconds:wall:nanoseconds, process_cpu:cpu:nanoseconds:cpu:nanoseconds (eBPF, native work broken down) or memory:inuse_space:bytes:inuse_space:bytes. Default: CPU time."},
 			"limit":        map[string]any{"type": "integer", "description": fmt.Sprintf("Functions per list, 1-%d. Default %d.", maxHotspotLimit, defaultHotspotLimit)},
 		}),
 		run: runProfileHotspotsTool,

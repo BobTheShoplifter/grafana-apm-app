@@ -114,7 +114,8 @@ func runDeploymentCompareTool(ctx context.Context, inv *investigation, raw json.
 	}
 	version := strings.TrimSpace(args.Version)
 	if version == "" {
-		scan := inv.app.scanChanges(ctx, src, ns, svc, now.Add(-tracesReach), now, false)
+		// Seven days of versions: span metrics answer in time where TraceQL may not.
+		scan := inv.app.scanChanges(ctx, src, ns, svc, inv.env, now.Add(-tracesReach), now, time.Time{}, true)
 		for i := len(scan.deploys) - 1; i >= 0; i-- {
 			if scan.deploys[i].Version != "" {
 				version = scan.deploys[i].Version

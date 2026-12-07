@@ -95,6 +95,10 @@ type LatencyDistribution struct {
 	P50Ms   float64         `json:"p50Ms"`
 	P95Ms   float64         `json:"p95Ms"`
 	P99Ms   float64         `json:"p99Ms"`
+	// Overflow counts the requests slower than OverflowMs, the highest bucket of a span-metric
+	// histogram.
+	Overflow   float64 `json:"overflow,omitempty"`
+	OverflowMs float64 `json:"overflowMs,omitempty"`
 }
 
 // WeekNumbers are one week's requests over the window, from span metrics.
@@ -139,6 +143,11 @@ type TrafficShapeResponse struct {
 	// Incomplete names the parts whose queries did not answer.
 	Incomplete []string `json:"incomplete,omitempty"`
 	BucketMs   int64    `json:"bucketMs"`
+	// PodsFrom and PodsTo (unix ms) are set when the pods cover only part of a long window
+	// (its last 24 hours of traces). The latency distribution of a long window is then left
+	// out: the service overview has it from span metrics.
+	PodsFrom int64 `json:"podsFrom,omitempty"`
+	PodsTo   int64 `json:"podsTo,omitempty"`
 }
 
 // uncacheable keeps a partial answer out of the response cache.
@@ -218,26 +227,47 @@ type promQuerier interface {
 
 // queryTrafficShape runs the pod and distribution queries on Tempo and, next to them, the week
 // comparison on span metrics (when there is a metrics store, prom non-nil).
+//
+// Over a long window (longrange.go) the pods cover its last 24 hours of traces only (span
+// metrics do not know the pod), the latency distribution is left to the overview, and the week
+// comparison reads the overview's shared span-metric answers.
 func (a *App) queryTrafficShape(ctx context.Context, api *tempoAPI, prom promQuerier, caps queries.Capabilities, scope trafficScope, from, to time.Time, logger log.Logger) TrafficShapeResponse {
+	t := detailTarget{namespace: scope.namespace, service: scope.service, env: scope.env, endpoint: scope.endpoint, kind: scope.kind}
+	long := isLongRange(from, to) && prom != nil && spanMetricsDetected(caps) && spanMetricTarget(t)
 	var week *WeekOverWeek
 	var wg sync.WaitGroup
 	if prom != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if long {
+				week = a.longWeekOverWeek(ctx, prom, caps, scope, from, to, logger)
+				return
+			}
 			week = a.weekOverWeek(ctx, prom, caps, scope, from, to, logger)
 		}()
 	}
-	step := metricsStep(from, to)
-	qs := trafficQueries(a.trafficSelectors(scope))
-	res := runEndpointQueries(ctx, api, qs, from, to, step, logger)
-	wg.Wait()
-
+	podsFrom, podsTo, narrowed, ok := narrowTraceList(from, to, time.Now())
 	var resp TrafficShapeResponse
-	if len(res.failed) == len(qs) {
-		resp = emptyTrafficShape("Tempo did not answer the TraceQL metrics queries")
+	if ok {
+		step := metricsStep(podsFrom, podsTo)
+		qs := trafficQueries(a.trafficSelectors(scope))
+		res := runEndpointQueries(ctx, api, qs, podsFrom, podsTo, step, logger)
+		if len(res.failed) == len(qs) {
+			resp = emptyTrafficShape("Tempo did not answer the TraceQL metrics queries")
+		} else {
+			resp = assembleTrafficShape(res.series, res.failed, podsFrom, podsTo, step)
+		}
 	} else {
-		resp = assembleTrafficShape(res.series, res.failed, from, to, step)
+		resp = emptyTrafficShape("No traces are kept this far back.")
+	}
+	wg.Wait()
+	if narrowed {
+		resp.PodsFrom, resp.PodsTo = podsFrom.UnixMilli(), podsTo.UnixMilli()
+		if long {
+			// The pods' 24 hours are not the window's latency: the overview has that.
+			resp.Latency = LatencyDistribution{Buckets: []LatencyBucket{}}
+		}
 	}
 	resp.Week = week
 	if week != nil && week.Failed {
@@ -644,8 +674,7 @@ func (a *App) weekOverWeek(ctx context.Context, prom promQuerier, caps queries.C
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		// Slices end at `to`: the first covers (to-n*step, to-(n-1)*step].
-		calls, callsErr = prom.RangeQuery(ctx, callsQ, to.Add(-time.Duration(n-1)*step), to, step)
+		calls, callsErr = weekCallsQuery(ctx, prom, callsQ, to, step, n)
 	}()
 	go func() { defer wg.Done(); latency, latencyErr = prom.InstantQuery(ctx, latencyQ, to) }()
 	wg.Wait()
@@ -716,12 +745,49 @@ func parseWeekOverWeek(calls, latency []queries.PromResult, statusLabel, errorVa
 		n.P99Ms = promHistogramQuantile(0.99, b) * toMs
 	}
 	// Judged only when this week is well covered: a quiet endpoint has gaps in both weeks.
-	if w.ThisWeek.Coverage >= weekCoverageJudged && w.LastWeek.Coverage < w.ThisWeek.Coverage-weekCoverageGap {
-		w.Partial = true
-		w.Note = fmt.Sprintf("Span metrics have data for %.0f%% of that window last week (%.0f%% of this one), so the two do not compare.",
-			w.LastWeek.Coverage*100, w.ThisWeek.Coverage*100)
-	}
+	markPartialWeek(&w)
 	return w
+}
+
+// spanCoverageNote says why two weeks do not compare.
+func spanCoverageNote(this, last float64) string {
+	return fmt.Sprintf("Span metrics have data for %.0f%% of that window last week (%.0f%% of this one), so the two do not compare.",
+		last*100, this*100)
+}
+
+// weekCallsQuery runs the week comparison's request counts, shared with the change flags of the
+// same page (spanMetricsAnswers). Slices end at `to`: the first covers (to-n*step, to-(n-1)*step].
+func weekCallsQuery(ctx context.Context, prom promQuerier, query string, to time.Time, step time.Duration, n int) ([]queries.PromResult, error) {
+	start := to.Add(-time.Duration(n-1) * step)
+	key := spanMetricsMemoKey(ctx, prom)
+	if key != "" {
+		key += "|week|" + query + "|" + start.Format(time.RFC3339) + "|" + to.Format(time.RFC3339) + "|" + step.String()
+	}
+	return spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+		return prom.RangeQuery(ctx, query, start, to, step)
+	})
+}
+
+// weekCoverage is how much of [from, to] and of the same window last week span metrics cover
+// (0..1), from the week comparison's request counts. ok is false without an answer.
+func (a *App) weekCoverage(ctx context.Context, prom promQuerier, caps queries.Capabilities, scope trafficScope, from, to time.Time) (this, last float64, ok bool) {
+	sm := caps.SpanMetrics
+	if prom == nil || !spanMetricsDetected(caps) {
+		return 0, 0, false
+	}
+	filter, ok := a.spanMetricsFilter(scope)
+	if !ok {
+		return 0, 0, false
+	}
+	l := a.otelCfg.Labels
+	step, n := weekSlicing(to.Sub(from))
+	callsQ, _ := weekQueries(sm.CallsMetric, sm.DurationMetric, filter, l.StatusCode, l.Le, to.Sub(from), step)
+	calls, err := weekCallsQuery(ctx, prom, callsQ, to, step, n)
+	if err != nil {
+		return 0, 0, false
+	}
+	w := parseWeekOverWeek(calls, nil, l.StatusCode, a.otelCfg.StatusCodes.Error, l.Le, 1, to.Sub(from).Seconds(), n)
+	return w.ThisWeek.Coverage, w.LastWeek.Coverage, true
 }
 
 type promBucket struct {
@@ -821,6 +887,9 @@ func formatTrafficShape(r TrafficShapeResponse) string {
 		fmt.Fprintf(&b, "INCOMPLETE: no answer for %s; do not read those parts as zero.\n", strings.Join(r.Incomplete, ", "))
 	}
 	if r.Mode == "traceql" {
+		if r.PodsFrom > 0 {
+			fmt.Fprintf(&b, "Pods over the window's last 24 hours of traces only (%s to %s):\n", fmtTime(r.PodsFrom), fmtTime(r.PodsTo))
+		}
 		writeTrafficPods(&b, r.Pods)
 		writeLatencyDistribution(&b, r.Latency)
 	}

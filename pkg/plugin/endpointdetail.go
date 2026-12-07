@@ -155,6 +155,13 @@ type EndpointDetailResponse struct {
 	// LatencyCapMs is the span-metric histogram's highest finite bucket: a percentile at this
 	// value is at least this much.
 	LatencyCapMs float64 `json:"latencyCapMs,omitempty"`
+	// CallShares is set when each downstream's timeShare is its share of all the time the
+	// service spends in calls out (background jobs included), and perRequest is unknown: span
+	// metrics cannot tell which calls happen inside requests.
+	CallShares bool `json:"callShares,omitempty"`
+	// Latency is the window's latency distribution and Timeline its charts (span metrics only).
+	Latency  *LatencyDistribution `json:"latency,omitempty"`
+	Timeline *SpanMetricsTimeline `json:"timeline,omitempty"`
 }
 
 // ServiceEndpointRow is one endpoint (server or consumer span name) of a service, over the
@@ -328,7 +335,7 @@ func (a *App) detail(ctx context.Context, src detailSources, t detailTarget, sco
 		sel = a.serviceSelectors(t.namespace, t.service)
 	}
 	if isLongRange(from, to) && src.prom != nil && spanMetricTarget(t) {
-		if caps := a.cachedOrDetectCapabilities(ctx); caps.SpanMetrics.Detected && caps.SpanMetrics.CallsMetric != "" && caps.SpanMetrics.DurationMetric != "" {
+		if caps := a.cachedOrDetectCapabilities(ctx); spanMetricsDetected(caps) {
 			return a.spanMetricsDetail(ctx, src, caps, t, sel, name, kind, scope, from, to, logger)
 		}
 	}

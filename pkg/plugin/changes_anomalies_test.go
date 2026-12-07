@@ -302,8 +302,9 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 	}
 	resp := app.serviceChanges(t.Context(), src, "shop", "checkout", "", from, to)
 
-	if len(*promQueries) != 2 {
-		t.Errorf("metrics store queries = %d, want 2 (requests and latency)", len(*promQueries))
+	// Requests and latency for every window, and how much of each week span metrics cover.
+	if len(*promQueries) != 3 {
+		t.Errorf("metrics store queries = %d, want 3 (requests, latency, week coverage)", len(*promQueries))
 	}
 	if len(*tempoQueries) != 3 {
 		t.Errorf("Tempo queries = %d, want 3 (versions, error types, deploy minute): %q", len(*tempoQueries), *tempoQueries)
@@ -312,6 +313,9 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 		t.Fatalf("deploy = %+v", resp.Deploy)
 	}
 	for _, q := range *promQueries {
+		if strings.Contains(q, `"apm_week"`) {
+			continue
+		}
 		if !strings.Contains(q, fmt.Sprintf("[3600s] @ %d", deployAt.Unix())) || !strings.Contains(q, fmt.Sprintf("[1800s] @ %d", to.Unix())) {
 			t.Errorf("query lacks the deploy windows: %s", q)
 		}

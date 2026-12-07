@@ -72,8 +72,15 @@ type ServiceChangesResponse struct {
 	Deploy        *DeployEvent `json:"deploy,omitempty"`
 	DeployChecked bool         `json:"deployChecked"`
 	// ErrorTypesChecked is true when the traces reach back far enough to call an error type new.
-	ErrorTypesChecked bool                  `json:"errorTypesChecked"`
-	Windows           []ChangeWindowSummary `json:"windows"`
+	ErrorTypesChecked bool `json:"errorTypesChecked"`
+	// ErrorTypesWindow is set when new error types were looked for in only part of the window
+	// ("the last 24 hours" of a long one).
+	ErrorTypesWindow string `json:"errorTypesWindow,omitempty"`
+	// LastWeekPartial is set when span metrics cover clearly less of last week's hours than of
+	// these (LastWeekCoverage, 0..1, of them): last week is then not compared.
+	LastWeekPartial  bool                  `json:"lastWeekPartial,omitempty"`
+	LastWeekCoverage float64               `json:"lastWeekCoverage,omitempty"`
+	Windows          []ChangeWindowSummary `json:"windows"`
 	// Incomplete names the comparisons whose queries failed.
 	Incomplete []string `json:"incomplete,omitempty"`
 }
@@ -152,7 +159,10 @@ func (a *App) handleServiceAnomalies(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("anomalies", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env, tracesUID)
 	headers := req.Header
 	a.writeCached(w, ck, "querying service changes failed", func() (any, error) {
-		src := changeSources{prom: a.prom(ctx), caps: a.cachedOrDetectCapabilities(ctx)}
+		src := changeSources{caps: a.cachedOrDetectCapabilities(ctx)}
+		if c := a.prom(ctx); c != nil {
+			src.prom = c.WithMaxResponseBytes(spanMetricsMaxResponse)
+		}
 		if tracesUID != "" {
 			src.tempo = a.newTempoAPI(ctx, headers, tracesUID)
 		}
@@ -169,46 +179,68 @@ type deployScan struct {
 	failed     []string
 }
 
-// scanChanges reads the deploys and error types from the traces over [from, to], falling back
-// to ReplicaSets for deploys when the spans carry no version.
-func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, service string, from, to time.Time, withErrorTypes bool) deployScan {
+// scanChanges reads the deploys over [from, to] and, with errorTypesFrom set, the error types
+// over [errorTypesFrom, to]. Deploys come from the versions on the traces, or with
+// fromSpanMetrics from the versions in span metrics (for a long window: TraceQL over days does
+// not answer in time), and from ReplicaSets when the spans carry no version.
+func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, service, env string, from, to, errorTypesFrom time.Time, fromSpanMetrics bool) deployScan {
 	scan := deployScan{step: changeStep(to.Sub(from), 288)}
 	versioned := false
-	if src.tempo != nil {
-		tctx, cancel := context.WithTimeout(ctx, changeTracesTimeout)
-		defer cancel()
-		sel := a.serviceSelectors(namespace, service)
-		var wg sync.WaitGroup
-		var presences []versionPresence
-		var verErr, typesErr error
+	sel := a.serviceSelectors(namespace, service)
+	tctx, cancel := context.WithTimeout(ctx, changeTracesTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	var presences []versionPresence
+	var verErr, typesErr error
+	fromSpanMetrics = fromSpanMetrics && src.spanMetrics(detailTarget{namespace: namespace, service: service, env: env})
+	switch {
+	case fromSpanMetrics:
+		scan.step = time.Hour
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := detailTarget{namespace: namespace, service: service, env: env}
+			presences, verErr = a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, from, to, log.DefaultLogger)
+		}()
+	case src.tempo != nil:
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			presences, verErr = versionTimeline(tctx, src.tempo, sel, from, to, scan.step)
 		}()
-		if withErrorTypes {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				q := "{" + sel.svc + " && status=error} | count_over_time() by (event.exception.type)"
-				scan.errorTypes, typesErr = src.tempo.metricsRange(tctx, q, from, to, scan.step)
-			}()
-		}
-		wg.Wait()
-		if verErr != nil {
-			scan.failed = append(scan.failed, "deploys")
-		} else {
+	}
+	if !errorTypesFrom.IsZero() && src.tempo != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := "{" + sel.svc + " && status=error} | count_over_time() by (event.exception.type)"
+			scan.errorTypes, typesErr = src.tempo.metricsRange(tctx, q, errorTypesFrom, to, changeStep(to.Sub(errorTypesFrom), 288))
+		}()
+	}
+	wg.Wait()
+	switch {
+	case verErr != nil:
+		scan.failed = append(scan.failed, "deploys")
+	case fromSpanMetrics || src.tempo != nil:
+		if !fromSpanMetrics {
 			scan.coverage = tracesCoverageStart(presences)
-			scan.deploys = deploysFromPresences(presences, scan.step)
-			versioned = hasVersions(presences)
-			if n := len(scan.deploys); n > 0 {
-				latest := &scan.deploys[n-1]
-				latest.At = refineDeployTime(tctx, src.tempo, sel, latest.Version, time.UnixMilli(latest.At), scan.step).UnixMilli()
-			}
 		}
-		if typesErr != nil {
-			scan.failed = append(scan.failed, "new error types")
+		scan.deploys = deploysFromPresences(presences, scan.step)
+		versioned = hasVersions(presences)
+		if n := len(scan.deploys); n > 0 && src.tempo != nil {
+			latest := &scan.deploys[n-1]
+			latest.At = refineDeployTime(tctx, src.tempo, sel, latest.Version, time.UnixMilli(latest.At), scan.step).UnixMilli()
 		}
+	}
+	if fromSpanMetrics && typesErr == nil && scan.errorTypes != nil {
+		// The error types' own range: as far back as Tempo keeps traces.
+		scan.coverage = errorTypesFrom.UnixMilli()
+		if oldest := time.Now().Add(-tracesReach).UnixMilli(); scan.coverage < oldest {
+			scan.coverage = oldest
+		}
+	}
+	if typesErr != nil {
+		scan.failed = append(scan.failed, "new error types")
 	}
 	if !versioned && src.prom != nil {
 		if rs, err := a.replicaSetDeploys(ctx, src.prom, namespace, service, from, to); err == nil {
@@ -218,7 +250,9 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 	return scan
 }
 
-// serviceChanges computes the flags for [from, to].
+// serviceChanges computes the flags for [from, to]. A window over longRangeThreshold compares
+// span-metric answers the overview shares (longWindowWeeks) and checks new error types over its
+// last 24 hours only (the traces before it are needed to call a type new).
 func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, service, env string, from, to time.Time) ServiceChangesResponse {
 	logger := log.DefaultLogger.With("handler", "anomalies", "service", service)
 	resp := ServiceChangesResponse{Flags: []ChangeFlag{}, Windows: []ChangeWindowSummary{}}
@@ -230,24 +264,32 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 		window = tracesReach
 	}
 	from = to.Add(-window)
+	target := detailTarget{namespace: namespace, service: service, env: env}
+	long := isLongRange(from, to) && src.spanMetrics(target)
 
-	// The traces: deploys and error types over the window and the day before it.
+	// Deploys over the window and the day before it; error types over the window (the last
+	// 24 hours of a long one) and the day before it.
 	lookback := window + changeDeployLookback
 	if lookback > tracesReach {
 		lookback = tracesReach
 	}
-	scan := a.scanChanges(ctx, src, namespace, service, to.Add(-lookback), to, true)
+	errFrom, errScanFrom := from, to.Add(-lookback)
+	if long {
+		errFrom = to.Add(-longRangeTraceWindow)
+		errScanFrom = errFrom.Add(-changeDeployLookback)
+		resp.ErrorTypesWindow = "the last 24 hours"
+	}
+	scan := a.scanChanges(ctx, src, namespace, service, env, to.Add(-lookback), to, errScanFrom, long)
 	resp.Incomplete = append(resp.Incomplete, scan.failed...)
 	if n := len(scan.deploys); n > 0 {
 		d := scan.deploys[n-1]
 		resp.Deploy = &d
 	}
 
-	// The span-metric windows.
-	windows := []spanWindow{
-		{key: "current", end: to, dur: window},
-		{key: "last_week", end: to.Add(-7 * 24 * time.Hour), dur: window},
-	}
+	// The deploy comparison: the hour before the deploy against the time since it.
+	current := spanWindow{key: "current", end: to, dur: window}
+	lastWeek := spanWindow{key: "last_week", end: to.Add(-weekOffset), dur: window}
+	var deployWindows []spanWindow
 	postKey := ""
 	if d := resp.Deploy; d != nil {
 		at := time.UnixMilli(d.At)
@@ -256,35 +298,44 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 			postStart = from
 		}
 		if to.Sub(postStart) >= changeMinSinceDeploy {
-			windows = append(windows, spanWindow{key: "before_deploy", end: at, dur: changeDeployBaseline})
+			deployWindows = append(deployWindows, spanWindow{key: "before_deploy", end: at, dur: changeDeployBaseline})
 			postKey = "current"
 			if postStart.After(from) {
 				postKey = "since_deploy"
-				windows = append(windows, spanWindow{key: "since_deploy", end: to, dur: to.Sub(postStart)})
+				deployWindows = append(deployWindows, spanWindow{key: "since_deploy", end: to, dur: to.Sub(postStart)})
 			}
 		}
 	}
-	res := a.querySpanWindows(ctx, src.prom, src.caps, a.spanRequestFilter(namespace, service, env), windows)
-	resp.Incomplete = append(resp.Incomplete, res.failed...)
-	if len(res.failed) > 0 {
-		logger.Warn("span metric windows failed", "parts", res.failed)
+	stats, coverage, failed := a.changeWindowStats(ctx, src, target, long, current, lastWeek, deployWindows, logger)
+	resp.Incomplete = append(resp.Incomplete, failed...)
+	if len(resp.Incomplete) > 0 {
+		logger.Warn("change comparisons failed", "parts", resp.Incomplete)
 	}
-	for _, w := range windows {
-		if s := res.get(w.key); s != nil {
+	for _, w := range append([]spanWindow{current, lastWeek}, deployWindows...) {
+		if s := stats[w.key]; s != nil {
 			resp.Windows = append(resp.Windows, windowSummary(w, s))
 		}
 	}
 
-	in := changeInputs{cur: res.get("current"), lastWeek: res.get("last_week")}
+	in := changeInputs{cur: stats["current"], lastWeek: stats["last_week"], errorWindow: "this window"}
+	// Span metrics cover clearly less of last week's hours than of these: no comparison.
+	if coverage != nil && weekCoveragePartial(coverage[0], coverage[1]) {
+		in.lastWeek = nil
+		resp.LastWeekPartial = true
+		resp.LastWeekCoverage = coverage[1]
+	}
 	if postKey != "" {
 		in.deploy = resp.Deploy
-		in.beforeDeploy = res.get("before_deploy")
-		in.sinceDeploy = res.get(postKey)
+		in.beforeDeploy = stats["before_deploy"]
+		in.sinceDeploy = stats[postKey]
 	}
-	if scan.coverage > 0 && from.Sub(time.UnixMilli(scan.coverage)) >= changeNewErrorHistory && scan.errorTypes != nil {
+	if scan.coverage > 0 && errFrom.Sub(time.UnixMilli(scan.coverage)) >= changeNewErrorHistory && scan.errorTypes != nil {
 		in.errorTypesChecked = true
-		in.newErrors = newErrorTypes(scan.errorTypes, from)
-		in.errorHistory = from.Sub(time.UnixMilli(scan.coverage))
+		in.newErrors = newErrorTypes(scan.errorTypes, errFrom)
+		in.errorHistory = errFrom.Sub(time.UnixMilli(scan.coverage))
+		if long {
+			in.errorWindow = "the last 24 hours"
+		}
 	}
 	out := detectChanges(in)
 	resp.Flags = out.flags
@@ -293,6 +344,50 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 	resp.DeployChecked = out.deployChecked
 	resp.ErrorTypesChecked = in.errorTypesChecked && !out.quiet
 	return resp
+}
+
+// changeWindowStats reads this window, the same window last week and the deploy windows, and
+// how much of this window and last week's span metrics cover ([this, last]; nil when unknown).
+// A long window reads the overview's shared day-aligned answers for the two weeks; the rest is
+// two instant queries, whatever the number of windows.
+func (a *App) changeWindowStats(ctx context.Context, src changeSources, t detailTarget, long bool, current, lastWeek spanWindow, deployWindows []spanWindow, logger log.Logger) (map[string]*spanWindowStats, []float64, []string) {
+	stats := map[string]*spanWindowStats{}
+	instant := deployWindows
+	if !long {
+		instant = append([]spanWindow{current, lastWeek}, deployWindows...)
+	}
+	var coverage []float64
+	var failed []string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if long {
+			w, ok := a.longWindowWeeks(ctx, src.prom, src.caps, t, true, current.start(), current.end, logger)
+			if !ok {
+				failed = []string{"requests", "latency"}
+				return
+			}
+			stats["current"], stats["last_week"] = w.cur, w.last
+			coverage = []float64{w.curCov, w.lastCov}
+			return
+		}
+		scope := trafficScope{namespace: t.namespace, service: t.service, env: t.env}
+		if this, last, ok := a.weekCoverage(ctx, src.prom, src.caps, scope, current.start(), current.end); ok {
+			coverage = []float64{this, last}
+		}
+	}()
+	var res spanWindowResult
+	if len(instant) > 0 {
+		res = a.querySpanWindows(ctx, src.prom, src.caps, a.spanRequestFilter(t.namespace, t.service, t.env), instant)
+	}
+	wg.Wait()
+	for _, w := range instant {
+		if s := res.get(w.key); s != nil {
+			stats[w.key] = s
+		}
+	}
+	return stats, coverage, append(failed, res.failed...)
 }
 
 func windowSummary(w spanWindow, s *spanWindowStats) ChangeWindowSummary {
@@ -358,6 +453,9 @@ type changeInputs struct {
 	newErrors                 []newErrorType
 	errorTypesChecked         bool
 	errorHistory              time.Duration
+	// errorWindow names where the new error types were looked for: "this window", or "the last
+	// 24 hours" of a long one.
+	errorWindow string
 }
 
 type changeOutcome struct {
@@ -465,7 +563,7 @@ func detectChanges(in changeInputs) changeOutcome {
 		f := ChangeFlag{
 			Kind: "new_error", Scope: "service", Baseline: "history", Severity: "warning",
 			Title:     "New error type: " + e.Type,
-			Detail:    fmt.Sprintf("%s times in this window, none in the %s before it", fmtCount(e.Count), fmtHours(in.errorHistory)),
+			Detail:    fmt.Sprintf("%s times in %s, none in the %s before it", fmtCount(e.Count), orDefault(in.errorWindow, "this window"), fmtHours(in.errorHistory)),
 			Current:   e.Count,
 			ErrorType: e.Type,
 			score:     e.Count,
