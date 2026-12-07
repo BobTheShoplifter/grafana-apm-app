@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.30.1
+
+### Bug Fixes
+
+* endpoint and dependency charts name their series right ("Requests" and "Errors", the max
+  latency line) and the endpoint's "% of time spent" chart has data.
+* the endpoint's newest requests show their calls and latency breakdown (the search asked
+  Tempo for more spans per set than it allows).
+* the endpoint's dependency map keeps its size on wide screens, and sections show that they
+  are loading.
+* the dependency header counts every call when trace data is there, and an error type that
+  is a status code is not shown twice.
+
 ## 0.30.0
 
 ### Features
