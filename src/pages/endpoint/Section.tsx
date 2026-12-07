@@ -9,18 +9,21 @@ export function Section({
   icon,
   right,
   defaultOpen = true,
+  id,
   children,
 }: {
   title: string;
   icon: React.ComponentProps<typeof Icon>['name'];
   right?: React.ReactNode;
   defaultOpen?: boolean;
+  /** DOM id, for links that scroll to the section. */
+  id?: string;
   children: React.ReactNode;
 }) {
   const styles = useStyles2(getStyles);
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className={styles.section}>
+    <section className={styles.section} id={id}>
       <div className={styles.head}>
         <IconButton
           name={open ? 'angle-down' : 'angle-right'}

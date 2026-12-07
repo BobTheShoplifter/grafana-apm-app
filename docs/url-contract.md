@@ -156,3 +156,25 @@ Rules for maintainers:
 - In the drawer's Logs tab, links to the already-open trace are omitted.
   Trace IDs remain visible as field values, and links to other traces remain
   available. The page's regular Logs tab keeps its trace links.
+
+## Deployment comparison drawer (Backend tab)
+
+One deploy, before against after: requests, error rate and p50/p95/p99 in
+equally long windows around the moment the version first served a request,
+the endpoints that got worse or better, and error types new after the deploy.
+It opens from URL state (the Compare action in the Deployments section, or a
+"since {version}" change flag at the top of the tab):
+
+```
+/a/nais-apm-app/services/{namespace}/{service}?tab=backend&deploy={version}
+```
+
+| Param    | Meaning                                                                                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `deploy` | The version (resource attribute `service.version`, as the Deployments table lists it). Opens the drawer on that version; closing it removes the param. At most 256 characters. |
+
+Rules for maintainers:
+
+- Open and close the drawer with one `useUrlParams()` call that sets or clears
+  `deploy` (`DEPLOY_COMPARE_PARAM` in `src/pages/tabs/backend/changeLinks.ts`).
+- The window length (15m to 24h) is drawer state, not URL state.

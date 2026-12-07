@@ -1,0 +1,117 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ChangeFlag, ServiceChangesResponse, getServiceChanges } from '../../../api/changes';
+import { ChangeFlags, ChangeFlagsView, flagAction, flagTitle } from './ChangeFlags';
+import { backendSectionId } from './changeLinks';
+
+jest.mock('../../../api/changes', () => ({
+  getServiceChanges: jest.fn(),
+}));
+
+const base: ServiceChangesResponse = {
+  flags: [],
+  lastWeekChecked: true,
+  deployChecked: false,
+  errorTypesChecked: true,
+  windows: [],
+};
+
+const flag = (over: Partial<ChangeFlag>): ChangeFlag => ({
+  kind: 'latency',
+  scope: 'service',
+  baseline: 'last_week',
+  severity: 'warning',
+  title: 'p95 is 3.1× last week',
+  detail: '820ms now, 265ms the same hours last week',
+  current: 820,
+  previous: 265,
+  ...over,
+});
+
+const deployedAt = new Date(2026, 11, 7, 14, 5).getTime();
+
+describe('ChangeFlags', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('fetches the window with the traces datasource and shows each flag', async () => {
+    (getServiceChanges as jest.Mock).mockResolvedValue({
+      ...base,
+      flags: [
+        flag({ severity: 'critical' }),
+        flag({ kind: 'traffic', title: 'Requests down 60% vs last week', current: 4000, previous: 10000 }),
+      ],
+    });
+    render(
+      <ChangeFlags
+        service="checkout"
+        namespace="shop"
+        fromMs={1_000_000}
+        toMs={4_600_000}
+        tracesUid="tempo"
+        onCompare={jest.fn()}
+      />
+    );
+    expect(await screen.findByText('p95 is 3.1× last week')).toBeInTheDocument();
+    expect(screen.getByText('Requests down 60% vs last week')).toBeInTheDocument();
+    expect(getServiceChanges).toHaveBeenCalledWith('shop', 'checkout', 1_000_000, 4_600_000, 'tempo', undefined);
+  });
+
+  it('says so in one line when nothing changed, and offers the latest deploy', () => {
+    const onCompare = jest.fn();
+    render(
+      <ChangeFlagsView
+        data={{
+          ...base,
+          deployChecked: true,
+          deploy: { version: 'sha-a1b2c3d4e5f6abc', at: deployedAt, source: 'version' },
+        }}
+        loading={false}
+        error={null}
+        onCompare={onCompare}
+      />
+    );
+    expect(screen.getByText(/No unusual changes vs last week or before sha-a1b2c3d4e5f6\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Deployed sha-a1b2c3d4e5f6 .* Compare/ }));
+    expect(onCompare).toHaveBeenCalledWith('sha-a1b2c3d4e5f6abc');
+  });
+
+  it('shows nothing for a quiet service', () => {
+    const { container } = render(
+      <ChangeFlagsView data={{ ...base, quiet: true }} loading={false} error={null} onCompare={jest.fn()} />
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('names the comparisons it could not make', async () => {
+    (getServiceChanges as jest.Mock).mockResolvedValue({ ...base, incomplete: ['deploys', 'latency'] });
+    render(<ChangeFlags service="checkout" namespace="shop" fromMs={0} toMs={1} onCompare={jest.fn()} />);
+    await waitFor(() => expect(screen.getByText('Could not check: deploys, latency.')).toBeInTheDocument());
+  });
+
+  it('opens what shows each flag', () => {
+    const onOpen = jest.fn();
+    const onCompare = jest.fn();
+    const endpointFlag = flag({ scope: 'endpoint', endpoint: 'GET /orders', endpointKind: 'server' });
+    flagAction(endpointFlag, onOpen, onCompare).run();
+    expect(onOpen).toHaveBeenCalledWith('GET /orders', 'server');
+
+    const deployFlag = flag({ kind: 'errors', baseline: 'deploy', version: '1.42.0', deployedAt });
+    flagAction(deployFlag, onOpen, onCompare).run();
+    expect(onCompare).toHaveBeenCalledWith('1.42.0');
+
+    const errors = document.createElement('section');
+    errors.id = backendSectionId.errors;
+    errors.scrollIntoView = jest.fn();
+    document.body.appendChild(errors);
+    flagAction(flag({ kind: 'new_error', baseline: 'history' }), onOpen, onCompare).run();
+    expect(errors.scrollIntoView).toHaveBeenCalled();
+    errors.remove();
+  });
+
+  it('adds the deploy time to flags relative to a deploy', () => {
+    expect(flagTitle(flag({ title: 'Errors up since 1.42.0', baseline: 'deploy', deployedAt }))).toMatch(
+      /^Errors up since 1\.42\.0 \(deployed (\w{3} \d+, )?\d\d:\d\d\)$/
+    );
+    expect(flagTitle(flag({}))).toBe('p95 is 3.1× last week');
+  });
+});
