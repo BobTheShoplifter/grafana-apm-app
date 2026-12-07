@@ -1591,3 +1591,77 @@ export async function getEndpointTraces(
     endpointParams(name, kind, from, to, tracesUid, status ? { status } : undefined)
   );
 }
+
+// ---- Dependency analysis (TraceQL metrics over every call to one dependency) ----
+
+export interface DependencyOperationRow {
+  operation: string;
+  service: string;
+  calls: number;
+  rate: number;
+  errorRate: number;
+  p95Ms: number;
+  totalSec: number;
+}
+
+export interface DependencyAnalysisResponse {
+  mode: 'traceql' | 'unavailable';
+  note?: string;
+  calls: number;
+  errors: number;
+  totalSec: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  operations: DependencyOperationRow[];
+  /** Where is the calling service. */
+  errorGroups: EndpointErrorGroup[];
+  bucketMs: number;
+  selector: string;
+}
+
+export interface DependencyTraceRow {
+  traceId: string;
+  spanId: string;
+  startMs: number;
+  durationMs: number;
+  service: string;
+  operation: string;
+  method?: string;
+  statusCode?: string;
+  error: boolean;
+  message?: string;
+}
+
+export interface DependencyTracesResponse {
+  mode: 'traceql' | 'unavailable';
+  note?: string;
+  points: EndpointTracePoint[];
+  traces: DependencyTraceRow[];
+}
+
+export async function getDependencyAnalysis(
+  name: string,
+  from: number,
+  to: number,
+  tracesUid: string
+): Promise<DependencyAnalysisResponse> {
+  return fetchResource<DependencyAnalysisResponse>(`/dependencies/${encodeURIComponent(name)}/analysis`, {
+    ...timeParams(from, to),
+    tracesUid,
+  });
+}
+
+export async function getDependencyTraces(
+  name: string,
+  from: number,
+  to: number,
+  tracesUid: string,
+  status?: 'error'
+): Promise<DependencyTracesResponse> {
+  return fetchResource<DependencyTracesResponse>(`/dependencies/${encodeURIComponent(name)}/traces`, {
+    ...timeParams(from, to),
+    tracesUid,
+    ...(status ? { status } : {}),
+  });
+}

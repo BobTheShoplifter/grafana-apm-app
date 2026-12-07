@@ -425,6 +425,8 @@ func (a *App) routes() []appRoute {
 		{"/service-map/clustered", a.handleClusteredServiceMap},
 		{"/dependencies", a.handleGlobalDependencies},
 		{"/dependencies/{name}", a.handleDependencyDetail},
+		{"/dependencies/{name}/analysis", a.handleDependencyAnalysis},
+		{"/dependencies/{name}/traces", a.handleDependencyTraces},
 		{"/namespaces/{namespace}/dependencies", a.handleNamespaceDependencies},
 		{"/namespaces/{namespace}/alerts", a.handleNamespaceAlerts},
 		{"/alert-templates/{kind}", a.handleAlertTemplate},

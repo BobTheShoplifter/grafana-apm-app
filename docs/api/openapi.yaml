@@ -859,6 +859,51 @@ paths:
                   upstreams: { type: array, items: { $ref: "#/components/schemas/DependencySummary" } }
                   operations: { type: array, items: { type: object } }
 
+  /dependencies/{name}/analysis:
+    get:
+      tags: [experimental]
+      summary: Per-operation numbers and error types for one dependency, from TraceQL metrics over every call.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Dependency analysis.
+          content:
+            application/json:
+              schema: { type: object }
+
+  /dependencies/{name}/traces:
+    get:
+      tags: [experimental]
+      summary: Sampled call durations over the window, and the newest calls to one dependency.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: status
+          in: query
+          schema: { type: string, enum: [error] }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Call sample and recent calls.
+          content:
+            application/json:
+              schema: { type: object }
+
   /namespaces/{namespace}/dependencies:
     get:
       tags: [experimental]

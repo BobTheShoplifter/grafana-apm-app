@@ -1,7 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
-import { useStyles2, Icon, Alert } from '@grafana/ui';
+import { useStyles2, Icon, Alert, LoadingPlaceholder, RadioButtonGroup } from '@grafana/ui';
 import { GrafanaTheme2, PageLayoutType } from '@grafana/data';
 import { css } from '@emotion/css';
 import {
@@ -16,8 +16,12 @@ import {
 } from '@grafana/scenes';
 import { DashboardCursorSync } from '@grafana/schema';
 import {
+  getDependencyAnalysis,
   getDependencyDetail,
+  getDependencyTraces,
   getServices,
+  DependencyAnalysisResponse,
+  DependencyTracesResponse,
   DependencySummary,
   DependencyDetailResponse,
   DependencyOperation,
@@ -38,6 +42,12 @@ import { escapePromQLRegex } from '../utils/debounce';
 import { otel } from '../otelconfig';
 import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
 import { traceDrawerData } from '../components/TraceDrawer/traceDrawerData';
+import { HeaderTimeControls } from '../components/HeaderTimeControls';
+import { buildDependencyOperationsScene, buildDependencySummaryScene } from './dependency/dependencyScene';
+import { DependencyCalls, DependencyOperations, formatTotal } from './dependency/DependencyViews';
+import { ErrorGroups } from './endpoint/EndpointTables';
+import { TraceScatter } from './endpoint/TraceViews';
+import { formatMs } from './endpoint/format';
 
 /**
  * Build a PromQL regex that matches the normalized address and its raw forms.
@@ -78,6 +88,35 @@ function DependencyDetail() {
     return m;
   }, [services]);
   const { sortField, sortDir, toggleSort, comparator } = useTableSort<keyof DependencySummary>('impact');
+
+  // The trace-based half (every call to the dependency, from TraceQL metrics): charts,
+  // operations, error types and traces, as an APM tool's peer page shows them.
+  const tracesUid = ds.tracesUid ?? '';
+  const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
+  const analysis = useFetch<DependencyAnalysisResponse>(
+    () => getDependencyAnalysis(name, fromMs, toMs, tracesUid),
+    [name, fromMs, toMs, tracesUid],
+    { skip: !name || !tracesUid }
+  );
+  const depTraces = useFetch<DependencyTracesResponse>(
+    () => getDependencyTraces(name, fromMs, toMs, tracesUid, traceStatus || undefined),
+    [name, fromMs, toMs, tracesUid, traceStatus],
+    { skip: !name || !tracesUid }
+  );
+  const summaryScene = useMemo(
+    () => (tracesUid && name ? buildDependencySummaryScene({ name, tracesUid, from, to }) : null),
+    [name, tracesUid, from, to]
+  );
+  const operationsScene = useMemo(
+    () => (tracesUid && name ? buildDependencyOperationsScene({ name, tracesUid, from, to }) : null),
+    [name, tracesUid, from, to]
+  );
+  const openService = (svc: string) => {
+    const ns = serviceNsMap.get(svc);
+    appNavigate(`services/${encodeURIComponent(ns || '_')}/${encodeURIComponent(svc)}`);
+  };
+  const a = analysis.data;
+  const traceBased = a?.mode === 'traceql';
 
   // Detect whether operations have database or messaging detail to show conditional columns
   const hasDbDetail = useMemo(() => (data?.operations ?? []).some((op) => op.dbName || op.dbOperation), [data]);
@@ -205,6 +244,9 @@ function DependencyDetail() {
       <div className={styles.container}>
         <div className={styles.header}>
           <BackButton label="Dependencies" onClick={() => appNavigate('dependencies')} />
+          <div className={styles.headerRight}>
+            <HeaderTimeControls />
+          </div>
         </div>
 
         <DataState loading={loading} error={error} loadingText="Loading dependency details...">
@@ -231,17 +273,43 @@ function DependencyDetail() {
                   <div className={styles.statItem}>
                     <span className={styles.statLabel}>Latency (P95)</span>
                     <span className={styles.statValue}>
-                      {formatDuration(data.dependency.p95Duration, data.dependency.durationUnit)}
+                      {traceBased
+                        ? formatMs(a!.p95Ms)
+                        : formatDuration(data.dependency.p95Duration, data.dependency.durationUnit)}
                     </span>
                   </div>
+                  {traceBased && (
+                    <>
+                      <div className={styles.statItem}>
+                        <span className={styles.statLabel}>Latency (P50 / P99)</span>
+                        <span className={styles.statValue}>
+                          {formatMs(a!.p50Ms)} / {formatMs(a!.p99Ms)}
+                        </span>
+                      </div>
+                      <div className={styles.statItem}>
+                        <span className={styles.statLabel}>Requests in window</span>
+                        <span className={styles.statValue}>{Math.round(a!.calls).toLocaleString()}</span>
+                      </div>
+                      <div className={styles.statItem}>
+                        <span className={styles.statLabel}>Total time spent</span>
+                        <span className={styles.statValue}>{formatTotal(a!.totalSec)}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
-              {/* RED metric time-series graphs */}
-              {redScene && (
+              {/* Charts: every call from TraceQL metrics when Tempo has them, else span metrics. */}
+              {summaryScene && a?.mode !== 'unavailable' ? (
                 <div className={styles.redPanels}>
-                  <redScene.Component model={redScene} />
+                  <summaryScene.Component model={summaryScene} />
                 </div>
+              ) : (
+                redScene && (
+                  <div className={styles.redPanels}>
+                    <redScene.Component model={redScene} />
+                  </div>
+                )
               )}
 
               {/* Upstream services */}
@@ -325,8 +393,49 @@ function DependencyDetail() {
                 </table>
               )}
 
-              {/* Operations calling this dependency */}
-              {data.operations && data.operations.length > 0 && (
+              {traceBased && (
+                <>
+                  <h3 className={styles.sectionTitle}>Resources</h3>
+                  <p className={styles.sectionSubtitle}>
+                    Operations called on this dependency, per calling service, from every call in the window.
+                  </p>
+                  {operationsScene && <operationsScene.Component model={operationsScene} />}
+                  <DependencyOperations rows={a!.operations} onOpenService={openService} />
+
+                  <h3 className={styles.sectionTitle}>Errors</h3>
+                  <p className={styles.sectionSubtitle}>
+                    Kinds of error the callers got, newest message per kind. Click one to open its newest trace.
+                  </p>
+                  <ErrorGroups groups={a!.errorGroups} whereLabel="Calling service" whereFallback="unknown" />
+                </>
+              )}
+
+              {tracesUid && (
+                <>
+                  <div className={styles.sectionHeadRow}>
+                    <h3 className={styles.sectionTitle}>Traces</h3>
+                    <RadioButtonGroup
+                      size="sm"
+                      value={traceStatus}
+                      onChange={(v) => setTraceStatus(v === 'error' ? 'error' : '')}
+                      options={[
+                        { label: 'All', value: '' },
+                        { label: 'Errors', value: 'error' },
+                      ]}
+                    />
+                  </div>
+                  {depTraces.loading && !depTraces.data && <LoadingPlaceholder text="Sampling calls…" />}
+                  {depTraces.data && (
+                    <>
+                      <TraceScatter points={depTraces.data.points} fromMs={fromMs} toMs={toMs} />
+                      <DependencyCalls rows={depTraces.data.traces} />
+                    </>
+                  )}
+                </>
+              )}
+
+              {/* Operations calling this dependency (span metrics), when Tempo has no trace data */}
+              {!traceBased && data.operations && data.operations.length > 0 && (
                 <>
                   <h3 className={styles.sectionTitle}>Operations</h3>
                   <p className={styles.sectionSubtitle}>
@@ -397,6 +506,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   header: css`
     margin-bottom: ${theme.spacing(2)};
+    display: flex;
+    align-items: center;
+  `,
+  headerRight: css`
+    margin-left: auto;
+  `,
+  sectionHeadRow: css`
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ${theme.spacing(2)};
   `,
   summaryCard: css`
     background: ${theme.colors.background.secondary};

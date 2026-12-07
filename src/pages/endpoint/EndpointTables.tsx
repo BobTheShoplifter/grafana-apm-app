@@ -128,7 +128,17 @@ function Sparkline({ buckets }: { buckets: number[] }) {
 }
 
 /** Kinds of error in the endpoint's requests, newest first; a row opens its newest trace. */
-export function ErrorGroups({ groups }: { groups: EndpointErrorGroup[] }) {
+export function ErrorGroups({
+  groups,
+  whereLabel = 'Where',
+  whereFallback = 'this endpoint',
+}: {
+  groups: EndpointErrorGroup[];
+  /** Header of the column naming where the error happened. */
+  whereLabel?: string;
+  /** Shown when an error has no `where` (it is on the page's own span). */
+  whereFallback?: string;
+}) {
   const styles = useStyles2(getStyles);
   if (groups.length === 0) {
     return <p className={styles.empty}>No errors in the window.</p>;
@@ -138,7 +148,7 @@ export function ErrorGroups({ groups }: { groups: EndpointErrorGroup[] }) {
       <thead>
         <tr>
           <th>Error</th>
-          <th>Where</th>
+          <th>{whereLabel}</th>
           <th className={styles.num}>Count</th>
           <th>Volume</th>
           <th>Last seen</th>
@@ -166,7 +176,7 @@ export function ErrorGroups({ groups }: { groups: EndpointErrorGroup[] }) {
                   </div>
                 )}
               </td>
-              <td className={styles.mono}>{g.where || 'this endpoint'}</td>
+              <td className={styles.mono}>{g.where || whereFallback}</td>
               <td className={styles.num}>{Math.round(g.count)}</td>
               <td>
                 <Sparkline buckets={g.buckets} />
