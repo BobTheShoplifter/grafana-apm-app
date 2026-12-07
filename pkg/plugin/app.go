@@ -394,6 +394,8 @@ func (a *App) routes() []appRoute {
 		{"/services/{namespace}/{service}/health", a.handleHealth},
 		{"/services/{namespace}/{service}/operations", a.handleOperations},
 		{"/services/{namespace}/{service}/endpoints", a.handleEndpoints},
+		{"/services/{namespace}/{service}/endpoint", a.handleEndpointDetail},
+		{"/services/{namespace}/{service}/endpoint/traces", a.handleEndpointTraces},
 		{"/services/{namespace}/{service}/frontend", a.handleFrontendMetrics},
 		{"/services/{namespace}/{service}/frontend/versions", a.handleFrontendVersions},
 		{"/services/{namespace}/{service}/frontend/sessions", a.handleFrontendSessions},

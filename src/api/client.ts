@@ -1436,3 +1436,158 @@ export async function getFeedback(
     params
   );
 }
+
+// ---- Endpoint detail (one server or consumer span name, from TraceQL metrics) ----
+
+export type EndpointKind = 'server' | 'consumer';
+
+export interface EndpointPeer {
+  key: string;
+  name: string;
+  type: 'service' | 'database' | 'http' | 'messaging' | 'other';
+  service?: string;
+  dbSystem?: string;
+  address?: string;
+  calls: number;
+  rate: number;
+  errorRate: number;
+  p95Ms: number;
+  perRequest: number;
+  timeShare: number;
+}
+
+export interface EndpointVersion {
+  version: string;
+  firstSeen: number;
+  lastSeen: number;
+  requests: number;
+  rate: number;
+  errorRate: number;
+  p95Ms: number;
+  active: boolean;
+}
+
+export interface EndpointSpanRow {
+  service: string;
+  span: string;
+  kind: string;
+  perRequest: number;
+  avgMs: number;
+  errorRate: number;
+  timeShare: number;
+}
+
+export interface EndpointErrorGroup {
+  where: string;
+  type: string;
+  statusCode?: string;
+  count: number;
+  firstSeen: number;
+  lastSeen: number;
+  buckets: number[];
+  message?: string;
+  traceId?: string;
+  spanId?: string;
+}
+
+export interface EndpointDetailResponse {
+  mode: 'traceql' | 'unavailable';
+  note?: string;
+  endpoint: string;
+  kind: EndpointKind;
+  summary: {
+    requests: number;
+    errors: number;
+    rate: number;
+    errorRate: number;
+    p50Ms: number;
+    p95Ms: number;
+    p99Ms: number;
+    untracedRate: number;
+  };
+  upstreams: EndpointPeer[];
+  downstreams: EndpointPeer[];
+  versions: EndpointVersion[];
+  spansDownstream: EndpointSpanRow[];
+  spansUpstream: EndpointSpanRow[];
+  errors: EndpointErrorGroup[];
+  bucketMs: number;
+}
+
+export interface EndpointTracePoint {
+  t: number;
+  d: number;
+  e: boolean;
+  traceId: string;
+  spanId: string;
+}
+
+export interface EndpointBreakdownPart {
+  label: string;
+  type: 'self' | 'database' | 'http' | 'messaging' | 'other';
+  ms: number;
+}
+
+export interface EndpointTraceRow {
+  traceId: string;
+  spanId: string;
+  startMs: number;
+  durationMs: number;
+  method?: string;
+  statusCode?: string;
+  error: boolean;
+  message?: string;
+  clientIp?: string;
+  version?: string;
+  calls: number;
+  breakdown: EndpointBreakdownPart[];
+}
+
+export interface EndpointTracesResponse {
+  mode: 'traceql' | 'unavailable';
+  note?: string;
+  points: EndpointTracePoint[];
+  traces: EndpointTraceRow[];
+}
+
+function endpointParams(
+  name: string,
+  kind: EndpointKind,
+  from: number,
+  to: number,
+  tracesUid: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  return { ...timeParams(from, to), name, kind, tracesUid, ...(extra ?? {}) };
+}
+
+export async function getEndpointDetail(
+  namespace: string,
+  service: string,
+  name: string,
+  kind: EndpointKind,
+  from: number,
+  to: number,
+  tracesUid: string
+): Promise<EndpointDetailResponse> {
+  return fetchResource<EndpointDetailResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/endpoint`,
+    endpointParams(name, kind, from, to, tracesUid)
+  );
+}
+
+export async function getEndpointTraces(
+  namespace: string,
+  service: string,
+  name: string,
+  kind: EndpointKind,
+  from: number,
+  to: number,
+  tracesUid: string,
+  status?: 'error' | 'ok'
+): Promise<EndpointTracesResponse> {
+  return fetchResource<EndpointTracesResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/endpoint/traces`,
+    endpointParams(name, kind, from, to, tracesUid, status ? { status } : undefined)
+  );
+}

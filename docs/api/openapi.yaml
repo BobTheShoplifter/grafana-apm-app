@@ -125,6 +125,66 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/EndpointGroups" }
 
+  /services/{namespace}/{service}/endpoint:
+    get:
+      tags: [experimental]
+      summary: One endpoint (server or consumer span name) in detail, from TraceQL metrics over every span.
+      description: >-
+        Summary RED numbers, callers, downstream calls with their share of the endpoint's
+        time, deployed versions, span summary and error groups. Needs Tempo's local-blocks
+        processor with filter_server_spans false (and flush_to_storage for windows older
+        than query_backend_after).
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [server, consumer], default: server }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Endpoint detail.
+          content:
+            application/json:
+              schema: { type: object }
+
+  /services/{namespace}/{service}/endpoint/traces:
+    get:
+      tags: [experimental]
+      summary: Sampled request durations over the window, and the newest requests with their latency breakdown.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [server, consumer], default: server }
+        - name: status
+          in: query
+          schema: { type: string, enum: [error, ok] }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Trace sample and recent requests.
+          content:
+            application/json:
+              schema: { type: object }
+
   /services/{namespace}/{service}/frontend:
     get:
       tags: [experimental]

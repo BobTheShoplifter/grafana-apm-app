@@ -15,6 +15,7 @@ export enum ROUTES {
   ServiceTraces = 'services/:namespace/:service/traces',
   ServiceLogs = 'services/:namespace/:service/logs',
   ServiceServiceMap = 'services/:namespace/:service/service-map',
+  EndpointDetail = 'services/:namespace/:service/endpoint',
   Dependencies = 'dependencies',
   DependencyDetail = 'dependencies/:name',
 }

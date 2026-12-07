@@ -6,6 +6,7 @@ import {
   getEndpoints,
   getGraphQLMetrics,
   EndpointGroups,
+  EndpointKind,
   EndpointSummary,
   GraphQLMetricsResponse,
   GraphQLOperation,
@@ -21,6 +22,8 @@ interface ServerTabProps {
   toMs: number;
   environment?: string;
   onViewTraces?: (spanName: string, status?: string) => void;
+  /** Opens the endpoint page for an inbound endpoint (server span) or a message consumer. */
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
 }
 
 type SortField = 'spanName' | 'rate' | 'errorRate' | 'p50Duration' | 'p95Duration' | 'p99Duration';
@@ -36,7 +39,15 @@ interface ServerData {
   graphql: GraphQLMetricsResponse | null;
 }
 
-export function ServerTab({ service, namespace, fromMs, toMs, environment, onViewTraces }: ServerTabProps) {
+export function ServerTab({
+  service,
+  namespace,
+  fromMs,
+  toMs,
+  environment,
+  onViewTraces,
+  onOpenEndpoint,
+}: ServerTabProps) {
   const styles = useStyles2(getStyles);
   const { data, loading, error } = useFetch<ServerData>(async () => {
     const [endpoints, graphql] = await Promise.all([
@@ -109,6 +120,8 @@ export function ServerTab({ service, namespace, fromMs, toMs, environment, onVie
           endpoints={endpoints.http}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
+          onOpenEndpoint={onOpenEndpoint}
+          endpointKind={() => 'server'}
           urlPrefix="ep"
           renderName={(ep) => (
             <span className={styles.httpEndpoint}>
@@ -183,6 +196,8 @@ export function ServerTab({ service, namespace, fromMs, toMs, environment, onVie
           endpoints={endpoints.messaging}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
+          onOpenEndpoint={onOpenEndpoint}
+          endpointKind={(ep) => (ep.messagingKind === 'consumer' ? 'consumer' : undefined)}
           renderName={(ep) => (
             <span className={styles.httpEndpoint}>
               <Badge text={ep.messagingKind ?? 'messaging'} color="purple" />
@@ -219,6 +234,8 @@ function EndpointSection({
   durationUnit,
   renderName,
   onViewTraces,
+  onOpenEndpoint,
+  endpointKind,
   urlPrefix,
 }: {
   title: string;
@@ -229,6 +246,9 @@ function EndpointSection({
   durationUnit: string;
   renderName: (ep: EndpointSummary) => React.ReactNode;
   onViewTraces?: (spanName: string, status?: string) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  /** The endpoint kind of a row that has an endpoint page, else undefined. */
+  endpointKind?: (ep: EndpointSummary) => EndpointKind | undefined;
   urlPrefix?: string;
 }) {
   const styles = useStyles2(getStyles);
@@ -411,13 +431,18 @@ function EndpointSection({
             <tbody>
               {paged.map((ep) => {
                 const spanName = ep.httpRoute || ep.spanName || ep.rpcMethod || '';
-                const clickable = onViewTraces && spanName;
+                const kind = onOpenEndpoint && ep.spanName ? endpointKind?.(ep) : undefined;
+                const onClick = kind
+                  ? () => onOpenEndpoint!(ep.spanName, kind)
+                  : onViewTraces && spanName
+                    ? () => onViewTraces(spanName, ep.errorRate > 0 ? 'error' : '')
+                    : undefined;
                 return (
                   <tr
                     key={ep.spanName}
-                    className={clickable ? styles.clickableRow : undefined}
-                    onClick={clickable ? () => onViewTraces(spanName, ep.errorRate > 0 ? 'error' : '') : undefined}
-                    title={clickable ? `View traces for ${spanName}` : undefined}
+                    className={onClick ? styles.clickableRow : undefined}
+                    onClick={onClick}
+                    title={kind ? `Open ${ep.spanName}` : onClick ? `View traces for ${spanName}` : undefined}
                   >
                     <td className={styles.nameCell}>
                       <div className={styles.nameCellInner} title={spanName}>

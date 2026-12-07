@@ -15,6 +15,7 @@ const OpsStatusBoard = React.lazy(() => import('../../pages/OpsStatusBoard'));
 const Dependencies = React.lazy(() => import('../../pages/Dependencies'));
 const ServiceMap = React.lazy(() => import('../../pages/ServiceMap'));
 const DependencyDetail = React.lazy(() => import('../../pages/DependencyDetail'));
+const EndpointDetail = React.lazy(() => import('../../pages/EndpointDetail'));
 
 function FavoritesRedirect() {
   const { search } = useLocation();
@@ -99,6 +100,14 @@ function App(props: AppRootProps) {
             element={
               <ErrorBoundary label="Service overview">
                 <ServiceOverview />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.EndpointDetail}
+            element={
+              <ErrorBoundary label="Endpoint detail">
+                <EndpointDetail />
               </ErrorBoundary>
             }
           />

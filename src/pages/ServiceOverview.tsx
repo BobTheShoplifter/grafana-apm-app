@@ -20,7 +20,7 @@ import { useCapabilities, getMetricNames, getPyroscope, datasourceStatus } from 
 import { useAppNavigate, sanitizeParam } from '../utils/navigation';
 import { hasAlertRoutingContext } from '../utils/alertRouting';
 import { useServiceData } from '../utils/useServiceData';
-import { getAlertTemplate, buildAlertRuleUrl } from '../api/client';
+import { getAlertTemplate, buildAlertRuleUrl, EndpointKind } from '../api/client';
 import { buildServiceScene } from './buildServiceScene';
 import { OverviewTab } from './tabs/OverviewTab';
 import { IssuesTab } from './tabs/IssuesTab';
@@ -165,6 +165,15 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
       });
     },
     [setSearchParams]
+  );
+  const onOpenEndpoint = useCallback(
+    (spanName: string, kind: EndpointKind) =>
+      appNavigate(`services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}/endpoint`, {
+        name: spanName,
+        kind,
+        environment: envFilter,
+      }),
+    [appNavigate, namespace, service, envFilter]
   );
   const [percentile, setPercentile] = useUrlString('percentile', '0.95');
 
@@ -495,6 +504,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   toMs={toMs}
                   environment={envFilter || undefined}
                   onViewTraces={onViewTraces}
+                  onOpenEndpoint={caps?.tempo?.available !== false ? onOpenEndpoint : undefined}
                 />
               </ErrorBoundary>
             </div>

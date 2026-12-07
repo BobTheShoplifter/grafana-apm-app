@@ -4,6 +4,7 @@ import { useStyles2 } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { ServerTab } from './ServerTab';
+import { EndpointKind } from '../../api/client';
 import { RuntimeTab } from './RuntimeTab';
 
 interface BackendTabProps {
@@ -13,6 +14,7 @@ interface BackendTabProps {
   toMs: number;
   environment?: string;
   onViewTraces?: (spanName: string, status?: string) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
 }
 
 /**
@@ -33,7 +35,15 @@ interface BackendTabProps {
  * detection is deliberately not built yet to avoid over-engineering; tracked
  * as a follow-up.
  */
-export function BackendTab({ service, namespace, fromMs, toMs, environment, onViewTraces }: BackendTabProps) {
+export function BackendTab({
+  service,
+  namespace,
+  fromMs,
+  toMs,
+  environment,
+  onViewTraces,
+  onOpenEndpoint,
+}: BackendTabProps) {
   const styles = useStyles2(getStyles);
 
   return (
@@ -50,6 +60,7 @@ export function BackendTab({ service, namespace, fromMs, toMs, environment, onVi
           toMs={toMs}
           environment={environment}
           onViewTraces={onViewTraces}
+          onOpenEndpoint={onOpenEndpoint}
         />
       </section>
 

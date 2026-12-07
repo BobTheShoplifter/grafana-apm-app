@@ -1,0 +1,130 @@
+import { DataFrame, FieldType } from '@grafana/data';
+import {
+  endpointSelectors,
+  labelValue,
+  nameSeries,
+  outboundSelector,
+  peerName,
+  percentileName,
+  timeShareFrames,
+  traceQLString,
+} from './endpointScene';
+import { formatMs, shortVersion, timeAgo } from './format';
+
+function frame(refId: string, labels: Record<string, string>, points: Array<[number, number]>): DataFrame {
+  return {
+    refId,
+    length: points.length,
+    fields: [
+      { name: 'time', type: FieldType.time, config: {}, values: points.map((p) => p[0]) },
+      { name: 'value', type: FieldType.number, config: {}, labels, values: points.map((p) => p[1]) },
+    ],
+  };
+}
+
+describe('endpoint selectors', () => {
+  it('quotes the endpoint name and scopes by namespace', () => {
+    const sel = endpointSelectors('staging', 'api', 'GET /v1/"x"', 'server');
+    expect(sel.ep).toBe(
+      'resource.service.name="api" && resource.service.namespace="staging" && span:name="GET /v1/\\"x\\"" && span:kind=server'
+    );
+    expect(outboundSelector(sel, 'status=error')).toBe(
+      '{resource.service.name="api" && resource.service.namespace="staging" && (span:kind=client || span:kind=producer) && status=error}'
+    );
+  });
+
+  it('leaves the namespace out when there is none', () => {
+    expect(endpointSelectors('', 'api', 'x', 'consumer').ep).toBe(
+      'resource.service.name="api" && span:name="x" && span:kind=consumer'
+    );
+    expect(traceQLString('a\\b')).toBe('"a\\\\b"');
+  });
+});
+
+describe('labels and names', () => {
+  it('reads quoted and nil label values', () => {
+    expect(labelValue({ a: '"mysql"' }, 'a')).toBe('mysql');
+    expect(labelValue({ a: 'nil' }, 'a')).toBe('');
+    expect(labelValue(undefined, 'a')).toBe('');
+  });
+
+  it('names downstream groups like the backend', () => {
+    expect(peerName('mysql', 'db1', '')).toBe('mysql · db1');
+    expect(peerName('redis', '', '')).toBe('redis');
+    expect(peerName('', 'geo.example.com', '')).toBe('geo.example.com');
+    expect(peerName('', 'mq', 'rabbitmq')).toBe('rabbitmq · mq');
+    expect(peerName('', '', '')).toBe('unknown host');
+  });
+
+  it('turns quantile labels into pNN', () => {
+    expect(percentileName('0.5')).toBe('p50');
+    expect(percentileName('0.95')).toBe('p95');
+    expect(percentileName('0.999')).toBe('p99.9');
+  });
+
+  it('sets display names on value fields only', () => {
+    const [out] = nameSeries([frame('A', { p: '0.5' }, [[1, 1]])], (l) => percentileName(labelValue(l, 'p')));
+    expect(out.fields[1].config.displayName).toBe('p50');
+    expect(out.fields[0].config.displayName).toBeUndefined();
+  });
+});
+
+describe('timeShareFrames', () => {
+  it('splits each bucket into the service itself and its calls', () => {
+    const frames = [
+      frame('A', {}, [
+        [1000, 10],
+        [2000, 4],
+      ]),
+      frame('B', { 'span.db.system': '"mysql"', 'span.server.address': '"db1"', 'span.messaging.system': 'nil' }, [
+        [1000, 4],
+        [2000, 1],
+      ]),
+      frame(
+        'B',
+        { 'span.db.system': 'nil', 'span.server.address': '"geo.example.com"', 'span.messaging.system': 'nil' },
+        [[1000, 1]]
+      ),
+    ];
+    const out = timeShareFrames(frames, 'api');
+    expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['api', 'mysql · db1', 'geo.example.com']);
+    expect(out[0].fields[1].values).toEqual([50, 75]);
+    expect(out[1].fields[1].values).toEqual([40, 25]);
+    expect(out[2].fields[1].values).toEqual([10, 0]);
+    expect(out[0].fields[1].config.unit).toBe('percent');
+  });
+
+  it('scales parallel calls that add up to more than the request to 100%', () => {
+    const frames = [
+      frame('A', {}, [[1000, 2]]),
+      frame('B', { 'span.server.address': '"a"' }, [[1000, 3]]),
+      frame('B', { 'span.server.address': '"b"' }, [[1000, 1]]),
+    ];
+    const out = timeShareFrames(frames, 'api');
+    const total = out.reduce((s, f) => s + (f.fields[1].values[0] as number), 0);
+    expect(out[0].fields[1].values).toEqual([0]);
+    expect(total).toBeCloseTo(100);
+  });
+
+  it('returns only the service when there are no calls', () => {
+    const out = timeShareFrames([frame('A', {}, [[1000, 2]])], 'api');
+    expect(out).toHaveLength(1);
+    expect(out[0].fields[1].values).toEqual([100]);
+  });
+});
+
+describe('format helpers', () => {
+  it('formats durations', () => {
+    expect(formatMs(0.25)).toBe('250µs');
+    expect(formatMs(12.34)).toBe('12.3ms');
+    expect(formatMs(250)).toBe('250ms');
+    expect(formatMs(1234)).toBe('1.23s');
+  });
+
+  it('formats ages and versions', () => {
+    expect(timeAgo(0, 30_000)).toBe('just now');
+    expect(timeAgo(0, 2 * 3600_000)).toBe('2 hours ago');
+    expect(shortVersion('sha-e68b7a8e6212aabbccdd')).toBe('sha-e68b7a8e6212');
+    expect(shortVersion('v1.2.3')).toBe('v1.2.3');
+  });
+});

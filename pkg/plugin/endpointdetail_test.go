@@ -1,0 +1,262 @@
+package plugin
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
+)
+
+func approx(t *testing.T, name string, got, want float64) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-6 {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func TestParseTempoMetrics(t *testing.T) {
+	body := []byte(`{"series":[
+	  {"labels":[{"key":"span.db.system","value":{"stringValue":"nil"}},{"key":"span.http.response.status_code","value":{"intValue":"200"}}],
+	   "samples":[{"timestampMs":"1000","value":2},{"timestampMs":"2000"}],
+	   "exemplars":[{"labels":[{"key":"trace:id","value":{"stringValue":"abc"}},{"key":"span:id","value":{"stringValue":"s1"}}],"value":0.5,"timestampMs":"1500"}]},
+	  {"labels":[{"key":"p","value":{"doubleValue":0.95}}],"value":0.25}
+	]}`)
+	series, err := parseTempoMetrics(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 2 {
+		t.Fatalf("got %d series", len(series))
+	}
+	if v, ok := series[0].Labels["span.db.system"]; !ok || v != "" {
+		t.Errorf("nil label should read as empty, got %q (present %v)", v, ok)
+	}
+	if series[0].Labels["span.http.response.status_code"] != "200" {
+		t.Errorf("int label = %q", series[0].Labels["span.http.response.status_code"])
+	}
+	if len(series[0].Points) != 2 || series[0].Points[1].TimeMs != 2000 || series[0].Points[1].Value != 0 {
+		t.Errorf("points = %+v", series[0].Points)
+	}
+	if ex := series[0].Exemplars; len(ex) != 1 || ex[0].TraceID != "abc" || ex[0].SpanID != "s1" || ex[0].TimeMs != 1500 {
+		t.Errorf("exemplars = %+v", ex)
+	}
+	if series[1].Labels["p"] != "0.95" || series[1].Value != 0.25 {
+		t.Errorf("instant series = %+v", series[1])
+	}
+}
+
+func TestParseTempoSearchDedupesAndPads(t *testing.T) {
+	body := []byte(`{"traces":[{"traceID":"1234567890abcdef1234567890abcde","rootServiceName":"api","startTimeUnixNano":"5000000",
+	  "spanSet":{"spans":[{"spanID":"a","startTimeUnixNano":"5000000","durationNanos":"2000000","attributes":[{"key":"kind","value":{"stringValue":"server"}}]}]},
+	  "spanSets":[{"spans":[{"spanID":"a","durationNanos":"2000000"},{"spanID":"b","name":"SELECT","durationNanos":"1000000","attributes":[{"key":"db.system","value":{"stringValue":"mysql"}}]}]}]}]}`)
+	traces, err := parseTempoSearch(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(traces) != 1 {
+		t.Fatalf("got %d traces", len(traces))
+	}
+	tr := traces[0]
+	if tr.TraceID != "01234567890abcdef1234567890abcde" {
+		t.Errorf("trace id not padded: %q", tr.TraceID)
+	}
+	if len(tr.Spans) != 2 {
+		t.Fatalf("spans not deduplicated: %d", len(tr.Spans))
+	}
+	if tr.Spans[0].Attrs["kind"] != "server" || tr.Spans[0].Duration != 2*time.Millisecond || tr.Spans[0].StartMs != 5 {
+		t.Errorf("span a = %+v", tr.Spans[0])
+	}
+	if tr.Spans[1].Name != "SELECT" || tr.Spans[1].Attrs["db.system"] != "mysql" {
+		t.Errorf("span b = %+v", tr.Spans[1])
+	}
+}
+
+func TestEndpointSelectorsQuoteAndScope(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default()}
+	s := a.endpointSelectors("staging", "api", `GET /v1/"x"`, "server")
+	want := `resource.service.name="api" && resource.service.namespace="staging" && span:name="GET /v1/\"x\"" && span:kind=server`
+	if s.ep != want {
+		t.Errorf("ep = %s\nwant %s", s.ep, want)
+	}
+	if got := s.outbound("status=error"); !strings.Contains(got, "(span:kind=client || span:kind=producer) && status=error}") {
+		t.Errorf("outbound = %s", got)
+	}
+	noNS := a.endpointSelectors("", "api", "x", "consumer")
+	if strings.Contains(noNS.svc, "namespace") || !strings.HasSuffix(noNS.ep, "span:kind=consumer") {
+		t.Errorf("no-namespace selector = %s", noNS.ep)
+	}
+	for _, q := range buildEndpointQueries(s) {
+		if strings.Count(q.query, "{") != strings.Count(q.query, "}") {
+			t.Errorf("%s: unbalanced braces: %s", q.key, q.query)
+		}
+	}
+}
+
+func TestMetricsStep(t *testing.T) {
+	from := time.Unix(0, 0)
+	if got := metricsStep(from, from.Add(30*time.Minute)); got != time.Minute {
+		t.Errorf("30m/60 = %v, want 1m floor", got)
+	}
+	if got := metricsStep(from, from.Add(7*24*time.Hour)); got != 168*time.Minute {
+		t.Errorf("7d/60 = %v, want 168m", got)
+	}
+	if got := metricsStep(from, from.Add(61*time.Minute)); got != 2*time.Minute {
+		t.Errorf("61m/60 = %v, want rounded up to 2m", got)
+	}
+}
+
+func instant(labels map[string]string, v float64) tmSeries {
+	return tmSeries{Labels: labels, Value: v}
+}
+
+func TestAssembleEndpointDetail(t *testing.T) {
+	from := time.Unix(0, 0)
+	to := from.Add(100 * time.Second)
+	step := 10 * time.Second
+	mysql := map[string]string{"span.db.system": "mysql", "span.server.address": "db1", "span.messaging.system": ""}
+	geo := map[string]string{"span.db.system": "", "span.server.address": "geo.example.com", "span.messaging.system": ""}
+	r := map[string][]tmSeries{
+		"count":     {instant(nil, 200)},
+		"errors":    {instant(nil, 10)},
+		"totalTime": {instant(nil, 20)}, // seconds of endpoint time
+		"quantiles": {
+			instant(map[string]string{"p": "0.5"}, 0.05),
+			instant(map[string]string{"p": "0.95"}, 0.2),
+			instant(map[string]string{"p": "0.99"}, 0.4),
+		},
+		"upCount":    {instant(map[string]string{"resource.service.name": "frontend", "kind": "client"}, 150)},
+		"upErrors":   {instant(map[string]string{"resource.service.name": "frontend", "kind": "client"}, 3)},
+		"downCount":  {instant(mysql, 400), instant(geo, 20)},
+		"downErrors": {instant(geo, 1)},
+		"downTime":   {instant(mysql, 8), instant(geo, 30)}, // parallel calls: more than the endpoint
+		"downP95":    {instant(mysql, 0.01)},
+		"verCount": {
+			{Labels: map[string]string{"resource.service.version": "v1"}, Points: []tmPoint{{0, 50}, {10000, 50}, {20000, 0}}},
+			{Labels: map[string]string{"resource.service.version": "v2"}, Points: []tmPoint{{10000, 0}, {80000, 60}, {90000, 40}}},
+		},
+		"verErrors": {instant(map[string]string{"resource.service.version": "v2"}, 10)},
+		"errSelf": {{Labels: map[string]string{"event.exception.type": "TimeoutError", "span.http.response.status_code": "504"},
+			Points: []tmPoint{{0, 0}, {50000, 4}, {60000, 6}}}},
+	}
+	resp := assembleEndpointDetail("GET /x", "server", r, from, to, step)
+
+	if resp.Mode != "traceql" {
+		t.Errorf("mode = %s", resp.Mode)
+	}
+	approx(t, "rate", resp.Summary.Rate, 2)
+	approx(t, "errorRate", resp.Summary.ErrorRate, 5)
+	approx(t, "p95", resp.Summary.P95Ms, 200)
+	approx(t, "untraced", resp.Summary.UntracedRate, 0.5)
+
+	if len(resp.Upstreams) != 1 || resp.Upstreams[0].Service != "frontend" {
+		t.Fatalf("upstreams = %+v", resp.Upstreams)
+	}
+	approx(t, "upstream errorRate", resp.Upstreams[0].ErrorRate, 2)
+
+	if len(resp.Downstreams) != 2 {
+		t.Fatalf("downstreams = %+v", resp.Downstreams)
+	}
+	// geo took 30s of a 20s total (parallel calls): share is capped at 1 and sorts first.
+	if resp.Downstreams[0].Address != "geo.example.com" || resp.Downstreams[0].Type != "http" {
+		t.Errorf("first downstream = %+v", resp.Downstreams[0])
+	}
+	approx(t, "geo share", resp.Downstreams[0].TimeShare, 1)
+	approx(t, "geo errorRate", resp.Downstreams[0].ErrorRate, 5)
+	if d := resp.Downstreams[1]; d.Type != "database" || d.Name != "mysql · db1" {
+		t.Errorf("mysql peer = %+v", d)
+	}
+	approx(t, "mysql share", resp.Downstreams[1].TimeShare, 0.4)
+	approx(t, "mysql per request", resp.Downstreams[1].PerRequest, 2)
+	approx(t, "mysql p95", resp.Downstreams[1].P95Ms, 10)
+
+	if len(resp.Versions) != 2 {
+		t.Fatalf("versions = %+v", resp.Versions)
+	}
+	v2, v1 := resp.Versions[0], resp.Versions[1]
+	if v2.Version != "v2" || !v2.Active || v2.FirstSeen != 80000 || v2.LastSeen != 100000 {
+		t.Errorf("v2 = %+v", v2)
+	}
+	if v1.Version != "v1" || v1.Active || v1.LastSeen != 20000 || v1.Requests != 100 {
+		t.Errorf("v1 = %+v", v1)
+	}
+	approx(t, "v2 errorRate", v2.ErrorRate, 10)
+
+	if len(resp.Errors) != 1 {
+		t.Fatalf("errors = %+v", resp.Errors)
+	}
+	if e := resp.Errors[0]; e.Type != "TimeoutError" || e.StatusCode != "504" || e.Count != 10 || e.FirstSeen != 50000 || e.LastSeen != 60000 || len(e.Buckets) != 3 {
+		t.Errorf("error group = %+v", e)
+	}
+}
+
+func TestBuildSpanRows(t *testing.T) {
+	k := func(svc, name, kind string) map[string]string {
+		return map[string]string{"resource.service.name": svc, "name": name, "kind": kind}
+	}
+	counts := []tmSeries{instant(k("api", "SELECT users", "client"), 300), instant(k("api", "cache.get", "internal"), 100)}
+	times := []tmSeries{instant(k("api", "SELECT users", "client"), 3), instant(k("api", "cache.get", "internal"), 1)}
+	errs := []tmSeries{instant(k("api", "SELECT users", "client"), 30)}
+	rows := buildSpanRows(counts, times, errs, 100, 10, false)
+	if len(rows) != 2 || rows[0].Span != "SELECT users" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	approx(t, "per request", rows[0].PerRequest, 3)
+	approx(t, "avg ms", rows[0].AvgMs, 10)
+	approx(t, "error rate", rows[0].ErrorRate, 10)
+	approx(t, "share", rows[0].TimeShare, 0.3)
+	up := buildSpanRows(counts, times, nil, 100, 10, true)
+	if up[0].TimeShare != 0 {
+		t.Errorf("upstream rows must not claim a share of the endpoint's time: %+v", up[0])
+	}
+}
+
+func TestBuildTraceRow(t *testing.T) {
+	root := tempoSpan{SpanID: "r", StartMs: 1000, Duration: 100 * time.Millisecond, Attrs: map[string]string{
+		"kind": "server", "status": "error", "http.request.method": "GET", "http.response.status_code": "500",
+		"client.address": "1.2.3.4", "statusMessage": "boom",
+	}}
+	db := func(ms int) tempoSpan {
+		return tempoSpan{Duration: time.Duration(ms) * time.Millisecond, Attrs: map[string]string{"kind": "client", "db.system": "mysql", "server.address": "db1"}}
+	}
+	http := tempoSpan{Duration: 30 * time.Millisecond, Attrs: map[string]string{"kind": "client", "server.address": "geo.example.com"}}
+
+	row := buildTraceRow("t", root, []tempoSpan{db(10), db(20), http})
+	if !row.Error || row.StatusCode != "500" || row.Method != "GET" || row.ClientIP != "1.2.3.4" || row.Calls != 3 {
+		t.Errorf("row = %+v", row)
+	}
+	if len(row.Breakdown) != 3 || row.Breakdown[0].Label != "self" {
+		t.Fatalf("breakdown = %+v", row.Breakdown)
+	}
+	approx(t, "self", row.Breakdown[0].Ms, 40)
+	if row.Breakdown[1].Label != "mysql" {
+		t.Errorf("largest call first: %+v", row.Breakdown)
+	}
+	approx(t, "mysql", row.Breakdown[1].Ms, 30)
+	approx(t, "geo", row.Breakdown[2].Ms, 30)
+
+	// Parallel calls adding up to more than the request are scaled to fit.
+	par := buildTraceRow("t", root, []tempoSpan{db(150), http})
+	approx(t, "self (parallel)", par.Breakdown[0].Ms, 0)
+	var sum float64
+	for _, p := range par.Breakdown {
+		sum += p.Ms
+	}
+	approx(t, "parts sum to the request", sum, 100)
+}
+
+func TestPadTraceID(t *testing.T) {
+	cases := map[string]string{
+		"abc":                              "0000000000000abc",
+		"1234567890abcdef":                 "1234567890abcdef",
+		"234567890abcdef1234567890abcdef":  "0234567890abcdef1234567890abcdef",
+		"1234567890abcdef1234567890abcdef": "1234567890abcdef1234567890abcdef",
+		"":                                 "",
+	}
+	for in, want := range cases {
+		if got := padTraceID(in); got != want {
+			t.Errorf("padTraceID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

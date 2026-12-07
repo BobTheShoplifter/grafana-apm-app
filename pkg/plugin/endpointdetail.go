@@ -1,0 +1,729 @@
+package plugin
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
+)
+
+// The endpoint page: everything about one operation of one service (a server span name such
+// as "GET /v1/users/:id", or a consumer span name), computed from TraceQL metrics over EVERY
+// span in the window rather than from a sample of traces. Only the trace scatter and the
+// trace list (endpointtraces.go) are samples, as in other APM tools.
+//
+// It needs Tempo's local-blocks processor to keep all spans (filter_server_spans: false) and
+// to flush to storage for windows older than query_backend_after; without that, client spans
+// (database, cache, HTTP calls) are missing and only the last minutes have data.
+
+// EndpointSummary holds the endpoint's own RED numbers over the window.
+type EndpointSummary struct {
+	Requests  float64 `json:"requests"`
+	Errors    float64 `json:"errors"`
+	Rate      float64 `json:"rate"`
+	ErrorRate float64 `json:"errorRate"`
+	P50Ms     float64 `json:"p50Ms"`
+	P95Ms     float64 `json:"p95Ms"`
+	P99Ms     float64 `json:"p99Ms"`
+	// UntracedRate is the rate of requests whose caller is not in the trace (a browser or
+	// client without tracing, a load balancer health check, ...).
+	UntracedRate float64 `json:"untracedRate"`
+}
+
+// EndpointPeer is one node next to the endpoint on its dependency map: a caller upstream,
+// or a database, cache, HTTP host or queue it calls downstream.
+type EndpointPeer struct {
+	Key      string  `json:"key"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"` // service | database | http | messaging | other
+	Service  string  `json:"service,omitempty"`
+	DBSystem string  `json:"dbSystem,omitempty"`
+	Address  string  `json:"address,omitempty"`
+	Calls    float64 `json:"calls"`
+	Rate     float64 `json:"rate"`
+	// ErrorRate is a percentage of Calls.
+	ErrorRate float64 `json:"errorRate"`
+	P95Ms     float64 `json:"p95Ms"`
+	// PerRequest is the average number of calls per request of the endpoint (downstream).
+	PerRequest float64 `json:"perRequest"`
+	// TimeShare is the fraction (0..1) of the endpoint's total time spent in these calls.
+	TimeShare float64 `json:"timeShare"`
+}
+
+// EndpointVersion is one deployed version (resource service.version) seen serving the endpoint.
+type EndpointVersion struct {
+	Version   string  `json:"version"`
+	FirstSeen int64   `json:"firstSeen"`
+	LastSeen  int64   `json:"lastSeen"`
+	Requests  float64 `json:"requests"`
+	Rate      float64 `json:"rate"`
+	ErrorRate float64 `json:"errorRate"`
+	P95Ms     float64 `json:"p95Ms"`
+	// Active is true for versions that served requests in the last bucket of the window.
+	Active bool `json:"active"`
+}
+
+// EndpointSpanRow is one span name inside (downstream) or around (upstream) the endpoint's
+// requests, for the span summary.
+type EndpointSpanRow struct {
+	Service string `json:"service"`
+	Span    string `json:"span"`
+	Kind    string `json:"kind"`
+	// PerRequest is how many of these spans one request has on average.
+	PerRequest float64 `json:"perRequest"`
+	AvgMs      float64 `json:"avgMs"`
+	ErrorRate  float64 `json:"errorRate"`
+	// TimeShare is the fraction (0..1) of the endpoint's total time these spans take.
+	TimeShare float64 `json:"timeShare"`
+}
+
+// EndpointErrorGroup is one kind of error seen in the endpoint's requests: on the endpoint
+// span itself (Where = "") or on a span inside it.
+type EndpointErrorGroup struct {
+	Where      string    `json:"where"`
+	Type       string    `json:"type"`
+	StatusCode string    `json:"statusCode,omitempty"`
+	Count      float64   `json:"count"`
+	LastSeen   int64     `json:"lastSeen"`
+	FirstSeen  int64     `json:"firstSeen"`
+	Buckets    []float64 `json:"buckets"`
+	Message    string    `json:"message,omitempty"`
+	TraceID    string    `json:"traceId,omitempty"`
+	SpanID     string    `json:"spanId,omitempty"`
+}
+
+// EndpointDetailResponse is the /endpoint payload.
+type EndpointDetailResponse struct {
+	// Mode is "traceql" when Tempo answered, else "unavailable".
+	Mode            string               `json:"mode"`
+	Note            string               `json:"note,omitempty"`
+	Endpoint        string               `json:"endpoint"`
+	Kind            string               `json:"kind"`
+	Summary         EndpointSummary      `json:"summary"`
+	Upstreams       []EndpointPeer       `json:"upstreams"`
+	Downstreams     []EndpointPeer       `json:"downstreams"`
+	Versions        []EndpointVersion    `json:"versions"`
+	SpansDownstream []EndpointSpanRow    `json:"spansDownstream"`
+	SpansUpstream   []EndpointSpanRow    `json:"spansUpstream"`
+	Errors          []EndpointErrorGroup `json:"errors"`
+	// BucketMs is the width of the error sparkline buckets.
+	BucketMs int64 `json:"bucketMs"`
+}
+
+const (
+	endpointSpanRows    = 40
+	endpointErrorGroups = 25
+	endpointConcurrency = 6
+)
+
+// endpointKinds are the span kinds an endpoint can be: what a service answers.
+var endpointKinds = map[string]bool{"server": true, "consumer": true}
+
+// endpointSelectors holds the TraceQL pieces shared by every endpoint query.
+type endpointSelectors struct {
+	// svc matches any span of the service (no braces).
+	svc string
+	// ep matches the endpoint's own spans (no braces).
+	ep string
+}
+
+func (a *App) endpointSelectors(namespace, service, endpoint, kind string) endpointSelectors {
+	svc := fmt.Sprintf(`%s=%s`, a.otelCfg.TraceQL.ServiceName, traceQLQuote(service))
+	if namespace != "" && a.otelCfg.TraceQL.ServiceNamespace != "" {
+		svc += fmt.Sprintf(` && %s=%s`, a.otelCfg.TraceQL.ServiceNamespace, traceQLQuote(namespace))
+	}
+	return endpointSelectors{
+		svc: svc,
+		ep:  fmt.Sprintf(`%s && span:name=%s && span:kind=%s`, svc, traceQLQuote(endpoint), kind),
+	}
+}
+
+// outbound matches the service's own calls out: client and producer spans.
+func (s endpointSelectors) outbound(extra string) string {
+	sel := s.svc + ` && (span:kind=client || span:kind=producer)`
+	if extra != "" {
+		sel += " && " + extra
+	}
+	return "{" + sel + "}"
+}
+
+const peerBy = `by (span.db.system, span.server.address, span.messaging.system)`
+
+// parseEndpointParams reads the endpoint name and kind; ok is false when the name is missing.
+func parseEndpointParams(req *http.Request) (name, kind string, ok bool) {
+	q := req.URL.Query()
+	name = strings.TrimSpace(q.Get("name"))
+	if name == "" || len(name) > 512 {
+		return "", "", false
+	}
+	kind = strings.ToLower(strings.TrimSpace(q.Get("kind")))
+	if !endpointKinds[kind] {
+		kind = "server"
+	}
+	return name, kind, true
+}
+
+// handleEndpointDetail serves GET /services/{namespace}/{service}/endpoint?name=&kind=&from=&to=&tracesUid=
+func (a *App) handleEndpointDetail(w http.ResponseWriter, req *http.Request) {
+	if !requireGET(w, req) {
+		return
+	}
+	ctx := a.requestContext(req)
+	namespace, service := parseServiceRef(req)
+	if !requireServiceParam(w, service) {
+		return
+	}
+	name, kind, ok := parseEndpointParams(req)
+	if !ok {
+		http.Error(w, `{"error":"name is required"}`, http.StatusBadRequest)
+		return
+	}
+	from, to := parseTimeRange(req)
+	tracesUID := sanitizeDatasourceUID(req.URL.Query().Get("tracesUid"))
+	if tracesUID == "" || !a.settings.TracesDataSource.Allows(tracesUID) {
+		writeJSON(w, emptyEndpointDetail(name, kind, "traces datasource not configured"))
+		return
+	}
+	orgID := req.Header.Get("X-Grafana-Org-Id")
+	ck := cacheKey("endpointdetail", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID)
+	headers := req.Header
+	a.writeCached(w, ck, "querying endpoint detail failed", func() (any, error) {
+		return a.queryEndpointDetail(ctx, headers, tracesUID, namespace, service, name, kind, from, to), nil
+	})
+}
+
+func emptyEndpointDetail(name, kind, note string) EndpointDetailResponse {
+	return EndpointDetailResponse{
+		Mode: "unavailable", Note: note, Endpoint: name, Kind: kind,
+		Upstreams: []EndpointPeer{}, Downstreams: []EndpointPeer{}, Versions: []EndpointVersion{},
+		SpansDownstream: []EndpointSpanRow{}, SpansUpstream: []EndpointSpanRow{}, Errors: []EndpointErrorGroup{},
+	}
+}
+
+// endpointQuery is one TraceQL metrics query of the page; range queries fill Series with
+// buckets, instant ones with one Value per series.
+type endpointQuery struct {
+	key     string
+	query   string
+	instant bool
+}
+
+func (a *App) queryEndpointDetail(ctx context.Context, headers http.Header, tracesUID, namespace, service, name, kind string, from, to time.Time) EndpointDetailResponse {
+	logger := log.DefaultLogger.With("handler", "endpoint-detail", "service", service)
+	api := a.newTempoAPI(ctx, headers, tracesUID)
+	if api == nil {
+		return emptyEndpointDetail(name, kind, "traces datasource not configured")
+	}
+	s := a.endpointSelectors(namespace, service, name, kind)
+	step := metricsStep(from, to)
+	qs := buildEndpointQueries(s)
+	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
+	if results.failed == len(qs) {
+		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
+	}
+
+	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)
+
+	// The newest message and trace of each error group, from a small search (the metrics
+	// above count every error but cannot carry a free-text message).
+	a.attachErrorExamples(ctx, api, s, &resp, from, to, logger)
+	return resp
+}
+
+func buildEndpointQueries(s endpointSelectors) []endpointQuery {
+	r := "{" + s.ep + "}"
+	rErr := "{" + s.ep + " && status=error}"
+	return []endpointQuery{
+		{key: "count", query: r + ` | count_over_time()`, instant: true},
+		{key: "errors", query: rErr + ` | count_over_time()`, instant: true},
+		{key: "quantiles", query: r + ` | quantile_over_time(span:duration, .5, .95, .99)`, instant: true},
+		{key: "totalTime", query: r + ` | sum_over_time(span:duration)`, instant: true},
+
+		// Callers: the parent span of each request (the caller's client or producer span).
+		{key: "upCount", query: r + ` < {} | count_over_time() by (resource.service.name, span:kind)`, instant: true},
+		{key: "upErrors", query: rErr + ` < {} | count_over_time() by (resource.service.name, span:kind)`, instant: true},
+		{key: "upP95", query: r + ` < {} | quantile_over_time(span:duration, .95) by (resource.service.name, span:kind)`, instant: true},
+
+		// What the endpoint calls: its own client and producer spans, anywhere below it.
+		{key: "downCount", query: r + " >> " + s.outbound("") + ` | count_over_time() ` + peerBy, instant: true},
+		{key: "downErrors", query: r + " >> " + s.outbound("status=error") + ` | count_over_time() ` + peerBy, instant: true},
+		{key: "downP95", query: r + " >> " + s.outbound("") + ` | quantile_over_time(span:duration, .95) ` + peerBy, instant: true},
+		{key: "downTime", query: r + " >> " + s.outbound("") + ` | sum_over_time(span:duration) ` + peerBy, instant: true},
+
+		// Deployed versions, bucketed so first and last seen fall out of the series.
+		{key: "verCount", query: r + ` | count_over_time() by (resource.service.version)`},
+		{key: "verErrors", query: rErr + ` | count_over_time() by (resource.service.version)`, instant: true},
+		{key: "verP95", query: r + ` | quantile_over_time(span:duration, .95) by (resource.service.version)`, instant: true},
+
+		// Span summary.
+		{key: "spDownCount", query: r + ` >> {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		{key: "spDownTime", query: r + ` >> {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
+		{key: "spDownErrors", query: r + ` >> {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		{key: "spUpCount", query: r + ` << {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		{key: "spUpTime", query: r + ` << {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
+		{key: "spUpErrors", query: r + ` << {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+
+		// Errors: on the endpoint span, and on the service's own spans inside its requests.
+		{key: "errSelf", query: rErr + ` | count_over_time() by (event.exception.type, span.http.response.status_code)`},
+		{key: "errInner", query: r + ` >> {` + s.svc + ` && status=error} | count_over_time() by (span:name, event.exception.type)`},
+	}
+}
+
+type endpointResults struct {
+	series map[string][]tmSeries
+	failed int
+}
+
+func runEndpointQueries(ctx context.Context, api *tempoAPI, qs []endpointQuery, from, to time.Time, step time.Duration, logger log.Logger) endpointResults {
+	res := endpointResults{series: make(map[string][]tmSeries, len(qs))}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, endpointConcurrency)
+	for _, q := range qs {
+		wg.Add(1)
+		go func(q endpointQuery) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var out []tmSeries
+			var err error
+			if q.instant {
+				out, err = api.metricsInstant(ctx, q.query, from, to)
+			} else {
+				out, err = api.metricsRange(ctx, q.query, from, to, step)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				logger.Warn("endpoint query failed", "key", q.key, "error", err)
+				res.failed++
+				return
+			}
+			res.series[q.key] = out
+		}(q)
+	}
+	wg.Wait()
+	return res
+}
+
+// firstValue is the instant value of the only (or first) series, 0 when there is none.
+func firstValue(series []tmSeries) float64 {
+	if len(series) == 0 {
+		return 0
+	}
+	return finite(series[0].Value)
+}
+
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func pct(part, whole float64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole * 100
+}
+
+// assembleEndpointDetail turns the query results into the page payload. Pure, for tests.
+func assembleEndpointDetail(name, kind string, r map[string][]tmSeries, from, to time.Time, step time.Duration) EndpointDetailResponse {
+	resp := emptyEndpointDetail(name, kind, "")
+	resp.Mode = "traceql"
+	resp.BucketMs = step.Milliseconds()
+	secs := to.Sub(from).Seconds()
+	if secs <= 0 {
+		secs = 1
+	}
+
+	count := firstValue(r["count"])
+	errs := firstValue(r["errors"])
+	totalTime := firstValue(r["totalTime"])
+	resp.Summary = EndpointSummary{
+		Requests:  count,
+		Errors:    errs,
+		Rate:      count / secs,
+		ErrorRate: pct(errs, count),
+	}
+	for _, s := range r["quantiles"] {
+		ms := finite(s.Value) * 1000
+		switch s.Labels["p"] {
+		case "0.5":
+			resp.Summary.P50Ms = ms
+		case "0.95":
+			resp.Summary.P95Ms = ms
+		case "0.99":
+			resp.Summary.P99Ms = ms
+		}
+	}
+
+	resp.Upstreams = buildUpstreams(r, secs)
+	var traced float64
+	for _, u := range resp.Upstreams {
+		traced += u.Calls
+	}
+	if count > traced {
+		resp.Summary.UntracedRate = (count - traced) / secs
+	}
+	resp.Downstreams = buildDownstreams(r, count, totalTime, secs)
+	resp.Versions = buildVersions(r, secs, step)
+	resp.SpansDownstream = buildSpanRows(r["spDownCount"], r["spDownTime"], r["spDownErrors"], count, totalTime, false)
+	resp.SpansUpstream = buildSpanRows(r["spUpCount"], r["spUpTime"], r["spUpErrors"], count, totalTime, true)
+	resp.Errors = buildErrorGroups(r["errSelf"], r["errInner"])
+	return resp
+}
+
+func upstreamKey(l map[string]string) string {
+	return l["resource.service.name"] + "|" + l["kind"]
+}
+
+func buildUpstreams(r map[string][]tmSeries, secs float64) []EndpointPeer {
+	errsBy := map[string]float64{}
+	for _, s := range r["upErrors"] {
+		errsBy[upstreamKey(s.Labels)] += finite(s.Value)
+	}
+	p95By := map[string]float64{}
+	for _, s := range r["upP95"] {
+		p95By[upstreamKey(s.Labels)] = finite(s.Value) * 1000
+	}
+	out := []EndpointPeer{}
+	for _, s := range r["upCount"] {
+		calls := finite(s.Value)
+		if calls <= 0 {
+			continue
+		}
+		k := upstreamKey(s.Labels)
+		svc := s.Labels["resource.service.name"]
+		out = append(out, EndpointPeer{
+			Key:       "up:" + k,
+			Name:      svc,
+			Type:      "service",
+			Service:   svc,
+			Calls:     calls,
+			Rate:      calls / secs,
+			ErrorRate: pct(errsBy[k], calls),
+			P95Ms:     p95By[k],
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Calls > out[j].Calls })
+	return out
+}
+
+// peerIdentity names one downstream group: a database by engine and host, a queue by
+// system, an HTTP call by host.
+func peerIdentity(l map[string]string) (key, name, typ string) {
+	db, addr, msg := l["span.db.system"], l["span.server.address"], l["span.messaging.system"]
+	key = db + "|" + addr + "|" + msg
+	switch {
+	case db != "":
+		typ = "database"
+		name = db
+		if addr != "" {
+			name = db + " · " + addr
+		}
+	case msg != "":
+		typ = "messaging"
+		name = msg
+		if addr != "" {
+			name = msg + " · " + addr
+		}
+	case addr != "":
+		typ = "http"
+		name = addr
+	default:
+		typ = "other"
+		name = "unknown host"
+	}
+	return key, name, typ
+}
+
+func buildDownstreams(r map[string][]tmSeries, requests, totalTime, secs float64) []EndpointPeer {
+	type acc struct {
+		peer EndpointPeer
+		errs float64
+		time float64
+	}
+	by := map[string]*acc{}
+	get := func(l map[string]string) *acc {
+		key, name, typ := peerIdentity(l)
+		a, ok := by[key]
+		if !ok {
+			a = &acc{peer: EndpointPeer{
+				Key: "down:" + key, Name: name, Type: typ,
+				DBSystem: l["span.db.system"], Address: l["span.server.address"],
+			}}
+			by[key] = a
+		}
+		return a
+	}
+	for _, s := range r["downCount"] {
+		get(s.Labels).peer.Calls += finite(s.Value)
+	}
+	for _, s := range r["downErrors"] {
+		get(s.Labels).errs += finite(s.Value)
+	}
+	for _, s := range r["downP95"] {
+		get(s.Labels).peer.P95Ms = finite(s.Value) * 1000
+	}
+	for _, s := range r["downTime"] {
+		get(s.Labels).time += finite(s.Value)
+	}
+	out := []EndpointPeer{}
+	for _, a := range by {
+		if a.peer.Calls <= 0 {
+			continue
+		}
+		p := a.peer
+		p.Rate = p.Calls / secs
+		p.ErrorRate = pct(a.errs, p.Calls)
+		if requests > 0 {
+			p.PerRequest = p.Calls / requests
+		}
+		if totalTime > 0 {
+			p.TimeShare = math.Min(1, a.time/totalTime)
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TimeShare != out[j].TimeShare {
+			return out[i].TimeShare > out[j].TimeShare
+		}
+		return out[i].Calls > out[j].Calls
+	})
+	return out
+}
+
+func buildVersions(r map[string][]tmSeries, secs float64, step time.Duration) []EndpointVersion {
+	errsBy := map[string]float64{}
+	for _, s := range r["verErrors"] {
+		errsBy[s.Labels["resource.service.version"]] += finite(s.Value)
+	}
+	p95By := map[string]float64{}
+	for _, s := range r["verP95"] {
+		p95By[s.Labels["resource.service.version"]] = finite(s.Value) * 1000
+	}
+	var lastBucket int64
+	for _, s := range r["verCount"] {
+		for _, p := range s.Points {
+			if p.TimeMs > lastBucket {
+				lastBucket = p.TimeMs
+			}
+		}
+	}
+	out := []EndpointVersion{}
+	for _, s := range r["verCount"] {
+		v := EndpointVersion{Version: s.Labels["resource.service.version"]}
+		if v.Version == "" {
+			v.Version = "unknown"
+		}
+		for _, p := range s.Points {
+			val := finite(p.Value)
+			if val <= 0 {
+				continue
+			}
+			v.Requests += val
+			if v.FirstSeen == 0 || p.TimeMs < v.FirstSeen {
+				v.FirstSeen = p.TimeMs
+			}
+			if p.TimeMs > v.LastSeen {
+				v.LastSeen = p.TimeMs
+			}
+		}
+		if v.Requests <= 0 {
+			continue
+		}
+		// A bucket is stamped with its start; the version was last seen within it.
+		v.LastSeen += step.Milliseconds()
+		v.Active = lastBucket > 0 && v.LastSeen-step.Milliseconds() >= lastBucket
+		v.Rate = v.Requests / secs
+		key := s.Labels["resource.service.version"]
+		v.ErrorRate = pct(errsBy[key], v.Requests)
+		v.P95Ms = p95By[key]
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].LastSeen > out[j].LastSeen })
+	return out
+}
+
+func spanKey(l map[string]string) string {
+	return l["resource.service.name"] + "\x00" + l["name"] + "\x00" + l["kind"]
+}
+
+// buildSpanRows joins count, time and error series per (service, span name, kind). Upstream
+// rows are spans that contain the request (ancestors), so their time is not part of the
+// endpoint's and TimeShare is left at 0.
+func buildSpanRows(counts, times, errs []tmSeries, requests, totalTime float64, upstream bool) []EndpointSpanRow {
+	timeBy := map[string]float64{}
+	for _, s := range times {
+		timeBy[spanKey(s.Labels)] += finite(s.Value)
+	}
+	errBy := map[string]float64{}
+	for _, s := range errs {
+		errBy[spanKey(s.Labels)] += finite(s.Value)
+	}
+	out := []EndpointSpanRow{}
+	for _, s := range counts {
+		n := finite(s.Value)
+		if n <= 0 {
+			continue
+		}
+		k := spanKey(s.Labels)
+		row := EndpointSpanRow{
+			Service:   s.Labels["resource.service.name"],
+			Span:      s.Labels["name"],
+			Kind:      s.Labels["kind"],
+			AvgMs:     timeBy[k] / n * 1000,
+			ErrorRate: pct(errBy[k], n),
+		}
+		if requests > 0 {
+			row.PerRequest = n / requests
+		}
+		if !upstream && totalTime > 0 {
+			row.TimeShare = math.Min(1, timeBy[k]/totalTime)
+		}
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti, tj := out[i].AvgMs*out[i].PerRequest, out[j].AvgMs*out[j].PerRequest
+		if ti != tj {
+			return ti > tj
+		}
+		return out[i].Span < out[j].Span
+	})
+	if len(out) > endpointSpanRows {
+		out = out[:endpointSpanRows]
+	}
+	return out
+}
+
+func errorGroupKey(where, typ, code string) string {
+	return where + "\x00" + typ + "\x00" + code
+}
+
+func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
+	out := []EndpointErrorGroup{}
+	add := func(where, typ, code string, s tmSeries) {
+		g := EndpointErrorGroup{Where: where, Type: typ, StatusCode: code, Buckets: make([]float64, 0, len(s.Points))}
+		for _, p := range s.Points {
+			v := finite(p.Value)
+			g.Buckets = append(g.Buckets, v)
+			if v <= 0 {
+				continue
+			}
+			g.Count += v
+			if g.FirstSeen == 0 || p.TimeMs < g.FirstSeen {
+				g.FirstSeen = p.TimeMs
+			}
+			if p.TimeMs > g.LastSeen {
+				g.LastSeen = p.TimeMs
+			}
+		}
+		if g.Count > 0 {
+			out = append(out, g)
+		}
+	}
+	for _, s := range self {
+		add("", s.Labels["event.exception.type"], s.Labels["span.http.response.status_code"], s)
+	}
+	for _, s := range inner {
+		add(s.Labels["name"], s.Labels["event.exception.type"], "", s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].Count > out[j].Count
+	})
+	if len(out) > endpointErrorGroups {
+		out = out[:endpointErrorGroups]
+	}
+	return out
+}
+
+// attachErrorExamples fills each error group's newest message and trace from two small
+// searches (errors on the endpoint span, errors on spans inside it). Best effort.
+func (a *App) attachErrorExamples(ctx context.Context, api *tempoAPI, s endpointSelectors, resp *EndpointDetailResponse, from, to time.Time, logger log.Logger) {
+	if len(resp.Errors) == 0 {
+		return
+	}
+	sel := ` | select(span:name, statusMessage, event.exception.type, event.exception.message, span.http.response.status_code) with (most_recent=true)`
+	searches := []struct {
+		query string
+		inner bool
+	}{
+		{"{" + s.ep + " && status=error}" + sel, false},
+		{"{" + s.ep + "} >> {" + s.svc + " && status=error}" + sel, true},
+	}
+	type example struct {
+		msg, traceID, spanID string
+		at                   float64
+	}
+	examples := map[string]example{}
+	for _, sr := range searches {
+		traces, err := api.search(ctx, sr.query, from, to, 40, 5)
+		if err != nil {
+			logger.Warn("endpoint error examples search failed", "error", err)
+			continue
+		}
+		for _, tr := range traces {
+			for _, sp := range tr.Spans {
+				if sp.Attrs["status"] != "error" {
+					continue
+				}
+				where := ""
+				code := sp.Attrs["http.response.status_code"]
+				if sr.inner {
+					where = sp.Name
+					code = ""
+				}
+				k := errorGroupKey(where, spanAttr(sp, "exception.type"), code)
+				msg := spanAttr(sp, "exception.message")
+				if msg == "" {
+					msg = sp.Attrs["statusMessage"]
+				}
+				if cur, ok := examples[k]; ok && cur.at >= sp.StartMs {
+					continue
+				}
+				examples[k] = example{msg: msg, traceID: tr.TraceID, spanID: sp.SpanID, at: sp.StartMs}
+			}
+		}
+	}
+	for i := range resp.Errors {
+		g := &resp.Errors[i]
+		if ex, ok := examples[errorGroupKey(g.Where, g.Type, g.StatusCode)]; ok {
+			g.Message = truncateRunes(ex.msg, 300)
+			g.TraceID = ex.traceID
+			g.SpanID = ex.spanID
+		}
+	}
+}
+
+// spanAttr reads a selected attribute whether Tempo kept its scope prefix or not
+// ("event.exception.type" vs "exception.type").
+func spanAttr(sp tempoSpan, key string) string {
+	if v, ok := sp.Attrs[key]; ok {
+		return v
+	}
+	for _, scope := range []string{"event.", "span.", "resource."} {
+		if v, ok := sp.Attrs[scope+key]; ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
