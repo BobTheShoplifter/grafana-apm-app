@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.30.0
+
+### Features
+
+* the dependency page charts every call to the dependency from trace data when Tempo has it:
+  requests and errors, errors by type, latency percentiles and max, total time spent per
+  calling service, the busiest operations per caller (requests, total time, p95, error rate),
+  error groups with their newest message and trace, and a call scatter with the newest calls.
+
+### Bug Fixes
+
+* the endpoint page keeps a version's or error's first-seen time when it falls on the first
+  bucket of the window.
+
 ## 0.29.0
 
 ### Features
