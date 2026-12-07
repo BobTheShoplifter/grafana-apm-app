@@ -3,22 +3,28 @@
  *
  * Grafana's managed SLO product is Cloud-only, so this is the OSS-niche
  * equivalent computed straight off the RED error ratio from span metrics. The
- * numbers are derived entirely client-side from three cheap instant queries:
+ * numbers are derived client-side from three queries:
  *
- *   - errorRatio30d : compliance + remaining error budget
- *   - total30d      : data-sufficiency guard (a 99.9% target is meaningless
- *                     over a handful of requests)
- *   - errorRatio1h  : the current burn rate, as a multiple of the budget
+ *   - requests per day by status, as a RANGE query with a one-day step over the
+ *     compliance window up to the last midnight (UTC). Past days never change,
+ *     so the query frontend's results cache answers them after the first load.
+ *     A 30-day INSTANT query is never cached and reads every sample of the
+ *     window on each page view, which held the queriers for tens of seconds.
+ *   - requests since midnight by status (a small instant query)
+ *   - errorRatio1h : the current burn rate, as a multiple of the budget
+ *
+ * The window is labelled with the days that actually hold data: a metrics store
+ * that keeps 14 days of data shows 14-day compliance, not 30.
  *
  * The SLO *target* only scales the budget divisor, so the queries do NOT depend
  * on it — changing the target selector re-computes instantly with no refetch.
  *
  * We query Mimir directly through Grafana's datasource-proxy resource route
- * (`/api/datasources/uid/<uid>/resources/api/v1/query`) rather than adding a
- * backend endpoint: the compliance window (fixed 30d) is independent of the
- * page time picker, so the existing `/health` summary (which follows the
- * picker) can't supply it, and a Scenes panel can't surface three scalars as a
- * budget bar + burn multiple. An instant query is the smallest honest tool.
+ * (`/api/datasources/uid/<uid>/resources/api/v1/...`) rather than adding a
+ * backend endpoint: the compliance window is independent of the page time
+ * picker, so the existing `/health` summary (which follows the picker) can't
+ * supply it, and a Scenes panel can't surface three scalars as a budget bar +
+ * burn multiple.
  */
 
 import { getBackendSrv } from '@grafana/runtime';
@@ -33,19 +39,32 @@ export const SLO_TARGETS = [0.99, 0.995, 0.999, 0.9999] as const;
 export const DEFAULT_SLO_TARGET = 0.999;
 
 /**
- * Minimum total requests over 30d for a compliance ratio to be meaningful. Even
- * a 99% target needs ~100 requests before a single error moves the number, so
- * 1000 is a conservative floor below which we degrade to "not enough data".
+ * Minimum total requests over the window for a compliance ratio to be meaningful.
+ * Even a 99% target needs ~100 requests before a single error moves the number,
+ * so 1000 is a conservative floor below which we degrade to "not enough data".
  */
 export const MIN_SLO_SAMPLES = 1000;
 
+/** The longest compliance window asked for, in days (today counts as one). */
+export const SLO_WINDOW_DAYS = 30;
+
+const DAY_SEC = 86400;
+
 export interface SloRawMetrics {
-  /** Error ratio over 30d (0..1), or null when the window has no traffic. */
-  errorRatio30d: number | null;
-  /** Total requests over 30d, for the data-sufficiency guard. */
-  total30d: number | null;
+  /** Error ratio over the window (0..1), or null when the window has no traffic. */
+  errorRatio: number | null;
+  /** Total requests over the window, for the data-sufficiency guard. */
+  total: number | null;
+  /** Days the window covers, from the first day with traffic to today; null without traffic. */
+  windowDays: number | null;
   /** Error ratio over the trailing 1h (0..1), or null when 1h has no traffic. */
   errorRatio1h: number | null;
+}
+
+/** One `sum by (status_code)` series: [unix seconds, requests] points. */
+export interface StatusSeries {
+  status: string;
+  points: Array<[number, number]>;
 }
 
 export type SloStatus = 'healthy' | 'warning' | 'critical' | 'unknown';
@@ -125,15 +144,100 @@ export async function promInstant(uid: string, query: string, timeSec: number): 
   return Number.isFinite(n) ? n : null;
 }
 
-/** Fetch the three raw metrics the panel needs (compliance, sufficiency, burn). */
-export async function fetchSloMetrics(uid: string, calls: string, selector: string): Promise<SloRawMetrics> {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const [errorRatio30d, total30d, errorRatio1h] = await Promise.all([
-    promInstant(uid, errorRatioExpr(calls, selector, '30d'), nowSec),
-    promInstant(uid, `sum(increase(${calls}{${selector}}[30d]))`, nowSec),
+interface PromSeriesResponse {
+  data?: {
+    result?: Array<{
+      metric?: Record<string, string>;
+      value?: [number, string];
+      values?: Array<[number, string]>;
+    }>;
+  };
+}
+
+/** Run a query through the datasource proxy and return its series by status code. */
+async function promByStatus(uid: string, path: string, params: Record<string, string>): Promise<StatusSeries[]> {
+  const qs = new URLSearchParams(params);
+  const resp = await lastValueFrom(
+    getBackendSrv().fetch<PromSeriesResponse>({
+      url: `/api/datasources/uid/${encodeURIComponent(uid)}/resources/api/v1/${path}?${qs.toString()}`,
+      method: 'GET',
+    })
+  );
+  return (resp.data?.data?.result ?? []).map((r) => {
+    const raw = r.values ?? (r.value ? [r.value] : []);
+    const points = raw.map(([t, v]): [number, number] => [Number(t), Number(v)]).filter(([, v]) => Number.isFinite(v));
+    return { status: r.metric?.[otel.labels.statusCode] ?? '', points };
+  });
+}
+
+/**
+ * Sum daily request counts (each point counts the day before it) plus today's,
+ * into the window's error ratio, total and the days it covers. Pure.
+ */
+export function sloFromDays(
+  days: StatusSeries[],
+  today: StatusSeries[],
+  nowSec: number
+): Pick<SloRawMetrics, 'errorRatio' | 'total' | 'windowDays'> {
+  const isError = (s: StatusSeries) => s.status === otel.statusCodes.error;
+  let total = 0;
+  let errors = 0;
+  let firstDayEnd = Infinity;
+  for (const s of days) {
+    for (const [t, v] of s.points) {
+      total += v;
+      if (isError(s)) {
+        errors += v;
+      }
+      if (v > 0) {
+        firstDayEnd = Math.min(firstDayEnd, t);
+      }
+    }
+  }
+  const midnight = Math.floor(nowSec / DAY_SEC) * DAY_SEC;
+  for (const s of today) {
+    for (const [, v] of s.points) {
+      total += v;
+      if (isError(s)) {
+        errors += v;
+      }
+      if (v > 0) {
+        firstDayEnd = Math.min(firstDayEnd, midnight + DAY_SEC);
+      }
+    }
+  }
+  if (total <= 0 || !Number.isFinite(firstDayEnd)) {
+    return { errorRatio: null, total: total > 0 ? total : null, windowDays: null };
+  }
+  const windowStart = firstDayEnd - DAY_SEC;
+  const windowDays = Math.min(SLO_WINDOW_DAYS, Math.max(1, Math.ceil((nowSec - windowStart) / DAY_SEC)));
+  return { errorRatio: errors / total, total, windowDays };
+}
+
+/** Fetch the raw metrics the panel needs (compliance, sufficiency, window, burn). */
+export async function fetchSloMetrics(
+  uid: string,
+  calls: string,
+  selector: string,
+  nowMs: number = Date.now()
+): Promise<SloRawMetrics> {
+  const nowSec = Math.floor(nowMs / 1000);
+  const midnight = Math.floor(nowSec / DAY_SEC) * DAY_SEC;
+  // Points at each midnight count the day before; with today that is SLO_WINDOW_DAYS days.
+  const firstPoint = midnight - (SLO_WINDOW_DAYS - 2) * DAY_SEC;
+  const sinceMidnight = Math.max(60, nowSec - midnight);
+  const byStatus = (range: string) => `sum by (${otel.labels.statusCode}) (increase(${calls}{${selector}}[${range}]))`;
+  const [days, today, errorRatio1h] = await Promise.all([
+    promByStatus(uid, 'query_range', {
+      query: byStatus('1d'),
+      start: String(firstPoint),
+      end: String(midnight),
+      step: String(DAY_SEC),
+    }),
+    promByStatus(uid, 'query', { query: byStatus(`${sinceMidnight}s`), time: String(nowSec) }),
     promInstant(uid, errorRatioExpr(calls, selector, '1h'), nowSec),
   ]);
-  return { errorRatio30d, total30d, errorRatio1h };
+  return { ...sloFromDays(days, today, nowSec), errorRatio1h };
 }
 
 /**
@@ -145,14 +249,13 @@ export function computeSlo(raw: SloRawMetrics, target: number): SloComputed {
   const budget = 1 - target;
   const burnRate1h = raw.errorRatio1h === null || budget <= 0 ? null : raw.errorRatio1h / budget;
 
-  const enoughData =
-    raw.errorRatio30d !== null && raw.total30d !== null && raw.total30d >= MIN_SLO_SAMPLES && budget > 0;
+  const enoughData = raw.errorRatio !== null && raw.total !== null && raw.total >= MIN_SLO_SAMPLES && budget > 0;
 
   if (!enoughData) {
     return { enoughData: false, compliancePct: null, budgetRemainingPct: null, burnRate1h, status: 'unknown' };
   }
 
-  const errorRatio = raw.errorRatio30d as number;
+  const errorRatio = raw.errorRatio as number;
   const compliancePct = (1 - errorRatio) * 100;
   const consumed = errorRatio / budget; // fraction of the budget spent
   const budgetRemainingPct = (1 - consumed) * 100;

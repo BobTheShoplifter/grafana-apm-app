@@ -1,7 +1,15 @@
-import { MIN_SLO_SAMPLES, SloRawMetrics, computeSlo, formatSloTarget, sloSelector } from './sloData';
+import {
+  MIN_SLO_SAMPLES,
+  SLO_WINDOW_DAYS,
+  SloRawMetrics,
+  computeSlo,
+  formatSloTarget,
+  sloFromDays,
+  sloSelector,
+} from './sloData';
 
 describe('computeSlo', () => {
-  const healthy: SloRawMetrics = { errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 };
+  const healthy: SloRawMetrics = { errorRatio: 0.0002, total: 1_000_000, windowDays: 30, errorRatio1h: 0.0001 };
 
   it('computes compliance, remaining budget and burn for a 99.9% target', () => {
     const r = computeSlo(healthy, 0.999);
@@ -17,9 +25,13 @@ describe('computeSlo', () => {
 
   it('classifies status by remaining budget (green >50, orange >20, red below)', () => {
     // remaining 40% (consumed 0.6 of budget)
-    expect(computeSlo({ errorRatio30d: 0.0006, total30d: 1e6, errorRatio1h: 0 }, 0.999).status).toBe('warning');
+    expect(computeSlo({ errorRatio: 0.0006, total: 1e6, windowDays: 30, errorRatio1h: 0 }, 0.999).status).toBe(
+      'warning'
+    );
     // remaining 10% → critical
-    expect(computeSlo({ errorRatio30d: 0.0009, total30d: 1e6, errorRatio1h: 0 }, 0.999).status).toBe('critical');
+    expect(computeSlo({ errorRatio: 0.0009, total: 1e6, windowDays: 30, errorRatio1h: 0 }, 0.999).status).toBe(
+      'critical'
+    );
   });
 
   it('reports a negative remaining budget when the SLO is overspent', () => {
@@ -30,17 +42,17 @@ describe('computeSlo', () => {
   });
 
   it('degrades to "not enough data" below the sample floor but still reports burn', () => {
-    const r = computeSlo({ errorRatio30d: 0.0002, total30d: MIN_SLO_SAMPLES - 1, errorRatio1h: 0.05 }, 0.999);
+    const r = computeSlo({ errorRatio: 0.0002, total: MIN_SLO_SAMPLES - 1, windowDays: 30, errorRatio1h: 0.05 }, 0.999);
     expect(r.enoughData).toBe(false);
     expect(r.compliancePct).toBeNull();
     expect(r.budgetRemainingPct).toBeNull();
     expect(r.status).toBe('unknown');
-    // burn is independent of the 30d window
+    // burn is independent of the compliance window
     expect(r.burnRate1h).toBeCloseTo(50, 5);
   });
 
-  it('degrades when the 30d window returned no traffic', () => {
-    const r = computeSlo({ errorRatio30d: null, total30d: null, errorRatio1h: null }, 0.999);
+  it('degrades when the window returned no traffic', () => {
+    const r = computeSlo({ errorRatio: null, total: null, windowDays: null, errorRatio1h: null }, 0.999);
     expect(r.enoughData).toBe(false);
     expect(r.burnRate1h).toBeNull();
   });
@@ -81,5 +93,63 @@ describe('formatSloTarget', () => {
     expect(formatSloTarget(0.995)).toBe('99.5%');
     expect(formatSloTarget(0.999)).toBe('99.9%');
     expect(formatSloTarget(0.9999)).toBe('99.99%');
+  });
+});
+
+describe('sloFromDays', () => {
+  const DAY = 86400;
+  const midnight = 20_000 * DAY; // a UTC midnight
+  const now = midnight + 6 * 3600; // 06:00
+  const day = (n: number) => midnight - n * DAY; // point counting the day before it
+
+  it('sums every day and today into one ratio', () => {
+    const days = [
+      {
+        status: 'STATUS_CODE_UNSET',
+        points: [
+          [day(1), 900],
+          [day(0), 1000],
+        ] as Array<[number, number]>,
+      },
+      {
+        status: 'STATUS_CODE_ERROR',
+        points: [
+          [day(1), 10],
+          [day(0), 0],
+        ] as Array<[number, number]>,
+      },
+    ];
+    const today = [
+      { status: 'STATUS_CODE_UNSET', points: [[now, 290]] as Array<[number, number]> },
+      { status: 'STATUS_CODE_ERROR', points: [[now, 10]] as Array<[number, number]> },
+    ];
+    const r = sloFromDays(days, today, now);
+    expect(r.total).toBe(2210);
+    expect(r.errorRatio).toBeCloseTo(20 / 2210, 10);
+    // The first point counts the day two days back; that day, yesterday and today make 3.
+    expect(r.windowDays).toBe(3);
+  });
+
+  it('counts only the days that hold data, as a store with shorter retention returns', () => {
+    const days = [
+      {
+        status: 'STATUS_CODE_UNSET',
+        points: [
+          [day(20), 0],
+          [day(13), 50],
+          [day(0), 50],
+        ] as Array<[number, number]>,
+      },
+    ];
+    expect(sloFromDays(days, [], now).windowDays).toBe(15);
+  });
+
+  it('never claims more than the asked window', () => {
+    const days = [{ status: 'STATUS_CODE_UNSET', points: [[day(40), 5]] as Array<[number, number]> }];
+    expect(sloFromDays(days, [], now).windowDays).toBe(SLO_WINDOW_DAYS);
+  });
+
+  it('reports no ratio without traffic', () => {
+    expect(sloFromDays([], [], now)).toEqual({ errorRatio: null, total: null, windowDays: null });
   });
 });

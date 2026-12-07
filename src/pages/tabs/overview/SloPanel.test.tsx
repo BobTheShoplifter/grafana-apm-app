@@ -59,7 +59,12 @@ beforeEach(() => {
 
 describe('SloPanel', () => {
   it('disables burn-rate templates without a single environment', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     renderPanel('/', 'dev-gcp,prod-gcp');
     expect(await screen.findByRole('button', { name: 'Fast burn (page)' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Slow burn (ticket)' })).toBeDisabled();
@@ -67,7 +72,12 @@ describe('SloPanel', () => {
     expect(mockedFetchTemplate).not.toHaveBeenCalled();
   });
   it('renders compliance, remaining budget and burn rate for the default 99.9% target', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     renderPanel();
 
     // compliance = (1-0.0002)*100 → 99.980%
@@ -81,8 +91,25 @@ describe('SloPanel', () => {
     expect(docsLink).toHaveAttribute('href', 'https://doc.nais.io/observability/apm/how-to/create-alerts/');
   });
 
+  it('labels the window with the days the metrics store has, not a fixed 30', async () => {
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 14,
+      errorRatio1h: 0.0001,
+    });
+    renderPanel();
+    expect(await screen.findByText('14d compliance')).toBeInTheDocument();
+    expect(screen.getByText('14-day compliance against the SLO target')).toBeInTheDocument();
+  });
+
   it('exposes the colour-coded budget bar status as text (WCAG 1.4.1)', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     renderPanel();
     await screen.findByText('99.980%');
     // The budget bar colour (healthy/warning/critical) is also carried as text.
@@ -92,7 +119,7 @@ describe('SloPanel', () => {
   });
 
   it('degrades honestly to "not enough data" when 30d traffic is too low', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 100, errorRatio1h: null });
+    mockedFetchMetrics.mockResolvedValue({ errorRatio: 0.0002, total: 100, windowDays: 30, errorRatio1h: null });
     renderPanel();
 
     await waitFor(() => expect(screen.getAllByText('Not enough data').length).toBeGreaterThan(0));
@@ -101,7 +128,12 @@ describe('SloPanel', () => {
   });
 
   it('persists the SLO target to the URL and recomputes when the selector changes', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     renderPanel();
 
     await screen.findByText('99.980%');
@@ -116,7 +148,12 @@ describe('SloPanel', () => {
   });
 
   it('creates the fast-burn alert via the template flow', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     mockedFetchTemplate.mockResolvedValue('/alerting/new?defaults=%7B%7D');
     renderPanel();
 
@@ -138,7 +175,12 @@ describe('SloPanel', () => {
   });
 
   it('passes the selected target through to the slow-burn alert', async () => {
-    mockedFetchMetrics.mockResolvedValue({ errorRatio30d: 0.0002, total30d: 1_000_000, errorRatio1h: 0.0001 });
+    mockedFetchMetrics.mockResolvedValue({
+      errorRatio: 0.0002,
+      total: 1_000_000,
+      windowDays: 30,
+      errorRatio1h: 0.0001,
+    });
     mockedFetchTemplate.mockResolvedValue('/alerting/new?defaults=%7B%7D');
     renderPanel('/?slo=0.995');
 

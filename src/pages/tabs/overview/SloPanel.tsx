@@ -38,9 +38,10 @@ function parseTargetParam(raw: string | null): number {
 
 /**
  * Error-budget panel (M7): the OSS-niche answer to Cloud-only managed SLOs.
- * Computes 30d compliance, remaining error budget (with a color bar) and the
- * current 1h burn rate off the RED error ratio — all client-side from instant
- * queries so the target selector re-computes with no refetch — and offers the
+ * Computes compliance over the last 30 days (or the days the metrics store
+ * keeps), remaining error budget (with a color bar) and the current 1h burn
+ * rate off the RED error ratio — all client-side, so the target selector
+ * re-computes with no refetch — and offers the
  * two multi-window burn-rate alert rules (Google SRE fast/slow) pre-filled
  * through the existing alert-template flow.
  */
@@ -106,7 +107,9 @@ export function SloPanel({ namespace, service, environment }: SloPanelProps) {
       <div className={styles.header}>
         <div className={styles.titleGroup}>
           <h3 className={styles.title}>Error budget</h3>
-          <span className={styles.subtitle}>30-day compliance against the SLO target</span>
+          <span className={styles.subtitle}>
+            {data?.windowDays ? `${data.windowDays}-day` : 'Recent'} compliance against the SLO target
+          </span>
         </div>
         <div className={styles.targetGroup}>
           <span className={styles.targetLabel}>SLO target</span>
@@ -126,7 +129,7 @@ export function SloPanel({ namespace, service, environment }: SloPanelProps) {
         <div className={styles.message}>Could not compute the error budget from span metrics.</div>
       ) : computed ? (
         <>
-          <SloTiles computed={computed} styles={styles} />
+          <SloTiles computed={computed} windowDays={data?.windowDays ?? null} styles={styles} />
           <div className={styles.actions}>
             <span className={styles.actionsLabel}>Create burn-rate alerts:</span>
             <Button
@@ -168,14 +171,22 @@ const STATUS_CLASS: Record<SloComputed['status'], (s: ReturnType<typeof getStyle
   unknown: (s) => s.barUnknown,
 };
 
-function SloTiles({ computed, styles }: { computed: SloComputed; styles: ReturnType<typeof getStyles> }) {
+function SloTiles({
+  computed,
+  windowDays,
+  styles,
+}: {
+  computed: SloComputed;
+  windowDays: number | null;
+  styles: ReturnType<typeof getStyles>;
+}) {
   const barClass = STATUS_CLASS[computed.status](styles);
   const barWidth = computed.budgetRemainingPct === null ? 0 : Math.max(0, Math.min(100, computed.budgetRemainingPct));
 
   return (
     <div className={styles.tiles}>
       <div className={styles.tile}>
-        <span className={styles.tileLabel}>30d compliance</span>
+        <span className={styles.tileLabel}>{windowDays ? `${windowDays}d compliance` : 'Compliance'}</span>
         {computed.enoughData && computed.compliancePct !== null ? (
           <span className={styles.tileValue}>{formatPct(computed.compliancePct, 3)}</span>
         ) : (
