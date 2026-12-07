@@ -116,7 +116,8 @@ function DependencyDetail() {
     appNavigate(`services/${encodeURIComponent(ns || '_')}/${encodeURIComponent(svc)}`);
   };
   const a = analysis.data;
-  const traceBased = a?.mode === 'traceql';
+  // A partial answer (some Tempo queries failed) falls back to the span-metrics header.
+  const traceBased = a?.mode === 'traceql' && !a.partial;
   // With trace data the header counts every call too, like the charts below it.
   const traceRate = a ? a.calls / Math.max(1, (toMs - fromMs) / 1000) : 0;
   const traceErrorRate = a && a.calls > 0 ? (a.errors / a.calls) * 100 : 0;

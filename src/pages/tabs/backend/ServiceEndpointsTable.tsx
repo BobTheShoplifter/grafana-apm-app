@@ -60,7 +60,6 @@ export function ServiceEndpointsTable({
   const setUrl = useUrlParams();
   const sortKey = (COLUMNS.some((c) => c.key === sortRaw) ? sortRaw : 'totalSec') as SortKey;
   const dir: 'asc' | 'desc' = dirRaw === 'asc' ? 'asc' : 'desc';
-  const page = Math.max(0, Number(pageRaw) || 0);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -68,7 +67,9 @@ export function ServiceEndpointsTable({
   }, [rows, search]);
   const sorted = useMemo(() => sortEndpoints(filtered, sortKey, dir), [filtered, sortKey, dir]);
   const pages = Math.max(1, Math.ceil(sorted.length / PAGE));
-  const shown = sorted.slice(Math.min(page, pages - 1) * PAGE, Math.min(page, pages - 1) * PAGE + PAGE);
+  // The page in the URL can be past the end after the window or search narrows the list.
+  const page = Math.min(Math.max(0, Math.floor(Number(pageRaw)) || 0), pages - 1);
+  const shown = sorted.slice(page * PAGE, page * PAGE + PAGE);
   const maxTotal = Math.max(1e-9, ...rows.map((r) => r.totalSec));
 
   // One URL update per change (two in a row would undo each other).
@@ -84,7 +85,8 @@ export function ServiceEndpointsTable({
           prefix={<Icon name="search" />}
           placeholder="Search endpoints"
           value={search}
-          onChange={(e) => setUrl({ seQ: e.currentTarget.value || null, sePage: null })}
+          // Replace, so typing does not add a history entry per keystroke.
+          onChange={(e) => setUrl({ seQ: e.currentTarget.value || null, sePage: null }, { replace: true })}
           width={40}
         />
         <span className={styles.muted}>
@@ -108,6 +110,13 @@ export function ServiceEndpointsTable({
           </tr>
         </thead>
         <tbody>
+          {shown.length === 0 && (
+            <tr>
+              <td colSpan={COLUMNS.length} className={styles.muted}>
+                {rows.length === 0 ? 'No requests in this window.' : 'No endpoint matches the search.'}
+              </td>
+            </tr>
+          )}
           {shown.map((r) => {
             const [method, path] = splitMethod(r.name);
             const kind: EndpointKind = r.kind === 'consumer' ? 'consumer' : 'server';
@@ -160,7 +169,7 @@ export function ServiceEndpointsTable({
             Previous
           </Button>
           <span className={styles.muted}>
-            Page {Math.min(page, pages - 1) + 1} of {pages}
+            Page {page + 1} of {pages}
           </span>
           <Button
             size="sm"

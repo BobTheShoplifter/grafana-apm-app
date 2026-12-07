@@ -225,6 +225,22 @@ func TestBuildSpanRows(t *testing.T) {
 	}
 }
 
+func TestWithin(t *testing.T) {
+	root := tempoSpan{StartMs: 1000, Duration: 100 * time.Millisecond}
+	cases := []struct {
+		start float64
+		want  bool
+	}{
+		{1000, true}, {1050, true}, {1100, true}, {999.5, true},
+		{900, false}, {1102, false}, // another request of the same trace
+	}
+	for _, c := range cases {
+		if got := within(root, tempoSpan{StartMs: c.start, Duration: 10 * time.Millisecond}); got != c.want {
+			t.Errorf("within(start %v) = %v, want %v", c.start, got, c.want)
+		}
+	}
+}
+
 func TestBuildTraceRow(t *testing.T) {
 	root := tempoSpan{SpanID: "r", StartMs: 1000, Duration: 100 * time.Millisecond, Attrs: map[string]string{
 		"kind": "server", "status": "error", "http.request.method": "GET", "http.response.status_code": "500",
@@ -337,6 +353,119 @@ func TestAPMToolsRegistered(t *testing.T) {
 		}
 		if tool.run == nil || tool.description == "" {
 			t.Errorf("tool %s incomplete", name)
+		}
+	}
+}
+
+func TestIncompleteSections(t *testing.T) {
+	got := incompleteSections([]string{"errSelf", "epCount", "errors", "downP95", "downTime", "spUpTime"})
+	want := []string{"summary", "endpoints", "calls out", "error groups", "span summary"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("incompleteSections = %v, want %v", got, want)
+	}
+	if incompleteSections(nil) != nil {
+		t.Error("nothing failed: no sections")
+	}
+}
+
+func TestPartialAnswersAreNotCached(t *testing.T) {
+	c := newResponseCache()
+	calls := 0
+	partial := func() (any, error) {
+		calls++
+		return EndpointDetailResponse{Mode: "traceql", Incomplete: []string{"summary"}}, nil
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := c.getOrCompute("k", partial); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("a partial answer was served from the cache (computed %d times)", calls)
+	}
+	full := func() (any, error) {
+		calls++
+		return EndpointDetailResponse{Mode: "traceql"}, nil
+	}
+	calls = 0
+	_, _ = c.getOrCompute("k2", full)
+	_, _ = c.getOrCompute("k2", full)
+	if calls != 1 {
+		t.Errorf("a full answer must be cached (computed %d times)", calls)
+	}
+}
+
+func TestServiceScopeInnerErrorsSkipNestedRequests(t *testing.T) {
+	s := endpointSelectors{svc: `resource.service.name="api"`, ep: `resource.service.name="api" && (span:kind=server || span:kind=consumer)`}
+	find := func(qs []endpointQuery) string {
+		for _, q := range qs {
+			if q.key == "errInner" {
+				return q.query
+			}
+		}
+		return ""
+	}
+	if q := find(buildEndpointQueries(s, true)); !strings.Contains(q, "span:kind!=server && span:kind!=consumer") {
+		t.Errorf("service scope errInner counts nested requests twice: %s", q)
+	}
+	if q := find(buildEndpointQueries(s, false)); strings.Contains(q, "span:kind!=server") {
+		t.Errorf("endpoint scope errInner must keep nested requests of other endpoints: %s", q)
+	}
+}
+
+func TestBuildErrorGroupsMergesSameKey(t *testing.T) {
+	pts := func(v ...float64) []tmPoint {
+		out := make([]tmPoint, len(v))
+		for i, x := range v {
+			out[i] = tmPoint{TimeMs: int64(i+1) * 1000, Value: x}
+		}
+		return out
+	}
+	self := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "E"}, Points: pts(1, 0, 2)}}
+	inner := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "E"}, Points: pts(0, 3, 0)}}
+	groups := buildErrorGroups(self, inner)
+	if len(groups) != 1 {
+		t.Fatalf("groups = %+v, want one", groups)
+	}
+	g := groups[0]
+	if g.Count != 6 || g.FirstSeen != 1000 || g.LastSeen != 3000 || g.Buckets[1] != 3 {
+		t.Errorf("merged group = %+v", g)
+	}
+}
+
+func TestAPMToolArgs(t *testing.T) {
+	inv := &investigation{service: "api", namespace: "prod"}
+	cases := []struct {
+		args         apmServiceArgs
+		wantNs, want string
+	}{
+		{apmServiceArgs{}, "prod", "api"},
+		{apmServiceArgs{Service: "api"}, "prod", "api"},
+		{apmServiceArgs{Service: "api", Namespace: "staging"}, "staging", "api"},
+		{apmServiceArgs{Service: "worker"}, "", "worker"},
+	}
+	for _, c := range cases {
+		ns, svc := inv.serviceArg(c.args)
+		if ns != c.wantNs || svc != c.want {
+			t.Errorf("serviceArg(%+v) = %q, %q; want %q, %q", c.args, ns, svc, c.wantNs, c.want)
+		}
+	}
+	for in, want := range map[string]string{"api.example.com": "api.example.com", "postgresql · db1:5432": "db1:5432", " redis · cache ": "cache"} {
+		if got := dependencyToolName(in); got != want {
+			t.Errorf("dependencyToolName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFormatRequestDetailFlagsGapsAndNamesDependencies(t *testing.T) {
+	r := emptyEndpointDetail("api", "service", "")
+	r.Mode = "traceql"
+	r.Incomplete = []string{"summary", "endpoints"}
+	r.Downstreams = []EndpointPeer{{Name: "mysql · db1:3306", Type: "database", Address: "db1:3306"}}
+	out := formatRequestDetail("Service api", r, time.Unix(0, 0), time.Unix(100, 0))
+	for _, want := range []string{"INCOMPLETE", "summary, endpoints", "dependency_detail name: db1:3306"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in: %s", want, out)
 		}
 	}
 }

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Icon, IconButton, LoadingPlaceholder, useStyles2 } from '@grafana/ui';
+import { Alert, Icon, IconButton, LoadingPlaceholder, useStyles2 } from '@grafana/ui';
 
 /** A collapsible page section with a title row, like the sections of an APM service page. */
 export function Section({
@@ -33,6 +33,37 @@ export function Section({
       </div>
       {open && <div className={styles.body}>{children}</div>}
     </section>
+  );
+}
+
+/**
+ * Says when a page's numbers are stale or missing: a failed load keeps the previous load's
+ * numbers on screen, and a partial answer from Tempo shows some numbers as 0.
+ */
+export function LoadWarnings({
+  error,
+  hasData,
+  incomplete,
+}: {
+  error: string | null;
+  hasData: boolean;
+  incomplete?: string[];
+}) {
+  return (
+    <>
+      {error && (
+        <Alert severity="error" title="Could not load the numbers">
+          {error}
+          {hasData ? ' The numbers below are from the previous load.' : ''}
+        </Alert>
+      )}
+      {incomplete && incomplete.length > 0 && (
+        <Alert severity="warning" title="Some numbers are missing">
+          Tempo did not answer in time for: {incomplete.join(', ')}. Those show as 0 here. Reload to try again, or pick
+          a shorter time range.
+        </Alert>
+      )}
+    </>
   );
 }
 

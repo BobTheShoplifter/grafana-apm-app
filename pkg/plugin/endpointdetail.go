@@ -112,8 +112,12 @@ type EndpointDetailResponse struct {
 	SpansDownstream []EndpointSpanRow    `json:"spansDownstream"`
 	SpansUpstream   []EndpointSpanRow    `json:"spansUpstream"`
 	Errors          []EndpointErrorGroup `json:"errors"`
-	// Endpoints lists every endpoint of the service (service overview only).
+	// Endpoints lists every endpoint of the service (service overview only; empty, not
+	// absent, there).
 	Endpoints []ServiceEndpointRow `json:"endpoints,omitempty"`
+	// Incomplete names the sections whose queries Tempo did not answer: their numbers read
+	// 0 but are unknown. Empty when everything answered.
+	Incomplete []string `json:"incomplete,omitempty"`
 	// BucketMs is the width of the error sparkline buckets.
 	BucketMs int64 `json:"bucketMs"`
 }
@@ -256,13 +260,17 @@ func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelect
 	step := metricsStep(from, to)
 	qs := buildEndpointQueries(s, serviceScope)
 	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
-	if results.failed == len(qs) {
+	if len(results.failed) == len(qs) {
 		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
 	}
 
 	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)
 	if serviceScope {
 		resp.Endpoints = buildServiceEndpoints(results.series, to.Sub(from).Seconds())
+	}
+	resp.Incomplete = incompleteSections(results.failed)
+	if len(resp.Incomplete) > 0 {
+		resp.Note = "Tempo did not answer for: " + strings.Join(resp.Incomplete, ", ")
 	}
 
 	// The newest message and trace of each error group, from a small search (the metrics
@@ -276,7 +284,7 @@ func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuer
 	rErr := "{" + s.ep + " && status=error}"
 	if serviceScope {
 		by := ` by (span:name, span:kind)`
-		return append(commonRequestQueries(s, r, rErr),
+		return append(commonRequestQueries(s, r, rErr, true),
 			endpointQuery{key: "epCount", query: r + ` | count_over_time()` + by, instant: true},
 			endpointQuery{key: "epErrors", query: rErr + ` | count_over_time()` + by, instant: true},
 			endpointQuery{key: "epQuantiles", query: r + ` | quantile_over_time(span:duration, .5, .95, .99)` + by, instant: true},
@@ -285,7 +293,7 @@ func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuer
 			endpointQuery{key: "errSelf", query: rErr + ` | count_over_time() by (span:name, event.exception.type, span.http.response.status_code)`},
 		)
 	}
-	return append(commonRequestQueries(s, r, rErr),
+	return append(commonRequestQueries(s, r, rErr, false),
 		// Span summary.
 		endpointQuery{key: "spDownCount", query: r + ` >> {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
 		endpointQuery{key: "spDownTime", query: r + ` >> {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
@@ -298,7 +306,13 @@ func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuer
 }
 
 // commonRequestQueries are the queries both scopes share.
-func commonRequestQueries(s endpointSelectors, r, rErr string) []endpointQuery {
+func commonRequestQueries(s endpointSelectors, r, rErr string, serviceScope bool) []endpointQuery {
+	// Errors inside the requests. In the service scope a request span nested in another
+	// request of the same service is itself a request, already counted by errSelf.
+	inner := s.svc + ` && status=error`
+	if serviceScope {
+		inner += ` && span:kind!=server && span:kind!=consumer`
+	}
 	return []endpointQuery{
 		{key: "count", query: r + ` | count_over_time()`, instant: true},
 		{key: "errors", query: rErr + ` | count_over_time()`, instant: true},
@@ -323,14 +337,53 @@ func commonRequestQueries(s endpointSelectors, r, rErr string) []endpointQuery {
 
 		// Errors on the service's own spans inside the requests (errors on the request span
 		// itself are scope-specific: errSelf).
-		{key: "errInner", query: r + ` >> {` + s.svc + ` && status=error} | count_over_time() by (span:name, event.exception.type)`},
+		{key: "errInner", query: r + ` >> {` + inner + `} | count_over_time() by (span:name, event.exception.type)`},
 	}
 }
 
 type endpointResults struct {
 	series map[string][]tmSeries
-	failed int
+	// failed holds the keys of the queries that failed.
+	failed []string
 }
+
+// querySections names the page section each query key feeds, in page order.
+var querySections = []struct{ prefix, section string }{
+	{"count", "summary"}, {"errors", "summary"}, {"quantiles", "summary"}, {"totalTime", "summary"},
+	{"ep", "endpoints"},
+	{"up", "callers"},
+	{"down", "calls out"},
+	{"ver", "versions"},
+	{"err", "error groups"},
+	{"sp", "span summary"},
+}
+
+// incompleteSections turns failed query keys into the sections they leave incomplete, once
+// each and in page order. A key belongs to the first entry it starts with ("errors" is the
+// summary's, "errSelf" the error groups'). Pure, for tests.
+func incompleteSections(failed []string) []string {
+	hit := map[string]bool{}
+	for _, key := range failed {
+		for _, qs := range querySections {
+			if strings.HasPrefix(key, qs.prefix) {
+				hit[qs.section] = true
+				break
+			}
+		}
+	}
+	var out []string
+	for _, qs := range querySections {
+		if hit[qs.section] {
+			out = append(out, qs.section)
+			delete(hit, qs.section)
+		}
+	}
+	return out
+}
+
+// uncacheable keeps a response with failed queries out of the response cache, so a reload
+// asks Tempo again instead of serving the gaps for the cache's lifetime.
+func (r EndpointDetailResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 func runEndpointQueries(ctx context.Context, api *tempoAPI, qs []endpointQuery, from, to time.Time, step time.Duration, logger log.Logger) endpointResults {
 	res := endpointResults{series: make(map[string][]tmSeries, len(qs))}
@@ -354,7 +407,7 @@ func runEndpointQueries(ctx context.Context, api *tempoAPI, qs []endpointQuery, 
 			defer mu.Unlock()
 			if err != nil {
 				logger.Warn("endpoint query failed", "key", q.key, "error", err)
-				res.failed++
+				res.failed = append(res.failed, q.key)
 				return
 			}
 			res.series[q.key] = out
@@ -662,6 +715,9 @@ func errorGroupKey(where, typ, code string) string {
 
 func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 	out := []EndpointErrorGroup{}
+	// Series with the same where, type and code (e.g. a "nil" and a missing attribute) make
+	// one group, so each group is listed once.
+	index := map[string]int{}
 	add := func(where, typ, code string, s tmSeries) {
 		g := EndpointErrorGroup{Where: where, Type: typ, StatusCode: code, Buckets: make([]float64, 0, len(s.Points))}
 		for _, p := range s.Points {
@@ -678,9 +734,29 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 				g.LastSeen = p.TimeMs
 			}
 		}
-		if g.Count > 0 {
-			out = append(out, g)
+		if g.Count <= 0 {
+			return
 		}
+		k := errorGroupKey(where, typ, code)
+		i, ok := index[k]
+		if !ok {
+			index[k] = len(out)
+			out = append(out, g)
+			return
+		}
+		m := &out[i]
+		for j := range m.Buckets {
+			if j < len(g.Buckets) {
+				m.Buckets[j] += g.Buckets[j]
+			}
+		}
+		if g.FirstSeen < m.FirstSeen {
+			m.FirstSeen = g.FirstSeen
+		}
+		if g.LastSeen > m.LastSeen {
+			m.LastSeen = g.LastSeen
+		}
+		m.Count += g.Count
 	}
 	for _, s := range self {
 		// The service overview groups by endpoint (name); one endpoint's own errors have none.

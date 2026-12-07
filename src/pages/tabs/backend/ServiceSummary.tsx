@@ -16,7 +16,7 @@ import { useFetch } from '../../../utils/useFetch';
 import { useTimeRange } from '../../../utils/timeRange';
 import { DependencyMap } from '../../endpoint/DependencyMap';
 import { DownstreamTable, ErrorGroups, VersionsTable } from '../../endpoint/EndpointTables';
-import { Section, SectionLoading } from '../../endpoint/Section';
+import { LoadWarnings, Section, SectionLoading } from '../../endpoint/Section';
 import { RecentTraces, TraceScatter } from '../../endpoint/TraceViews';
 import {
   buildSummaryScene,
@@ -89,6 +89,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
           {d.note || 'TraceQL metrics are unavailable.'}
         </Alert>
       )}
+      <LoadWarnings error={overview.error} hasData={!!d} incomplete={d?.incomplete} />
 
       <Section title="Service summary" icon="chart-line">
         {d && d.mode === 'traceql' && (
@@ -106,7 +107,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
 
       <Section title="Endpoints" icon="list-ul">
         {topScene && <topScene.Component model={topScene} />}
-        {d?.endpoints ? <ServiceEndpointsTable rows={d.endpoints} onOpen={onOpenEndpoint} /> : loading}
+        {d ? <ServiceEndpointsTable rows={d.endpoints ?? []} onOpen={onOpenEndpoint} /> : loading}
       </Section>
 
       <Section title="Deployments" icon="code-branch">
@@ -151,6 +152,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         }
       >
         <SectionLoading loading={traces.loading && !traces.data} text="Sampling traces…" />
+        {traces.error && <p className={styles.empty}>Could not load traces: {traces.error}</p>}
         {traces.data && (
           <>
             <TraceScatter points={traces.data.points} fromMs={fromMs} toMs={toMs} />

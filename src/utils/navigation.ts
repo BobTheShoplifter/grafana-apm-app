@@ -38,6 +38,23 @@ export function sanitizeParam(value: string): string {
   return idx >= 0 ? value.substring(0, idx) : value;
 }
 
+/** A table's view in the URL: `<table>Sort`, `<table>Dir`, `<table>Search`, `<table>Q`, `<table>Page`. */
+const TABLE_VIEW_PARAM = /^[a-z][A-Za-z0-9]*(Sort|Dir|Search|Q|Page)$/;
+
+/**
+ * The service page's table views (each table's sort, direction, search and page), so a page
+ * opened from it can hand them back and its Back returns to the same view.
+ */
+export function tableViewParams(params: URLSearchParams): Record<string, string> {
+  const out: Record<string, string> = {};
+  params.forEach((value, key) => {
+    if (value && TABLE_VIEW_PARAM.test(key)) {
+      out[key] = sanitizeParam(value);
+    }
+  });
+  return out;
+}
+
 /**
  * Navigation hook that preserves time range and filter params across pages.
  * Carries: from, to, namespace. NOT environment - see PRESERVED_PARAMS.

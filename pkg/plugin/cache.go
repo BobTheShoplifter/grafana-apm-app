@@ -129,7 +129,10 @@ func (c *responseCache) getOrCompute(key string, compute func() (any, error)) ([
 		if err != nil {
 			return nil, fmt.Errorf("marshaling response: %w", err)
 		}
-		c.set(key, data)
+		// A partial answer (some upstream queries failed) is served but not kept.
+		if u, ok := val.(interface{ uncacheable() bool }); !ok || !u.uncacheable() {
+			c.set(key, data)
+		}
 		return data, nil
 	})
 	if err != nil {

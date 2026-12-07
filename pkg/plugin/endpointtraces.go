@@ -226,7 +226,7 @@ func recentEndpointTraces(ctx context.Context, api *tempoAPI, s endpointSelector
 		var outbound []tempoSpan
 		if full, ok := calls[tr.TraceID]; ok {
 			for _, sp := range full.Spans {
-				if sp.SpanID != root.SpanID && (sp.Attrs["kind"] == "client" || sp.Attrs["kind"] == "producer") {
+				if sp.SpanID != root.SpanID && (sp.Attrs["kind"] == "client" || sp.Attrs["kind"] == "producer") && within(*root, sp) {
 					outbound = append(outbound, sp)
 				}
 			}
@@ -235,6 +235,16 @@ func recentEndpointTraces(ctx context.Context, api *tempoAPI, s endpointSelector
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].StartMs > rows[j].StartMs })
 	return rows, nil
+}
+
+// within reports whether span sp started during root. The calls search returns the calls of
+// every matching request in the trace (a service can answer several requests of one trace);
+// a call that started outside root's time belongs to another of them. Search results carry
+// no parent ids, so time is what tells them apart; 1ms of slack covers rounding.
+func within(root, sp tempoSpan) bool {
+	const slack = 1.0
+	end := root.StartMs + float64(root.Duration)/float64(time.Millisecond)
+	return sp.StartMs >= root.StartMs-slack && sp.StartMs <= end+slack
 }
 
 // endpointSpanOf picks the request span of a search result: the server or consumer span.

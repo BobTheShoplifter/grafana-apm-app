@@ -45,6 +45,8 @@ type DependencyAnalysisResponse struct {
 	// ErrorGroups reuses the endpoint shape; Where is the calling service.
 	ErrorGroups []EndpointErrorGroup `json:"errorGroups"`
 	BucketMs    int64                `json:"bucketMs"`
+	// Partial is true when some of Tempo's queries failed: Note says which numbers are missing.
+	Partial bool `json:"partial,omitempty"`
 	// Selector is the TraceQL span selector the charts use, so the UI queries exactly the
 	// spans these numbers count.
 	Selector string `json:"selector"`
@@ -153,14 +155,22 @@ func (a *App) dependencyAnalysis(ctx context.Context, api *tempoAPI, name string
 	}
 	step := metricsStep(from, to)
 	res := runEndpointQueries(ctx, api, qs, from, to, step, logger)
-	if res.failed == len(qs) {
+	if len(res.failed) == len(qs) {
 		resp.Mode, resp.Note = "unavailable", "Tempo did not answer the TraceQL metrics queries"
 		return resp
 	}
 	assembleDependencyAnalysis(&resp, res.series, from, to, step)
+	if len(res.failed) > 0 {
+		sort.Strings(res.failed)
+		resp.Partial = true
+		resp.Note = "Tempo did not answer these queries, so their numbers read 0: " + strings.Join(res.failed, ", ")
+	}
 	a.attachDependencyErrorExamples(ctx, api, sel, &resp, from, to, logger)
 	return resp
 }
+
+// uncacheable keeps a partial answer out of the response cache (see EndpointDetailResponse).
+func (r DependencyAnalysisResponse) uncacheable() bool { return r.Partial }
 
 // assembleDependencyAnalysis fills the response from the query results. Pure, for tests.
 func assembleDependencyAnalysis(resp *DependencyAnalysisResponse, r map[string][]tmSeries, from, to time.Time, step time.Duration) {

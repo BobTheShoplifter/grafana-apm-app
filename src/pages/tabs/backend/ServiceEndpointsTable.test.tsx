@@ -55,4 +55,25 @@ describe('ServiceEndpointsTable', () => {
     fireEvent.click(screen.getByText('/c'));
     expect(onOpen).toHaveBeenCalledWith('POST /c', 'server');
   });
+
+  it('says when nothing matches', () => {
+    render(
+      <MemoryRouter>
+        <ServiceEndpointsTable rows={[]} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('No requests in this window.')).toBeInTheDocument();
+  });
+
+  it('clamps a page past the end, so Previous works at once', () => {
+    const many = Array.from({ length: 30 }, (_, i) => row(`GET /e${String(i).padStart(2, '0')}`, 1, 30 - i, 1, 0));
+    render(
+      <MemoryRouter initialEntries={['/?sePage=4']}>
+        <ServiceEndpointsTable rows={many} />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Previous'));
+    expect(screen.getByText('Page 1 of 2')).toBeInTheDocument();
+  });
 });

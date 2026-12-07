@@ -17,7 +17,7 @@ import { useTimeRange } from '../utils/timeRange';
 import { InvestigateButton } from '../components/Investigate/InvestigateDrawer';
 import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
 import { useCapabilities, getMetricNames, getPyroscope, datasourceStatus } from '../utils/capabilities';
-import { useAppNavigate, sanitizeParam } from '../utils/navigation';
+import { useAppNavigate, sanitizeParam, tableViewParams } from '../utils/navigation';
 import { hasAlertRoutingContext } from '../utils/alertRouting';
 import { useServiceData } from '../utils/useServiceData';
 import { getAlertTemplate, buildAlertRuleUrl, EndpointKind } from '../api/client';
@@ -172,10 +172,11 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
         name: spanName,
         kind,
         environment: envFilter,
-        // The back button returns to this tab.
+        // The back button returns to this tab and its tables' sort, search and page.
         tab: activeTab === 'overview' ? '' : activeTab,
+        ...tableViewParams(searchParams),
       }),
-    [appNavigate, namespace, service, envFilter, activeTab]
+    [appNavigate, namespace, service, envFilter, activeTab, searchParams]
   );
   const [percentile, setPercentile] = useUrlString('percentile', '0.95');
 

@@ -6,7 +6,7 @@
  */
 
 import { PLUGIN_BASE_URL } from '../constants';
-import { sanitizeParam } from './navigation';
+import { sanitizeParam, tableViewParams } from './navigation';
 
 /** Pure function mirroring the URL construction logic in useAppNavigate */
 function buildNavigationURL(
@@ -106,5 +106,21 @@ describe('sanitizeParam', () => {
 
   it('handles value that is just a question mark', () => {
     expect(sanitizeParam('?')).toBe('');
+  });
+});
+
+describe('tableViewParams', () => {
+  it("keeps each table's sort, direction, search and page, and nothing else", () => {
+    const params = new URLSearchParams(
+      'seSort=p95Ms&seDir=asc&seQ=users&sePage=2&opsSearch=get&opsPage=1&tab=backend&from=now-1h&name=x&sort=rate'
+    );
+    expect(tableViewParams(params)).toEqual({
+      seSort: 'p95Ms',
+      seDir: 'asc',
+      seQ: 'users',
+      sePage: '2',
+      opsSearch: 'get',
+      opsPage: '1',
+    });
   });
 });

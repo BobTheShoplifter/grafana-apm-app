@@ -30,7 +30,7 @@ func apmInvestigationTools() []investigationTool {
 				"their newest message and trace id. Good first call. Defaults to the service under investigation.",
 			properties: withTimeProps(map[string]any{
 				"service":   map[string]any{"type": "string", "description": "Another service to look at instead (its name in resource.service.name)."},
-				"namespace": map[string]any{"type": "string", "description": "That service's namespace (resource.service.namespace). Omit for the investigated service's."},
+				"namespace": map[string]any{"type": "string", "description": "That service's namespace (resource.service.namespace). Omitted, it is the investigated service's namespace when service is the investigated service, else any namespace."},
 			}),
 			run: runServiceOverviewTool,
 		},
@@ -51,12 +51,12 @@ func apmInvestigationTools() []investigationTool {
 		},
 		{
 			name: "dependency_detail",
-			description: "Exact numbers for one dependency (an external host, a database or a queue, named as " +
-				"service_overview names it: a host such as api.example.com, or a database name) from every call to it " +
-				"by every service: calls, errors, p50/p95/p99, total time spent, operations per calling service, and " +
-				"error groups (exception or error type, status code, newest message, trace id).",
+			description: "Exact numbers for one dependency (an external host, a database host or a queue host) from every " +
+				"call to it by every service: calls, errors, p50/p95/p99, total time spent, operations per calling service, " +
+				"and error groups (exception or error type, status code, newest message, trace id). Pass the name " +
+				"service_overview and endpoint_detail print after \"dependency_detail name:\" in their calls-out list.",
 			properties: withTimeProps(map[string]any{
-				"name": map[string]any{"type": "string", "description": "The host, database name or peer.service."},
+				"name": map[string]any{"type": "string", "description": "The host (server.address), database name (db.name) or peer.service."},
 			}),
 			required: []string{"name"},
 			run:      runDependencyDetailTool,
@@ -95,11 +95,15 @@ type apmServiceArgs struct {
 	timeArgs
 }
 
+// serviceArg is the service a tool looks at: the investigated one by default. A namespace
+// left out stays the investigated service's for that service, and matches any namespace for
+// another service.
 func (inv *investigation) serviceArg(a apmServiceArgs) (string, string) {
-	if strings.TrimSpace(a.Service) == "" {
+	svc, ns := strings.TrimSpace(a.Service), strings.TrimSpace(a.Namespace)
+	if svc == "" || (svc == inv.service && ns == "") {
 		return inv.namespace, inv.service
 	}
-	return strings.TrimSpace(a.Namespace), strings.TrimSpace(a.Service)
+	return ns, svc
 }
 
 func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
@@ -168,8 +172,19 @@ func runDependencyDetailTool(ctx context.Context, inv *investigation, raw json.R
 	if err != nil {
 		return "", err
 	}
-	resp := inv.app.dependencyAnalysis(ctx, api, strings.TrimSpace(args.Name), start, end, log.DefaultLogger)
-	return formatDependencyAnalysis(args.Name, resp, start, end), nil
+	name := dependencyToolName(args.Name)
+	resp := inv.app.dependencyAnalysis(ctx, api, name, start, end, log.DefaultLogger)
+	return formatDependencyAnalysis(name, resp, start, end), nil
+}
+
+// dependencyToolName takes the host out of a display name such as "postgresql · db:5432",
+// in case the model passes the label instead of the name.
+func dependencyToolName(name string) string {
+	name = strings.TrimSpace(name)
+	if i := strings.LastIndex(name, " · "); i >= 0 {
+		name = strings.TrimSpace(name[i+len(" · "):])
+	}
+	return name
 }
 
 func runTraceQLMetricsTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
@@ -254,6 +269,10 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 	var b strings.Builder
 	s := r.Summary
 	fmt.Fprintf(&b, "%s, %s to %s, from every span.\n", title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+	if len(r.Incomplete) > 0 {
+		fmt.Fprintf(&b, "INCOMPLETE: Tempo did not answer for %s. Numbers in those parts read 0 but are unknown; do not treat them as zero. Retry with a shorter window.\n",
+			strings.Join(r.Incomplete, ", "))
+	}
 	fmt.Fprintf(&b, "Requests %s (%.3f/s), errors %s (%.2f%%), p50 %s, p95 %s, p99 %s. Requests with no traced caller: %.3f/s.\n",
 		fmtNum(s.Requests), s.Rate, fmtNum(s.Errors), s.ErrorRate, fmtMs(s.P50Ms), fmtMs(s.P95Ms), fmtMs(s.P99Ms), s.UntracedRate)
 
@@ -284,8 +303,12 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 			if i == maxAPMRows {
 				break
 			}
-			fmt.Fprintf(&b, "- %s [%s]: %.2f calls/request, %.3f/s, %.2f%% errors, p95 %s, %.1f%% of time\n",
+			fmt.Fprintf(&b, "- %s [%s]: %.2f calls/request, %.3f/s, %.2f%% errors, p95 %s, %.1f%% of time",
 				d.Name, d.Type, d.PerRequest, d.Rate, d.ErrorRate, fmtMs(d.P95Ms), d.TimeShare*100)
+			if d.Address != "" {
+				fmt.Fprintf(&b, " (dependency_detail name: %s)", d.Address)
+			}
+			b.WriteString("\n")
 		}
 	}
 	if len(r.Upstreams) > 0 {
@@ -350,6 +373,9 @@ func formatDependencyAnalysis(name string, r DependencyAnalysisResponse, start, 
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Dependency %s, %s to %s, from every call.\n", name, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+	if r.Partial {
+		fmt.Fprintf(&b, "INCOMPLETE: %s. Do not treat those numbers as zero; retry with a shorter window.\n", r.Note)
+	}
 	fmt.Fprintf(&b, "Calls %s, errors %s (%.2f%%), p50 %s, p95 %s, p99 %s, total time spent %.1fs.\n",
 		fmtNum(r.Calls), fmtNum(r.Errors), pct(r.Errors, r.Calls), fmtMs(r.P50Ms), fmtMs(r.P95Ms), fmtMs(r.P99Ms), r.TotalSec)
 	if len(r.Operations) > 0 {

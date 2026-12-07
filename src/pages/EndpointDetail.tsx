@@ -17,11 +17,11 @@ import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
 import { useCapabilities, datasourceStatus } from '../utils/capabilities';
 import { usePluginDatasources, usePluginLabelOverrides } from '../utils/datasources';
 import { formatErrorRate, formatRate } from '../utils/format';
-import { sanitizeParam, useAppNavigate } from '../utils/navigation';
+import { sanitizeParam, tableViewParams, useAppNavigate } from '../utils/navigation';
 import { useFetch } from '../utils/useFetch';
 import { useTimeRange } from '../utils/timeRange';
 import { DependencyMap } from './endpoint/DependencyMap';
-import { Section, SectionLoading } from './endpoint/Section';
+import { LoadWarnings, Section, SectionLoading } from './endpoint/Section';
 import { DownstreamTable, ErrorGroups, SpanSummary, VersionsTable } from './endpoint/EndpointTables';
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
@@ -88,7 +88,8 @@ function EndpointDetail() {
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
   // Back to the tab the endpoint was opened from (the page passes it along as `tab`).
   const backTab = searchParams.get('tab') ?? '';
-  const goService = () => appNavigate(serviceHref, { environment: envFilter, tab: backTab });
+  const goService = () =>
+    appNavigate(serviceHref, { environment: envFilter, tab: backTab, ...tableViewParams(searchParams) });
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>
     appNavigate(`dependencies/${encodeURIComponent(address)}`, envFilter ? { environment: envFilter } : undefined);
@@ -145,6 +146,7 @@ function EndpointDetail() {
             {d.note || 'TraceQL metrics are unavailable.'}
           </Alert>
         )}
+        <LoadWarnings error={detail.error} hasData={!!d} incomplete={d?.incomplete} />
 
         <div className={styles.stats}>
           {detail.loading && !d ? (

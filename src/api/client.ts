@@ -1513,6 +1513,8 @@ export interface EndpointDetailResponse {
   errors: EndpointErrorGroup[];
   /** Every endpoint of the service (service overview only). */
   endpoints?: ServiceEndpointRow[];
+  /** Sections whose queries Tempo did not answer: their numbers read 0 but are unknown. */
+  incomplete?: string[];
   bucketMs: number;
 }
 
@@ -1635,6 +1637,8 @@ export interface DependencyAnalysisResponse {
   errorGroups: EndpointErrorGroup[];
   bucketMs: number;
   selector: string;
+  /** Some of Tempo's queries failed; note says which. */
+  partial?: boolean;
 }
 
 export interface DependencyTraceRow {
