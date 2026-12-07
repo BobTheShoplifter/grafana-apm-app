@@ -398,6 +398,8 @@ func (a *App) routes() []appRoute {
 		{"/services/{namespace}/{service}/endpoint/traces", a.handleEndpointTraces},
 		{"/services/{namespace}/{service}/overview", a.handleServiceOverview},
 		{"/services/{namespace}/{service}/overview/traces", a.handleServiceOverviewTraces},
+		{"/services/{namespace}/{service}/anomalies", a.handleServiceAnomalies},
+		{"/services/{namespace}/{service}/deployments/compare", a.handleDeploymentCompare},
 		{"/services/{namespace}/{service}/frontend", a.handleFrontendMetrics},
 		{"/services/{namespace}/{service}/frontend/versions", a.handleFrontendVersions},
 		{"/services/{namespace}/{service}/frontend/sessions", a.handleFrontendSessions},
