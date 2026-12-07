@@ -226,6 +226,37 @@ paths:
             application/json:
               schema: { type: object }
 
+  /services/{namespace}/{service}/traffic-shape:
+    get:
+      tags: [experimental]
+      summary: Requests per pod (with outliers), the latency distribution, and the same window a week earlier.
+      description: >
+        Without name, every request the service answers; with name, one endpoint. Pods and the
+        distribution count every request span (TraceQL metrics); the week comparison reads span
+        metrics for both weeks.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - { $ref: "#/components/parameters/environment" }
+        - name: name
+          in: query
+          description: The endpoint's span name. Omit for the whole service.
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [server, consumer] }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Pods, latency distribution and week comparison.
+          content:
+            application/json:
+              schema: { type: object }
+
   /services/{namespace}/{service}/frontend:
     get:
       tags: [experimental]

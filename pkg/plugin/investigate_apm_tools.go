@@ -27,7 +27,8 @@ func apmInvestigationTools() []investigationTool {
 				"error rate, p50/p95/p99; its endpoints, busiest by total time, with error rates and p95; what it calls " +
 				"(databases, caches, HTTP hosts, queues) with calls per request, error rate, p95 and share of request " +
 				"time; its callers; deployed versions with first/last seen, error rate and p95; and error groups with " +
-				"their newest message and trace id. Good first call. Defaults to the service under investigation.",
+				"their newest message and trace id. Good first call. Defaults to the service under investigation." +
+				trafficShapeToolNote,
 			properties: withTimeProps(map[string]any{
 				"service":   map[string]any{"type": "string", "description": "Another service to look at instead (its name in resource.service.name)."},
 				"namespace": map[string]any{"type": "string", "description": "That service's namespace (resource.service.namespace). Omitted, it is the investigated service's namespace when service is the investigated service, else any namespace."},
@@ -39,7 +40,8 @@ func apmInvestigationTools() []investigationTool {
 			description: "Exact numbers for one endpoint of the service (a server span name such as \"GET /v1/users/:id\", " +
 				"or a consumer span name), from every span: rate, errors, p50/p95/p99, callers, downstream calls with " +
 				"their share of the endpoint's time, versions, error groups, and the span summary (which spans each " +
-				"request runs, how many, how long). Take endpoint names from service_overview.",
+				"request runs, how many, how long). Take endpoint names from service_overview." +
+				trafficShapeToolNote,
 			properties: withTimeProps(map[string]any{
 				"endpoint":  map[string]any{"type": "string", "description": "The endpoint's span name, exactly."},
 				"kind":      map[string]any{"type": "string", "enum": []string{"server", "consumer"}, "description": "server (default) or consumer."},
@@ -120,8 +122,9 @@ func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.Ra
 		return "", err
 	}
 	ns, svc := inv.serviceArg(args)
+	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc}, start, end)
 	resp := inv.app.requestDetail(ctx, api, inv.app.serviceSelectors(ns, svc), svc, "service", true, start, end, log.DefaultLogger)
-	return formatRequestDetail("Service "+svc, resp, start, end), nil
+	return withTrafficShape(formatRequestDetail("Service "+svc, resp, start, end), shape()), nil
 }
 
 func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
@@ -149,8 +152,9 @@ func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.Raw
 		return "", err
 	}
 	ns, svc := inv.serviceArg(args.apmServiceArgs)
+	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc, endpoint: args.Endpoint, kind: kind}, start, end)
 	resp := inv.app.requestDetail(ctx, api, inv.app.endpointSelectors(ns, svc, args.Endpoint, kind), args.Endpoint, kind, false, start, end, log.DefaultLogger)
-	return formatRequestDetail(fmt.Sprintf("Endpoint %q of %s", args.Endpoint, svc), resp, start, end), nil
+	return withTrafficShape(formatRequestDetail(fmt.Sprintf("Endpoint %q of %s", args.Endpoint, svc), resp, start, end), shape()), nil
 }
 
 func runDependencyDetailTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {

@@ -28,6 +28,8 @@ import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpo
 import { formatMs } from './endpoint/format';
 import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
+import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
+import { useWeekComparison } from './endpoint/weekComparison';
 
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
@@ -76,6 +78,11 @@ function EndpointDetail() {
     [namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus],
     { skip: !name || !tracesUid }
   );
+  const shape = useTrafficShape(
+    { namespace, service, name, kind, fromMs, toMs, tracesUid, environment: envFilter },
+    !name
+  );
+  const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
   const explain = useMemo(
@@ -88,8 +95,11 @@ function EndpointDetail() {
     [namespace, service, envFilter, kind, name]
   );
   const summaryScene = useMemo(
-    () => (tracesUid && name ? withExplain(buildSummaryScene({ sel, tracesUid, service, from, to }), explain) : null),
-    [sel, tracesUid, service, name, from, to, explain]
+    () =>
+      tracesUid && name && week.ready
+        ? withExplain(buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison }), explain)
+        : null,
+    [sel, tracesUid, service, name, from, to, week, explain]
   );
   const versionScene = useMemo(
     () => (tracesUid && name ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),
@@ -173,10 +183,13 @@ function EndpointDetail() {
             </>
           ) : null}
         </div>
+        <WeekChange shape={shape.data} />
 
         <Section title="Endpoint summary" icon="chart-line">
           {summaryScene && <summaryScene.Component model={summaryScene} />}
         </Section>
+
+        <TrafficShapeSections shape={shape} />
 
         <Section title="Dependencies" icon="sitemap">
           {!d && <SectionLoading loading={detail.loading} />}

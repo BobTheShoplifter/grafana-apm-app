@@ -25,6 +25,8 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatMs } from '../../endpoint/format';
+import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
+import { useWeekComparison } from '../../endpoint/weekComparison';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
 import { withExplain } from '../../../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../../../components/Profiles/CodeHotspots';
@@ -59,6 +61,8 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     [namespace, service, fromMs, toMs, tracesUid, traceStatus],
     { skip: !tracesUid }
   );
+  const shape = useTrafficShape({ namespace, service, fromMs, toMs, tracesUid, environment });
+  const week = useWeekComparison({ namespace, service, environment });
 
   const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
   const input = useMemo(
@@ -70,8 +74,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     [namespace, service, environment]
   );
   const summaryScene = useMemo(
-    () => (tracesUid ? withExplain(buildSummaryScene(input), explain) : null),
-    [input, tracesUid, explain]
+    () =>
+      tracesUid && week.ready
+        ? withExplain(buildSummaryScene({ ...input, comparison: week.comparison }), explain)
+        : null,
+    [input, tracesUid, week, explain]
   );
   const topScene = useMemo(
     () => (tracesUid ? withExplain(buildTopEndpointsScene(input), explain) : null),
@@ -117,8 +124,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
             <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
           </div>
         )}
+        <WeekChange shape={shape.data} />
         {summaryScene && <summaryScene.Component model={summaryScene} />}
       </Section>
+
+      <TrafficShapeSections shape={shape} />
 
       <Section title="Endpoints" icon="list-ul">
         {topScene && <topScene.Component model={topScene} />}
