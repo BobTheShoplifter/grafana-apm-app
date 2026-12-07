@@ -82,9 +82,15 @@ export function VersionsTable({
 export function DownstreamTable({
   peers,
   onOpenDependency,
+  callShares,
 }: {
   peers: EndpointPeer[];
   onOpenDependency?: (address: string) => void;
+  /**
+   * Span metrics: each share is of all the time the service spends in calls out, background
+   * jobs included, and calls per request are unknown.
+   */
+  callShares?: boolean;
 }) {
   const styles = useStyles2(getStyles);
   if (peers.length === 0) {
@@ -96,11 +102,20 @@ export function DownstreamTable({
         <tr>
           <th>Calls to</th>
           <th>Type</th>
-          <th className={styles.num}>Calls/request</th>
+          {!callShares && <th className={styles.num}>Calls/request</th>}
           <th className={styles.num}>Rate</th>
           <th className={styles.num}>Error rate</th>
           <th className={styles.num}>p95</th>
-          <th className={styles.shareCol}>% of endpoint time</th>
+          {callShares ? (
+            <th
+              className={styles.shareCol}
+              title="Span metrics cannot tell which calls happen inside requests: this is each host's share of all the time the service spends in calls out."
+            >
+              Share of call time, incl. background jobs
+            </th>
+          ) : (
+            <th className={styles.shareCol}>% of endpoint time</th>
+          )}
         </tr>
       </thead>
       <tbody>
@@ -110,7 +125,7 @@ export function DownstreamTable({
             <tr key={p.key} className={open ? styles.clickable : undefined} onClick={open}>
               <td className={open ? styles.link : undefined}>{p.name}</td>
               <td>{p.type}</td>
-              <td className={styles.num}>{p.perRequest.toFixed(2)}</td>
+              {!callShares && <td className={styles.num}>{p.perRequest.toFixed(2)}</td>}
               <td className={styles.num}>{formatRate(p.rate)}</td>
               <td className={p.errorRate > 0 ? styles.numError : styles.num}>{formatErrorRate(p.errorRate)}</td>
               <td className={styles.num}>{formatMs(p.p95Ms)}</td>

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { useStyles2, Combobox } from '@grafana/ui';
+import { Button, Combobox, useStyles2 } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import {
@@ -13,7 +13,12 @@ import {
 import { sanitizeLabelValue } from '../../utils/sanitize';
 import { useTimeRange } from '../../utils/timeRange';
 import { useSceneTimeSync } from '../../utils/useSceneTimeSync';
-import { FALLBACK_PROFILE_TYPES, PYROSCOPE_DS_TYPE, useProfileTypes } from '../../components/Profiles/profileTypes';
+import {
+  FALLBACK_PROFILE_TYPES,
+  PYROSCOPE_DS_TYPE,
+  nativeWorkHint,
+  useProfileTypes,
+} from '../../components/Profiles/profileTypes';
 
 interface ProfilingTabProps {
   service: string;
@@ -54,6 +59,13 @@ export function ProfilingTab({ service, pyroscopeUid, serviceNameLabel = 'servic
     value: profileType,
     setValue: setProfileType,
   } = useProfileTypes(pyroscopeUid, `{${serviceNameLabel}="${sanitizeLabelValue(service)}"}`, fromMs, toMs);
+
+  const processCpu = profileType.startsWith('wall:')
+    ? nativeWorkHint(
+        profileTypes.map((o) => o.value),
+        profileType
+      )
+    : null;
 
   const scene = useMemo(() => {
     const timeRange = new SceneTimeRange({
@@ -128,6 +140,15 @@ export function ProfilingTab({ service, pyroscopeUid, serviceNameLabel = 'servic
           onChange={(v) => setProfileType(v?.value ?? FALLBACK_PROFILE_TYPES[0].value)}
           width={32}
         />
+        {processCpu && (
+          <span className={styles.label}>
+            A wall profile shows native work as one frame (&quot;:Non JS threads activity&quot;);{' '}
+            <Button size="sm" variant="secondary" fill="text" onClick={() => setProfileType(processCpu)}>
+              process_cpu
+            </Button>{' '}
+            breaks it down.
+          </span>
+        )}
       </div>
       <div className={styles.sceneWrapper}>
         <scene.Component model={scene} />

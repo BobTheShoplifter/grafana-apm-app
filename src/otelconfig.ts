@@ -27,7 +27,6 @@ export const otel = {
     dbOperation: 'db_operation',
     deploymentEnv: 'k8s_cluster_name',
     sdkLanguage: 'telemetry_sdk_language',
-    serviceVersion: 'service_version',
     le: 'le',
     // Service-graph specific
     client: 'client',

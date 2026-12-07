@@ -81,7 +81,8 @@ export function ChangeFlagsView({
     data.deployChecked && deploy && `before ${deployName(deploy)}`,
   ].filter(Boolean);
   const missing = data.incomplete ?? [];
-  if (data.flags.length === 0 && compared.length === 0 && missing.length === 0) {
+  const notes = changeNotes(data);
+  if (data.flags.length === 0 && compared.length === 0 && missing.length === 0 && notes.length === 0) {
     return null;
   }
   return (
@@ -123,8 +124,27 @@ export function ChangeFlagsView({
         </button>
       )}
       {missing.length > 0 && <span className={styles.note}>Could not check: {missing.join(', ')}.</span>}
+      {notes.map((n) => (
+        <span key={n} className={styles.note}>
+          {n}
+        </span>
+      ))}
     </div>
   );
+}
+
+/** What the window could not be compared with, and why. Pure, for tests. */
+export function changeNotes(data: ServiceChangesResponse): string[] {
+  const out: string[] = [];
+  if (data.lastWeekPartial) {
+    out.push(
+      `Not compared with last week: span metrics cover only ${Math.round((data.lastWeekCoverage ?? 0) * 100)}% of those hours.`
+    );
+  }
+  if (data.errorTypesChecked && data.errorTypesWindow) {
+    out.push(`New error types checked over ${data.errorTypesWindow} (they need the traces before).`);
+  }
+  return out;
 }
 
 /** The flag's title, with the deploy's time when it is relative to one. */

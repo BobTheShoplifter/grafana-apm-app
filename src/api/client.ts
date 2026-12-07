@@ -1,6 +1,7 @@
 import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
+import type { LatencyDistribution } from './trafficShape';
 import { errorText } from '../utils/errorText';
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
@@ -1532,6 +1533,36 @@ export interface EndpointStatusErrors {
   buckets: number[];
 }
 
+/** One series of a long-window chart: a value per timeline bucket, null without data. */
+export interface ChartSeries {
+  name: string;
+  values: Array<number | null>;
+}
+
+/** A span-metric answer per bucket: the charts of a long window. */
+export interface SpanMetricsTimeline {
+  /** Bucket starts (ms) and lengths (s): whole steps, and partial ones at the window's ends. */
+  times: number[];
+  seconds: number[];
+  /** Requests that did not fail, and failed ones, per second. */
+  requests: number[];
+  errors: number[];
+  /** p50 to p99 in ms, named "0.5" to "0.99". */
+  latency: ChartSeries[];
+  /** Failed requests per second by HTTP status code, from statusCodesFrom on. */
+  errorsByStatus: ChartSeries[];
+  /** Seconds spent in calls out per bucket by peer: the whole service, background jobs included. */
+  callTime: ChartSeries[];
+  versionRequests: ChartSeries[];
+  versionErrors: ChartSeries[];
+  /** ms. */
+  versionP95: ChartSeries[];
+  topRequests?: ChartSeries[];
+  /** ms. */
+  topP95?: ChartSeries[];
+  topErrors?: ChartSeries[];
+}
+
 export interface EndpointDetailResponse {
   /** 'traceql' when the numbers are there; `source` says where they come from. */
   mode: 'traceql' | 'unavailable';
@@ -1576,6 +1607,14 @@ export interface EndpointDetailResponse {
   statusCodesFrom?: number;
   /** Span metrics: the latency histogram's highest bucket; a percentile at it is at least this. */
   latencyCapMs?: number;
+  /**
+   * Span metrics: each downstream's timeShare is its share of all the service's call time
+   * (background jobs included) and perRequest is unknown.
+   */
+  callShares?: boolean;
+  /** Span metrics: the window's latency distribution and its charts. */
+  latency?: LatencyDistribution;
+  timeline?: SpanMetricsTimeline;
 }
 
 export interface ServiceEndpointRow {

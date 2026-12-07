@@ -248,7 +248,10 @@ paths:
       description: >
         Without name, every request the service answers; with name, one endpoint. Pods and the
         distribution count every request span (TraceQL metrics); the week comparison reads span
-        metrics for both weeks.
+        metrics for both weeks. For a window longer than 6 hours the pods cover its last 24 hours
+        of traces (`podsFrom`, `podsTo`), the distribution is left out (the overview's `latency`
+        has it from span metrics), and the week comparison reads the overview's span-metric
+        answers.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -281,7 +284,9 @@ paths:
         with minimum traffic and absolute deltas. Requests, errors and latency come from span metrics (every request);
         deploys (a service.version first serving, or a new ReplicaSet when spans carry no version) and error types come
         from Tempo when tracesUid is given. A partial answer lists the missing comparisons in `incomplete` and is not
-        cached.
+        cached. Last week is not compared when span metrics cover clearly less of its hours than of these
+        (`lastWeekPartial`, `lastWeekCoverage`). For a window longer than 6 hours deploys come from the versions in span
+        metrics, and new error types are looked for in its last 24 hours (`errorTypesWindow`).
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -303,8 +308,9 @@ paths:
       tags: [experimental]
       summary: One deploy of a service, before against after.
       description: >-
-        The deploy time is when the version first served a request (TraceQL metrics by service.version, up to 7 days
-        back). Requests, error rate, p50/p95/p99 and per-endpoint changes compare equally long windows before and after
+        The deploy time is when the version first served a request, up to 7 days back: from span metrics by the hour
+        when they carry the version from before it, refined with TraceQL metrics, else from TraceQL metrics by
+        service.version (every Tempo range kept under its 168h limit). Requests, error rate, p50/p95/p99 and per-endpoint changes compare equally long windows before and after
         it (span metrics); error types new after the deploy come from Tempo. `mode` is `unavailable` with a `note` when
         the version cannot be compared (not found, already running when the traces begin, deployed minutes ago).
       parameters:
@@ -1018,7 +1024,8 @@ paths:
         Pyroscope datasource (through Grafana's datasource proxy). Values are in the profile
         type's sample unit (`unit`, nanoseconds for CPU and wall time). A profile covers whole
         processes, not single requests. Without a Pyroscope datasource the answer is empty with
-        `available: false`.
+        `available: false`. For a window longer than 6 hours the profiles cover its last 24 hours
+        (`from`, `to` in Unix ms).
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -1451,6 +1458,20 @@ components:
               buckets: { type: array, items: { type: number }, description: Per metricsStepMs. }
         statusCodesFrom: { type: integer, format: int64, description: Like versionsFrom, for errorsByStatus. }
         latencyCapMs: { type: number, description: "Span metrics: the latency histogram's highest bucket; a percentile at this value is at least this." }
+        callShares:
+          type: boolean
+          description: >-
+            Span metrics: each downstream's timeShare is its share of all the time the service spends in calls out,
+            background jobs included, and perRequest is unknown.
+        latency:
+          type: object
+          description: "Span metrics: the window's latency distribution (buckets, total, p50Ms/p95Ms/p99Ms, overflow past overflowMs)."
+        timeline:
+          type: object
+          description: >-
+            Span metrics: the charts per bucket (times, seconds; requests, errors per second; latency, errorsByStatus,
+            callTime, versionRequests, versionErrors, versionP95, topRequests, topP95, topErrors as named series), so
+            the page draws them without queries of its own.
     ProfileFunction:
       type: object
       properties:

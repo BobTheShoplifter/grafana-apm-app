@@ -60,6 +60,37 @@ export function preferredProfileType(ids: string[]): string {
   return ids.find((id) => /^(process_cpu|cpu|wall):/.test(id)) ?? ids[0];
 }
 
+/**
+ * Frames in which a runtime's own profile lumps native work together: Node's wall profile puts
+ * all native-thread CPU in ":Non JS threads activity", and GC in "(garbage collector)".
+ */
+const NATIVE_WORK_FRAMES = /Non JS threads activity|\(garbage collector\)/i;
+
+/** The eBPF CPU profile, which breaks native work down (GC, thread-pool work, kernel). */
+export const PROCESS_CPU_PREFIX = 'process_cpu:';
+
+/**
+ * The process_cpu profile type to suggest: when the shown profile is not it, the service has
+ * it, and (with frames given) the shown profile has a native-work frame. Null otherwise. Pure.
+ */
+export function nativeWorkHint(
+  profileTypes: string[],
+  current: string,
+  frames?: Array<{ name: string }>
+): string | null {
+  if (current.startsWith(PROCESS_CPU_PREFIX)) {
+    return null;
+  }
+  const processCpu = profileTypes.find((id) => id.startsWith(PROCESS_CPU_PREFIX));
+  if (!processCpu) {
+    return null;
+  }
+  if (frames && !frames.some((f) => NATIVE_WORK_FRAMES.test(f.name))) {
+    return null;
+  }
+  return processCpu;
+}
+
 /** The sample unit of a profile type: "nanoseconds", "bytes" or "count". */
 export function profileUnit(id: string): string {
   return id.split(':')[2] ?? '';

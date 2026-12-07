@@ -25,7 +25,12 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatLatency } from '../../endpoint/format';
-import { isLongRange, spanMetricsNote, topEndpointNames, useSpanMetricsCharts } from '../../endpoint/longRange';
+import { isLongRange, spanMetricsNote } from '../../endpoint/longRange';
+import {
+  buildLongSummaryScene,
+  buildLongTopEndpointsScene,
+  buildLongVersionScene,
+} from '../../endpoint/longRangeScene';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
 import { useWeekComparison } from '../../endpoint/weekComparison';
 import { useDeployMarkers } from '../../endpoint/deployMarkers';
@@ -80,50 +85,62 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const week = useWeekComparison({ namespace, service, environment });
 
   const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
-  // Over a long window the charts read span metrics, like the numbers (longRange.ts).
-  const long = isLongRange(fromMs, toMs);
-  const spanMetrics = useSpanMetricsCharts({ namespace, service, environment });
-  const chartsReady = !long || spanMetrics.ready;
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const input = useMemo(
-    () => ({
-      sel,
-      tracesUid,
-      service,
-      from,
-      to,
-      subject: 'the service',
-      spanMetrics: long ? spanMetrics.charts : undefined,
-      windowMs,
-    }),
-    [sel, tracesUid, service, from, to, long, spanMetrics.charts, windowMs]
+    () => ({ sel, tracesUid, service, from, to, subject: 'the service', windowMs }),
+    [sel, tracesUid, service, from, to, windowMs]
   );
+  // Over a long window the charts are drawn from the overview's span-metric timeline, with no
+  // queries of their own; until it answers there are none. Without span metrics they stay on
+  // TraceQL.
+  const long = isLongRange(fromMs, toMs);
+  const od = overview.data;
+  const timeline = long && od?.source === 'spanmetrics' ? od.timeline : undefined;
+  const longInput = useMemo(
+    () =>
+      timeline
+        ? {
+            timeline,
+            service,
+            from,
+            to,
+            subject: 'the service',
+            statusCodesFrom: od?.statusCodesFrom,
+            versionsFrom: od?.versionsFrom,
+          }
+        : undefined,
+    [timeline, service, from, to, od?.statusCodesFrom, od?.versionsFrom]
+  );
+  const waitForOverview = long && !od;
   const explain = useMemo(
     () => ({ namespace, service, environment, page: `service "${service}"` }),
     [namespace, service, environment]
   );
   const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
-  const summaryScene = useMemo(
-    () =>
-      tracesUid && week.ready && chartsReady
-        ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain)
-        : null,
-    [input, tracesUid, week, chartsReady, explain, mark]
-  );
-  // Over span metrics the top-endpoint charts show the endpoints the table ranks first.
-  const rows = overview.data?.endpoints;
-  const topKey = input.spanMetrics && rows ? JSON.stringify(topEndpointNames(rows)) : '';
-  const topScene = useMemo(() => {
-    if (!tracesUid || !chartsReady || (input.spanMetrics && !topKey)) {
+  const summaryScene = useMemo(() => {
+    if (!tracesUid || waitForOverview) {
       return null;
     }
-    const top = topKey ? JSON.parse(topKey) : undefined;
-    return withExplain(mark(buildTopEndpointsScene(input, top)), explain);
-  }, [input, tracesUid, chartsReady, topKey, explain, mark]);
-  const versionScene = useMemo(
-    () => (tracesUid && chartsReady ? withExplain(mark(buildVersionScene(input)), explain) : null),
-    [input, tracesUid, chartsReady, explain, mark]
-  );
+    if (longInput) {
+      return withExplain(mark(buildLongSummaryScene(longInput)), explain);
+    }
+    return week.ready ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain) : null;
+  }, [input, longInput, waitForOverview, tracesUid, week, explain, mark]);
+  const topScene = useMemo(() => {
+    if (!tracesUid || waitForOverview) {
+      return null;
+    }
+    return withExplain(
+      mark(longInput ? buildLongTopEndpointsScene(longInput) : buildTopEndpointsScene(input)),
+      explain
+    );
+  }, [input, longInput, waitForOverview, tracesUid, explain, mark]);
+  const versionScene = useMemo(() => {
+    if (!tracesUid || waitForOverview) {
+      return null;
+    }
+    return withExplain(mark(longInput ? buildLongVersionScene(longInput) : buildVersionScene(input)), explain);
+  }, [input, longInput, waitForOverview, tracesUid, explain, mark]);
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>
@@ -182,7 +199,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         {summaryScene && <summaryScene.Component model={summaryScene} />}
       </Section>
 
-      <TrafficShapeSections shape={shape} />
+      <TrafficShapeSections
+        shape={shape}
+        latency={long ? od?.latency : undefined}
+        latencyLoading={long && !od && overview.loading}
+      />
 
       <Section title="Endpoints" icon="list-ul" id={backendSectionId.endpoints}>
         {topScene && <topScene.Component model={topScene} />}
@@ -218,10 +239,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
               upstreams={d.upstreams}
               untracedRate={d.summary.untracedRate}
               downstreams={d.downstreams}
+              callShares={d.callShares}
               onOpenService={openService}
               onOpenDependency={openDependency}
             />
-            <DownstreamTable peers={d.downstreams} onOpenDependency={openDependency} />
+            <DownstreamTable peers={d.downstreams} onOpenDependency={openDependency} callShares={d.callShares} />
           </>
         ) : (
           loading

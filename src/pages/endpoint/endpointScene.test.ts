@@ -9,13 +9,13 @@ import {
   peerName,
   percentileName,
   rollingShareBuckets,
+  rollingShareFrames,
   rollingShareWindow,
   shareWindowNote,
   timeShareFrames,
   topSeries,
   traceQLString,
 } from './endpointScene';
-import { SPAN_METRIC_PEER_LABELS } from './longRange';
 import { formatMs, shortVersion, timeAgo } from './format';
 
 function frame(refId: string, labels: Record<string, string>, points: Array<[number, number]>): DataFrame {
@@ -177,24 +177,21 @@ describe('timeShareFrames', () => {
     expect(total).toBeCloseTo(100);
   });
 
+  it('without a total, shares the calls among themselves and has no self', () => {
+    const groups = new Map([
+      ['db', new Map(minutes([3, 3]))],
+      ['http', new Map(minutes([1, 1]))],
+    ]);
+    const out = rollingShareFrames([0, MIN], null, groups, MIN);
+    expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['db', 'http']);
+    expect(values(out[0])).toEqual([75, 75]);
+    expect(values(out[1])).toEqual([25, 25]);
+  });
+
   it('returns only the service when there are no calls', () => {
     const out = timeShareFrames([frame('A', {}, [[1000, 2]])], 'api');
     expect(out).toHaveLength(1);
     expect(values(out[0])).toEqual([100]);
-  });
-
-  it('reads span metrics peer labels, and a marked peer without any labels', () => {
-    const frames = [
-      frame('A', {}, [[1000, 10]]),
-      frame('B', { db_system: 'mysql', server_address: 'db1', apm_peer: '1' }, [[1000, 3]]),
-      frame('B', { apm_peer: '1' }, [[1000, 2]]),
-    ];
-    const out = timeShareFrames(frames, 'api', SPAN_METRIC_PEER_LABELS);
-    expect(out.map((f) => [f.fields[1].config.displayName, values(f)[0]])).toEqual([
-      ['api', 50],
-      ['mysql · db1', 30],
-      ['unknown host', 20],
-    ]);
   });
 });
 

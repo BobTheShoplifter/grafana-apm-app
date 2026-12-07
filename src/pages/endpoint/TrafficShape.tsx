@@ -2,7 +2,13 @@ import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Alert, useStyles2 } from '@grafana/ui';
-import { TrafficShapeParams, TrafficShapeResponse, WeekOverWeek, getTrafficShape } from '../../api/trafficShape';
+import {
+  LatencyDistribution,
+  TrafficShapeParams,
+  TrafficShapeResponse,
+  WeekOverWeek,
+  getTrafficShape,
+} from '../../api/trafficShape';
 import { useFetch } from '../../utils/useFetch';
 import { LatencyHistogram } from './LatencyHistogram';
 import { PodsTable, outlierSummary } from './PodsTable';
@@ -76,10 +82,24 @@ export function WeekChange({ shape }: { shape: TrafficShapeResponse | null }) {
   );
 }
 
-/** The latency distribution and the pods, as two sections of a service or endpoint page. */
-export function TrafficShapeSections({ shape }: { shape: TrafficShapeFetch }) {
+/**
+ * The latency distribution and the pods, as two sections of a service or endpoint page. Over a
+ * long window `latency` is the overview's distribution from span metrics (every request in the
+ * window), and the pods cover the traces of its last 24 hours.
+ */
+export function TrafficShapeSections({
+  shape,
+  latency,
+  latencyLoading,
+}: {
+  shape: TrafficShapeFetch;
+  latency?: LatencyDistribution;
+  latencyLoading?: boolean;
+}) {
   const styles = useStyles2(getStyles);
   const d = shape.data;
+  const podsHours = d?.podsFrom && d.podsTo ? Math.round((d.podsTo - d.podsFrom) / 3600_000) : 0;
+  const podsWindow = podsHours ? ` (last ${podsHours} h of traces)` : '';
   const loading = <SectionLoading loading={shape.loading} />;
   const missing = (d?.incomplete ?? []).filter((s) => s !== 'last week');
   const summary = d ? outlierSummary(d.pods) : null;
@@ -105,9 +125,26 @@ export function TrafficShapeSections({ shape }: { shape: TrafficShapeFetch }) {
     <>
       <Section title="Latency distribution" icon="graph-bar">
         {problems}
-        {d ? d.mode === 'traceql' && <LatencyHistogram distribution={d.latency} /> : loading}
+        {latency ? (
+          <LatencyHistogram distribution={latency} fromSpanMetrics />
+        ) : latencyLoading ? (
+          <SectionLoading loading />
+        ) : d ? (
+          d.mode === 'traceql' && (
+            <LatencyHistogram
+              distribution={d.latency}
+              part={podsHours ? `the last ${podsHours} h of traces` : undefined}
+            />
+          )
+        ) : (
+          loading
+        )}
       </Section>
-      <Section title="Pods" icon="cube" right={summary ? <span className={styles.flag}>{summary}</span> : undefined}>
+      <Section
+        title={`Pods${podsWindow}`}
+        icon="cube"
+        right={summary ? <span className={styles.flag}>{summary}</span> : undefined}
+      >
         {d ? d.mode === 'traceql' && <PodsTable pods={d.pods} /> : loading}
       </Section>
     </>

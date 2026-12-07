@@ -1,28 +1,35 @@
-import { SceneQueryRunner, sceneGraph } from '@grafana/scenes';
-import { EndpointDetailResponse, ServiceEndpointRow } from '../../api/client';
-import { buildSummaryScene, buildTopEndpointsScene, buildVersionScene, serviceSelectors } from './endpointScene';
+import { SceneDataNode, SceneQueryRunner, sceneGraph } from '@grafana/scenes';
+import { EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
+import { LONG_RANGE_MS, chartFrames, isLongRange, partOfWindow, spanMetricsNote, stepName } from './longRange';
 import {
-  LONG_RANGE_MS,
-  SpanMetricsCharts,
-  isLongRange,
-  longRangeSummaryQueries,
-  longRangeTopEndpointQueries,
-  longRangeVersionQueries,
-  spanMetricsNote,
-  topEndpointNames,
-} from './longRange';
+  buildLongSummaryScene,
+  buildLongTopEndpointsScene,
+  buildLongVersionScene,
+  callShareFrames,
+  sinceNote,
+} from './longRangeScene';
 import { formatLatency } from './format';
 
-const charts: SpanMetricsCharts = {
-  metricsUid: 'mimir',
-  calls: 'traces_spanmetrics_calls_total',
-  buckets: 'traces_spanmetrics_latency_bucket',
-  sums: 'traces_spanmetrics_latency_sum',
-  toSeconds: '',
-  requests: 'service_name="api", span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"',
-  serviceRequests: 'service_name="api", span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"',
-  callsOut: 'service_name="api", span_kind=~"SPAN_KIND_CLIENT|SPAN_KIND_PRODUCER"',
-  endpoint: false,
+const H = 3600_000;
+
+/** A 4-bucket timeline: a short head part and three whole 3-hour steps. */
+const timeline: SpanMetricsTimeline = {
+  times: [0, H, 4 * H, 7 * H],
+  seconds: [3600, 10800, 10800, 10800],
+  requests: [2, 2, 3, 2],
+  errors: [0, 0.1, 0, 0],
+  latency: [{ name: '0.5', values: [10, 12, null, 11] }],
+  errorsByStatus: [{ name: '500', values: [0, 0.1, 0, 0] }],
+  callTime: [
+    { name: 'mysql · db1', values: [30, 90, 90, 90] },
+    { name: 'api.example.com', values: [10, 30, 30, 30] },
+  ],
+  versionRequests: [{ name: '2.0.0', values: [0, 2, 3, 2] }],
+  versionErrors: [{ name: '2.0.0', values: [0, 0.1, 0, 0] }],
+  versionP95: [{ name: '2.0.0', values: [null, 30, 31, 29] }],
+  topRequests: [{ name: 'GET /a', values: [2, 2, 3, 2] }],
+  topP95: [{ name: 'GET /a', values: [20, 21, 22, 20] }],
+  topErrors: [],
 };
 
 describe('long windows', () => {
@@ -31,76 +38,37 @@ describe('long windows', () => {
     expect(isLongRange(0, LONG_RANGE_MS + 1000)).toBe(true);
   });
 
-  it('asks span metrics the questions the TraceQL charts ask', () => {
-    const q = longRangeSummaryQueries(charts);
-    expect(q.requests.map((x) => x.expr)).toEqual([
-      `sum(rate(traces_spanmetrics_calls_total{${charts.requests}, status_code!="STATUS_CODE_ERROR"}[$__rate_interval]))`,
-      `label_replace(sum(rate(traces_spanmetrics_calls_total{${charts.requests}, status_code="STATUS_CODE_ERROR"}[$__rate_interval])), "status", "error", "", "")`,
-    ]);
-    expect(q.errorsByCode[0].expr).toContain('sum by (http_response_status_code)');
-    expect(q.latency.map((x) => x.expr.match(/"p", "([\d.]+)"/)?.[1])).toEqual(['0.5', '0.75', '0.9', '0.95', '0.99']);
-    expect(q.latency[0].expr).toContain('histogram_quantile(0.5, sum by (le) (rate(traces_spanmetrics_latency_bucket{');
-    // Time in calls out by peer against all request time, both from the duration sums.
-    expect(q.share[0].expr).toBe(
-      `sum(rate(traces_spanmetrics_latency_sum{${charts.serviceRequests}}[$__rate_interval]))`
-    );
-    expect(q.share[1].expr).toBe(
-      `label_replace(sum by (db_system, server_address, messaging_system) (rate(traces_spanmetrics_latency_sum{${charts.callsOut}}[$__rate_interval])), "apm_peer", "1", "", "")`
-    );
-    expect(q.requests.every((x) => x.range && !x.instant)).toBe(true);
-    const ms = longRangeSummaryQueries({ ...charts, toSeconds: ' / 1000' });
-    expect(ms.latency[0].expr).toContain(')) / 1000, "p"');
-    expect(longRangeVersionQueries(charts).p95[0].expr).toContain('sum by (service_version, le)');
+  it('turns chart series into frames, gaps kept, values scaled', () => {
+    const [f] = chartFrames(timeline.times, timeline.latency, 0.001, (n) => `p${Number(n) * 100}`);
+    expect(f.fields[1].config.displayName).toBe('p50');
+    expect(f.fields[1].values).toEqual([0.01, 0.012, null, 0.011]);
+    expect(f.fields[0].values).toEqual(timeline.times);
   });
 
-  it('charts only the endpoints the table ranks first, names escaped', () => {
-    const q = longRangeTopEndpointQueries(charts, { requests: ['GET /a.b', 'x|y'], slowest: ['GET /"q"'], errors: [] });
-    expect(q.requests[0].expr).toContain('span_name=~"GET /a\\\\.b|x\\\\|y"');
-    expect(q.p95[0].expr).toContain('span_name=~"GET /\\"q\\""');
-    expect(q.errors[0].expr).toContain('span_name=~""');
+  it('shares the call time among the peers, with no self', () => {
+    const out = callShareFrames(timeline);
+    expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['mysql · db1', 'api.example.com']);
+    expect(out[0].fields[1].values).toEqual([75, 75, 75, 75]);
   });
 
-  it('picks the top endpoints from the table', () => {
-    const row = (name: string, requests: number, p95Ms: number, errors: number): ServiceEndpointRow => ({
-      name,
-      kind: 'server',
-      requests,
-      rate: 0,
-      errors,
-      errorRate: 0,
-      p50Ms: 0,
-      p95Ms,
-      p99Ms: 0,
-      totalSec: 0,
-    });
-    const top = topEndpointNames([row('a', 10, 5, 0), row('b', 30, 1, 2), row('c', 20, 9, 1)], 2);
-    expect(top).toEqual({ requests: ['b', 'c'], slowest: ['c', 'a'], errors: ['b', 'c'] });
-  });
-
-  it('sends a long window to the metrics datasource only', () => {
-    const input = { sel: serviceSelectors('', 'api'), tracesUid: 'tempo', service: 'api', from: 'now-7d', to: 'now' };
-    const datasources = (scene: Parameters<typeof sceneGraph.findAllObjects>[0]) =>
-      sceneGraph
-        .findAllObjects(scene, (o) => o instanceof SceneQueryRunner)
-        .map((r) => (r as SceneQueryRunner).state.datasource?.type);
-    const top = { requests: ['a'], slowest: ['a'], errors: [] };
+  it('draws the charts from the timeline, with no queries', () => {
+    const input = { timeline, service: 'api', from: 'now-7d', to: 'now', statusCodesFrom: 4 * H, versionsFrom: H };
     for (const scene of [
-      buildSummaryScene({ ...input, spanMetrics: charts, windowMs: 7 * 86400_000 }),
-      buildVersionScene({ ...input, spanMetrics: charts }),
-      buildTopEndpointsScene({ ...input, spanMetrics: charts }, top),
+      buildLongSummaryScene(input),
+      buildLongVersionScene(input),
+      buildLongTopEndpointsScene(input),
     ]) {
-      const types = datasources(scene);
-      expect(types.length).toBeGreaterThan(0);
-      expect(types.every((t) => t === 'prometheus')).toBe(true);
+      expect(sceneGraph.findAllObjects(scene, (o) => o instanceof SceneQueryRunner)).toHaveLength(0);
+      expect(sceneGraph.findAllObjects(scene, (o) => o instanceof SceneDataNode).length).toBeGreaterThan(0);
     }
-    // A short window stays on Tempo.
-    expect(datasources(buildSummaryScene(input)).every((t) => t === 'tempo')).toBe(true);
+    expect(sinceNote(undefined)).toBe('');
+    expect(sinceNote(4 * H)).toMatch(/^ \(since .+\)$/);
   });
 });
 
 describe('spanMetricsNote', () => {
-  const base = { mode: 'traceql', source: 'spanmetrics', metricsStepMs: 3600_000 } as EndpointDetailResponse;
-  const day = 86400_000;
+  const base = { mode: 'traceql', source: 'spanmetrics', metricsStepMs: H } as EndpointDetailResponse;
+  const day = 24 * H;
   const to = 30 * day;
 
   it('says nothing for TraceQL answers', () => {
@@ -110,13 +78,13 @@ describe('spanMetricsNote', () => {
 
   it('names the resolution and the part the traces cover', () => {
     expect(spanMetricsNote({ ...base, traceFrom: to - day, traceTo: to }, to - 7 * day)).toBe(
-      'From span metrics (every request, hourly totals). Traces: last 24 h.'
+      'From span metrics (every request, hourly totals). Pods and traces: last 24 h.'
     );
     expect(
       spanMetricsNote(
         {
           ...base,
-          metricsStepMs: day,
+          metricsStepMs: 3 * H,
           traceFrom: to - day,
           traceTo: to,
           traceSections: ['callers', 'calls out', 'error groups', 'span summary'],
@@ -124,17 +92,23 @@ describe('spanMetricsNote', () => {
         0
       )
     ).toBe(
-      'From span metrics (every request, daily totals). Callers, calls out, error details, span summary and traces: last 24 h.'
+      'From span metrics (every request, 3-hourly totals). Callers, calls out, error details, span summary, pods and traces: last 24 h.'
     );
   });
 
   it('says when the traces cover all of it, or none', () => {
-    expect(spanMetricsNote({ ...base, traceFrom: to - 12 * 3600_000, traceTo: to }, to - 12 * 3600_000)).toBe(
+    expect(spanMetricsNote({ ...base, traceFrom: to - 12 * H, traceTo: to }, to - 12 * H)).toBe(
       'From span metrics (every request, hourly totals).'
     );
     expect(spanMetricsNote(base, 0)).toBe(
-      'From span metrics (every request, hourly totals). Traces: none, traces are not kept this far back.'
+      'From span metrics (every request, hourly totals). Pods and traces: none, traces are not kept this far back.'
     );
+  });
+
+  it('names steps and parts of a window', () => {
+    expect([stepName(H), stepName(3 * H), stepName(24 * H)]).toEqual(['hourly', '3-hourly', 'daily']);
+    expect(partOfWindow(to - day, to, to - 7 * day)).toBe('last 24 h');
+    expect(partOfWindow(to - day, to, to - day)).toBeNull();
   });
 
   it('marks a percentile at the top latency bucket as a lower bound', () => {

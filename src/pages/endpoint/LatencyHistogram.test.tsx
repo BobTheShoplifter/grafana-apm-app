@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { LatencyBucket } from '../../api/trafficShape';
-import { LatencyHistogram, bucketLabel, bucketPosition } from './LatencyHistogram';
+import { LatencyHistogram, bucketLabel, bucketPosition, histogramCaption } from './LatencyHistogram';
 
 const buckets: LatencyBucket[] = [
   { leMs: 2, count: 10 },
@@ -47,5 +47,22 @@ describe('LatencyHistogram', () => {
   it('says when there is nothing to draw', () => {
     render(<LatencyHistogram distribution={{ buckets: [], total: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 }} />);
     expect(screen.getByText('No requests in this window.')).toBeTruthy();
+  });
+});
+
+describe('histogramCaption', () => {
+  const d = { buckets: [], total: 951_000, p50Ms: 0, p95Ms: 0, p99Ms: 0 };
+
+  it('never claims every request for part of a window', () => {
+    expect(histogramCaption(d)).toBe(`${(951_000).toLocaleString()} requests, every one in the window.`);
+    expect(histogramCaption({ ...d, total: 64_649 }, false, 'the last 24 h of traces')).toBe(
+      `${(64_649).toLocaleString()} requests in the last 24 h of traces.`
+    );
+  });
+
+  it('says the buckets are span metrics, and how many were past the last one', () => {
+    expect(histogramCaption({ ...d, overflow: 12, overflowMs: 4100 }, true)).toBe(
+      `${(951_000).toLocaleString()} requests, every one in the window, in span metrics' latency buckets. 12 took over 4.10s.`
+    );
   });
 });

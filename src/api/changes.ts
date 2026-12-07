@@ -70,6 +70,11 @@ export interface ServiceChangesResponse {
   deploy?: DeployEvent;
   deployChecked: boolean;
   errorTypesChecked: boolean;
+  /** Set when new error types were looked for in part of the window only ("the last 24 hours"). */
+  errorTypesWindow?: string;
+  /** Span metrics cover clearly less of last week's hours (lastWeekCoverage, 0..1): not compared. */
+  lastWeekPartial?: boolean;
+  lastWeekCoverage?: number;
   windows: ChangeWindowSummary[];
   /** Comparisons whose queries failed. */
   incomplete?: string[];

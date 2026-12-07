@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChangeFlag, ServiceChangesResponse, getServiceChanges } from '../../../api/changes';
-import { ChangeFlags, ChangeFlagsView, flagAction, flagTitle } from './ChangeFlags';
+import { ChangeFlags, ChangeFlagsView, changeNotes, flagAction, flagTitle } from './ChangeFlags';
 import { backendSectionId } from './changeLinks';
 
 jest.mock('../../../api/changes', () => ({
@@ -113,5 +113,37 @@ describe('ChangeFlags', () => {
       /^Errors up since 1\.42\.0 \(deployed (\w{3} \d+, )?\d\d:\d\d\)$/
     );
     expect(flagTitle(flag({}))).toBe('p95 is 3.1× last week');
+  });
+});
+
+describe('changeNotes', () => {
+  const base: ServiceChangesResponse = {
+    flags: [],
+    lastWeekChecked: false,
+    deployChecked: false,
+    errorTypesChecked: true,
+    windows: [],
+  };
+
+  it('says plainly what a long window could not compare', () => {
+    expect(
+      changeNotes({ ...base, lastWeekPartial: true, lastWeekCoverage: 0.08, errorTypesWindow: 'the last 24 hours' })
+    ).toEqual([
+      'Not compared with last week: span metrics cover only 8% of those hours.',
+      'New error types checked over the last 24 hours (they need the traces before).',
+    ]);
+    expect(changeNotes(base)).toEqual([]);
+  });
+
+  it('shows the notes on a window with nothing else to say', () => {
+    render(
+      <ChangeFlagsView
+        data={{ ...base, lastWeekPartial: true, lastWeekCoverage: 0.08 }}
+        loading={false}
+        error={null}
+        onCompare={() => {}}
+      />
+    );
+    expect(screen.getByText(/span metrics cover only 8% of those hours/)).toBeInTheDocument();
   });
 });

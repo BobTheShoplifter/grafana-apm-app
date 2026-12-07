@@ -39,6 +39,9 @@ export interface ProfileHotspotsResponse {
   functions: ProfileFunction[];
   /** Top functions by total time. */
   byTotal: ProfileFunction[];
+  /** Set when the profiles cover only this part of a long window (ms). */
+  from?: number;
+  to?: number;
 }
 
 export interface ProfileHotspotsOptions {

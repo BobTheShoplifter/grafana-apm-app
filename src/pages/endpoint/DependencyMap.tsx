@@ -21,6 +21,8 @@ interface Props {
   upstreams: EndpointPeer[];
   untracedRate: number;
   downstreams: EndpointPeer[];
+  /** Span metrics: timeShare is a share of all call time (background jobs too), perRequest unknown. */
+  callShares?: boolean;
   onOpenService?: (service: string) => void;
   onOpenDependency?: (address: string) => void;
 }
@@ -70,8 +72,12 @@ export function DependencyMap(props: Props) {
   const right: MapNode[] = props.downstreams.slice(0, MAX_NODES).map((d) => ({
     key: d.key,
     title: d.name,
-    subtitle: `${d.perRequest.toFixed(1)} calls/request · p95 ${formatMs(d.p95Ms)}`,
-    stats: `${formatRate(d.rate)} · ${formatErrorRate(d.errorRate)} err · ${Math.round(d.timeShare * 100)}% of time`,
+    subtitle: props.callShares
+      ? `p95 ${formatMs(d.p95Ms)}`
+      : `${d.perRequest.toFixed(1)} calls/request · p95 ${formatMs(d.p95Ms)}`,
+    stats: `${formatRate(d.rate)} · ${formatErrorRate(d.errorRate)} err · ${Math.round(d.timeShare * 100)}% of ${
+      props.callShares ? 'call time' : 'time'
+    }`,
     error: d.errorRate > 0,
     type: d.type,
     onClick: d.address && props.onOpenDependency ? () => props.onOpenDependency!(d.address!) : undefined,

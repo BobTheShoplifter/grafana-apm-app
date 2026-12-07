@@ -61,19 +61,6 @@ describe('weekComparisonQueries', () => {
     );
   });
 
-  it('has a last-week-only p95 for charts that are span metrics themselves', () => {
-    const q = weekComparisonQueries(base)!;
-    expect(q.latencyLastWeek).toContain('offset 7d');
-    expect(q.latencyLastWeek).toContain('"p95_last_week"');
-    expect(q.latencyLastWeek).not.toContain('"p95"');
-  });
-
-  it('matches the calls out of the service when given span kinds', () => {
-    expect(spanMetricsMatcher({ ...base, name: 'GET /a' }, ['SPAN_KIND_CLIENT', 'SPAN_KIND_PRODUCER'])).toBe(
-      'service_name="checkout", service_namespace="shop", span_kind=~"SPAN_KIND_CLIENT|SPAN_KIND_PRODUCER"'
-    );
-  });
-
   it('converts a millisecond histogram to seconds', () => {
     const q = weekComparisonQueries({ ...base, durationUnit: 'ms' })!;
     expect(q.latency.match(/\) \/ 1000, "apm_compare"/g)).toHaveLength(2);
@@ -93,11 +80,7 @@ describe('comparison series', () => {
       datasource: { uid: 'tempo-uid', type: 'tempo' },
       queries: [{ refId: 'A', query: '{} | rate()' }],
     });
-    addWeekComparison(
-      runner,
-      { metricsUid: 'mimir-uid', requests: 'REQ', latency: 'LAT', latencyLastWeek: 'LW' },
-      'latency'
-    );
+    addWeekComparison(runner, { metricsUid: 'mimir-uid', requests: 'REQ', latency: 'LAT' }, 'latency');
     expect(runner.state.datasource).toEqual({ type: 'mixed', uid: '-- Mixed --' });
     expect(runner.state.queries).toEqual([
       { refId: 'A', query: '{} | rate()', datasource: { uid: 'tempo-uid', type: 'tempo' } },

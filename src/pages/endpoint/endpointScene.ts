@@ -15,16 +15,6 @@ import { DashboardCursorSync, GraphDrawStyle, StackingMode } from '@grafana/sche
 import { map } from 'rxjs';
 import { traceDrawerData } from '../../components/TraceDrawer/traceDrawerData';
 import { EndpointKind } from '../../api/client';
-import { otel } from '../../otelconfig';
-import {
-  PEER_MARKER,
-  PromChartQuery,
-  SPAN_METRIC_PEER_LABELS,
-  SpanMetricsCharts,
-  longRangeSummaryQueries,
-  longRangeTopEndpointQueries,
-  longRangeVersionQueries,
-} from './longRange';
 import {
   LATENCY_COMPARISON_NOTE,
   REQUESTS_COMPARISON_NOTE,
@@ -38,8 +28,7 @@ import {
  * The endpoint page's charts. Every one is a TraceQL metrics query on the traces datasource,
  * so it counts every span in the window (not a sample): requests and errors, latency
  * percentiles, the share of time spent in each downstream call, and the same per deployed
- * version. The backend (endpointdetail.go) builds the same selectors for the tables. Over a
- * long window (longRange.ts) they read span metrics from the metrics datasource instead.
+ * version. The backend (endpointdetail.go) builds the same selectors for the tables.
  */
 
 /** TraceQL string literal. */
@@ -219,7 +208,7 @@ export function timeShareFrames(
     if (!v) {
       continue;
     }
-    if (!v.labels || !(PEER_MARKER in v.labels || peerLabels.some((k) => k in v.labels!))) {
+    if (!peerLabels.some((k) => v.labels && k in v.labels)) {
       series(frame).forEach((val, ts) => totals.set(ts, (totals.get(ts) ?? 0) + val));
     } else {
       const name = peerName(
@@ -233,8 +222,23 @@ export function timeShareFrames(
     }
   }
   const times = Array.from(totals.keys()).sort((a, b) => a - b);
+  return rollingShareFrames(times, totals, groups, bucketWidth(times), selfName);
+}
+
+/**
+ * The rolling shares of timeShareFrames over buckets of width ms. With totals, the groups'
+ * share of the total and self as the remainder (selfName); without, each group's share of all
+ * the groups' time together, and no self. Pure, for tests.
+ */
+export function rollingShareFrames(
+  times: number[],
+  totals: Map<number, number> | null,
+  groups: Map<string, Map<number, number>>,
+  width: number,
+  selfName?: string
+): DataFrame[] {
   // A single bucket has no width: any window holds it.
-  const width = bucketWidth(times) || 1;
+  width = width || 1;
   const span = rollingShareBuckets(width) * width;
   // The sum of a series over the window ending at ts: (ts - span, ts].
   const windowSum = (values: Map<number, number>, ts: number) => {
@@ -259,7 +263,6 @@ export function timeShareFrames(
   const groupValues = new Map<string, number[]>();
   groups.forEach((_, name) => groupValues.set(name, []));
   for (const ts of times) {
-    const total = windowSum(totals, ts);
     const inGroups = new Map<string, number>();
     let calls = 0;
     groups.forEach((g, name) => {
@@ -267,11 +270,12 @@ export function timeShareFrames(
       inGroups.set(name, v);
       calls += v;
     });
+    const total = totals ? windowSum(totals, ts) : calls;
     const whole = Math.max(total, calls);
     selfValues.push(whole > 0 ? ((total - Math.min(calls, total)) / whole) * 100 : 0);
     inGroups.forEach((v, name) => groupValues.get(name)!.push(whole > 0 ? (v / whole) * 100 : 0));
   }
-  const out = [build(selfName, selfValues)];
+  const out = totals && selfName !== undefined ? [build(selfName, selfValues)] : [];
   Array.from(groupValues.entries())
     .sort((a, b) => b[1].reduce((s, v) => s + v, 0) - a[1].reduce((s, v) => s + v, 0))
     .forEach(([name, values]) => out.push(build(name, values)));
@@ -324,37 +328,24 @@ function runner(
   });
 }
 
-/** A runner on the metrics datasource, for span metrics. */
-function promRunner(metricsUid: string, queries: PromChartQuery[], maxDataPoints = 120): SceneQueryRunner {
-  return new SceneQueryRunner({
-    datasource: { uid: metricsUid, type: 'prometheus' },
-    maxDataPoints,
-    queries,
-  });
-}
-
-/** Names that read TraceQL's label or span metrics' one, whichever the series has. */
-const statusCodeName = (l: Labels | undefined) =>
-  labelValue(l, 'span.http.response.status_code') || labelValue(l, otel.labels.httpStatusCode) || 'no status code';
-const versionName = (l: Labels | undefined) =>
-  labelValue(l, 'resource.service.version') || labelValue(l, otel.labels.serviceVersion) || 'unknown';
-const endpointName = (l: Labels | undefined) =>
-  labelValue(l, 'name') || labelValue(l, otel.labels.spanName) || 'unknown';
-
 /** The "% of time spent" chart's points per window, so its buckets are known in advance. */
 const SHARE_POINTS = 60;
 
-/** How the rolling share reads in the chart's description. */
-export function shareWindowNote(windowMs?: number): string {
-  const window = windowMs ? `${rollingShareWindow(windowMs / SHARE_POINTS)} rolling share` : 'Rolling share';
+/**
+ * How the rolling share reads in the chart's description, for a window of windowMs in
+ * SHARE_POINTS buckets, or buckets of stepMs.
+ */
+export function shareWindowNote(windowMs?: number, stepMs?: number): string {
+  const step = stepMs ?? (windowMs ? windowMs / SHARE_POINTS : 0);
+  const window = step ? `${rollingShareWindow(step)} rolling share` : 'Rolling share';
   return `${window}: the time in each over the last ${ROLLING_SHARE_BUCKETS} buckets (at least 5 minutes) divided by all request time in them, so a quiet interval does not swing it.`;
 }
 
-function transformed($data: SceneDataProvider, operators: CustomTransformOperator[]): SceneDataProvider {
+export function transformed($data: SceneDataProvider, operators: CustomTransformOperator[]): SceneDataProvider {
   return traceDrawerData(new SceneDataTransformer({ $data, transformations: operators }));
 }
 
-function bars() {
+export function bars() {
   return PanelBuilders.timeseries()
     .setCustomFieldConfig('drawStyle', GraphDrawStyle.Bars)
     .setCustomFieldConfig('fillOpacity', 85)
@@ -362,8 +353,8 @@ function bars() {
     .setCustomFieldConfig('stacking', { mode: StackingMode.Normal, group: 'A' });
 }
 
-const fixedColor = (fixedColor: string) => ({ mode: FieldColorModeId.Fixed, fixedColor });
-const paletteColor = { mode: FieldColorModeId.PaletteClassic };
+export const fixedColor = (fixedColor: string) => ({ mode: FieldColorModeId.Fixed, fixedColor });
+export const paletteColor = { mode: FieldColorModeId.PaletteClassic };
 
 export interface EndpointSceneInput {
   sel: EndpointSelectors;
@@ -375,8 +366,6 @@ export interface EndpointSceneInput {
   subject?: string;
   /** Lines for the same time a week earlier, from span metrics (weekComparison.ts). */
   comparison?: WeekComparison;
-  /** Span metrics to read instead of TraceQL: set for a long window (longRange.ts). */
-  spanMetrics?: SpanMetricsCharts;
   /** The window's length, for the rolling share's description. */
   windowMs?: number;
 }
@@ -390,51 +379,33 @@ export function buildSummaryScene({
   to,
   subject = 'this endpoint',
   comparison,
-  spanMetrics: sm,
   windowMs,
 }: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
   const rErr = `{${sel.ep} && status=error}`;
-  const q = sm ? longRangeSummaryQueries(sm) : undefined;
 
-  const requests =
-    sm && q
-      ? promRunner(sm.metricsUid, q.requests)
-      : runner(tracesUid, [
-          tempoQuery('A', `{${sel.ep} && status!=error} | rate()`),
-          tempoQuery('B', `${rErr} | rate() by (status)`),
-        ]);
+  const requests = runner(tracesUid, [
+    tempoQuery('A', `{${sel.ep} && status!=error} | rate()`),
+    tempoQuery('B', `${rErr} | rate() by (status)`),
+  ]);
   addWeekComparison(requests, comparison, 'requests');
-  const errorsByCode =
-    sm && q
-      ? promRunner(sm.metricsUid, q.errorsByCode)
-      : runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (span.http.response.status_code)`)]);
-  const latency =
-    sm && q
-      ? promRunner(sm.metricsUid, q.latency)
-      : runner(tracesUid, [
-          tempoQuery('A', `${r} | quantile_over_time(span:duration, .5, .75, .9, .95, .99)`),
-          tempoQuery('B', `${r} | max_over_time(span:duration)`),
-        ]);
-  // The latency chart is span metrics itself: only last week's line is new.
-  addWeekComparison(latency, comparison, sm ? 'latencyLastWeek' : 'latency');
-  const share =
-    sm && q
-      ? promRunner(sm.metricsUid, q.share, SHARE_POINTS)
-      : runner(
-          tracesUid,
-          [
-            tempoQuery('A', `${r} | sum_over_time(span:duration)`),
-            tempoQuery(
-              'B',
-              `${r} >> ${outboundSelector(sel)} | sum_over_time(span:duration) by (span.db.system, span.server.address, span.messaging.system)`
-            ),
-          ],
-          SHARE_POINTS
-        );
-  const fromSpanMetrics = sm ? ' From span metrics (every request, per interval).' : '';
-  // Span metrics cannot tell which calls are inside one endpoint's requests.
-  const wholeService = sm?.endpoint ?? false;
+  const errorsByCode = runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (span.http.response.status_code)`)]);
+  const latency = runner(tracesUid, [
+    tempoQuery('A', `${r} | quantile_over_time(span:duration, .5, .75, .9, .95, .99)`),
+    tempoQuery('B', `${r} | max_over_time(span:duration)`),
+  ]);
+  addWeekComparison(latency, comparison, 'latency');
+  const share = runner(
+    tracesUid,
+    [
+      tempoQuery('A', `${r} | sum_over_time(span:duration)`),
+      tempoQuery(
+        'B',
+        `${r} >> ${outboundSelector(sel)} | sum_over_time(span:duration) by (span.db.system, span.server.address, span.messaging.system)`
+      ),
+    ],
+    SHARE_POINTS
+  );
 
   const row = (children: SceneFlexItem[]) => new SceneFlexLayout({ direction: 'row', children });
 
@@ -450,7 +421,7 @@ export function buildSummaryScene({
             body: bars()
               .setTitle('Requests and errors')
               .setDescription(
-                `Every request to ${subject}, counted from ${sm ? 'span metrics' : 'all spans in the window'}.${comparison ? REQUESTS_COMPARISON_NOTE : ''}`
+                `Every request to ${subject}, counted from all spans in the window.${comparison ? REQUESTS_COMPARISON_NOTE : ''}`
               )
               .setData(
                 transformed(requests, [named((l) => comparisonName(l) ?? (isErrorSeries(l) ? 'Errors' : 'Requests'))])
@@ -469,12 +440,11 @@ export function buildSummaryScene({
             height: 230,
             body: bars()
               .setTitle('Errors by status code')
-              .setDescription(
-                sm
-                  ? `${fromSpanMetrics} Failed requests from before span metrics carried the HTTP status code count as "no status code".`
-                  : ''
+              .setData(
+                transformed(errorsByCode, [
+                  named((l) => labelValue(l, 'span.http.response.status_code') || 'no status code'),
+                ])
               )
-              .setData(transformed(errorsByCode, [named(statusCodeName)]))
               .setUnit('reqps')
               .setColor(paletteColor)
               .build(),
@@ -486,9 +456,7 @@ export function buildSummaryScene({
             body: PanelBuilders.timeseries()
               .setTitle('Latency')
               .setDescription(
-                sm
-                  ? `Percentiles of every request in each interval, estimated from span metrics' latency buckets (they keep no maximum).${comparison ? ' Dashed: p95 a week earlier.' : ''}`
-                  : `Percentiles of every request in each interval, and the slowest one (max).${comparison ? LATENCY_COMPARISON_NOTE : ''}`
+                `Percentiles of every request in each interval, and the slowest one (max).${comparison ? LATENCY_COMPARISON_NOTE : ''}`
               )
               .setData(transformed(latency, [named((l) => comparisonName(l) ?? latencyName(l))]))
               .setUnit('s')
@@ -503,20 +471,11 @@ export function buildSummaryScene({
           new SceneFlexItem({
             height: 250,
             body: PanelBuilders.timeseries()
-              .setTitle(wholeService ? '% of time spent (whole service)' : '% of time spent')
+              .setTitle('% of time spent')
               .setDescription(
-                `How each request's time splits between ${service} itself and the calls it makes (databases, caches, HTTP, queues). ${shareWindowNote(windowMs)}${
-                  wholeService
-                    ? " Span metrics cannot tell which calls happen inside one endpoint's requests, so over this window this is the whole service's split."
-                    : fromSpanMetrics
-                }`
+                `How each request's time splits between ${service} itself and the calls it makes (databases, caches, HTTP, queues). ${shareWindowNote(windowMs)}`
               )
-              .setData(
-                new SceneDataTransformer({
-                  $data: share,
-                  transformations: [timeShare(service, sm ? SPAN_METRIC_PEER_LABELS : undefined)],
-                })
-              )
+              .setData(new SceneDataTransformer({ $data: share, transformations: [timeShare(service)] }))
               .setUnit('percent')
               .setMin(0)
               .setMax(100)
@@ -533,25 +492,16 @@ export function buildSummaryScene({
 }
 
 /** Requests, p95 latency and errors per deployed version (resource service.version). */
-export function buildVersionScene({ sel, tracesUid, from, to, spanMetrics: sm }: EndpointSceneInput): EmbeddedScene {
+export function buildVersionScene({ sel, tracesUid, from, to }: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
-  const byVersion = versionName;
-  const q = sm ? longRangeVersionQueries(sm) : undefined;
-  const requests =
-    sm && q
-      ? promRunner(sm.metricsUid, q.requests)
-      : runner(tracesUid, [tempoQuery('A', `${r} | rate() by (resource.service.version)`)]);
-  const p95 =
-    sm && q
-      ? promRunner(sm.metricsUid, q.p95)
-      : runner(tracesUid, [
-          tempoQuery('A', `${r} | quantile_over_time(span:duration, .95) by (resource.service.version)`),
-        ]);
-  const errors =
-    sm && q
-      ? promRunner(sm.metricsUid, q.errors)
-      : runner(tracesUid, [tempoQuery('A', `{${sel.ep} && status=error} | rate() by (resource.service.version)`)]);
-  const note = sm ? 'From span metrics. Requests from before span metrics carried the version show as "unknown".' : '';
+  const byVersion = (l: Labels | undefined) => labelValue(l, 'resource.service.version') || 'unknown';
+  const requests = runner(tracesUid, [tempoQuery('A', `${r} | rate() by (resource.service.version)`)]);
+  const p95 = runner(tracesUid, [
+    tempoQuery('A', `${r} | quantile_over_time(span:duration, .95) by (resource.service.version)`),
+  ]);
+  const errors = runner(tracesUid, [
+    tempoQuery('A', `{${sel.ep} && status=error} | rate() by (resource.service.version)`),
+  ]);
   return new EmbeddedScene({
     $timeRange: new SceneTimeRange({ from, to }),
     $behaviors: [new behaviors.CursorSync({ sync: DashboardCursorSync.Crosshair })],
@@ -562,7 +512,6 @@ export function buildVersionScene({ sel, tracesUid, from, to, spanMetrics: sm }:
           height: 220,
           body: bars()
             .setTitle('Requests by version')
-            .setDescription(note)
             .setData(transformed(requests, [named(byVersion)]))
             .setUnit('reqps')
             .setColor(paletteColor)
@@ -591,29 +540,14 @@ export function buildVersionScene({ sel, tracesUid, from, to, spanMetrics: sm }:
   });
 }
 
-/**
- * Requests, p95 latency and errors for the busiest endpoints of a service (top 5 each). Over
- * span metrics (a long window) it charts the endpoints `top` names, which the overview's table
- * ranks over the window.
- */
-export function buildTopEndpointsScene(
-  { sel, tracesUid, from, to, spanMetrics: sm }: EndpointSceneInput,
-  top?: { requests: string[]; slowest: string[]; errors: string[] }
-): EmbeddedScene {
+/** Requests, p95 latency and errors for the busiest endpoints of a service (top 5 each). */
+export function buildTopEndpointsScene({ sel, tracesUid, from, to }: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
   const by = 'by (span:name)';
-  const byName = endpointName;
-  const q = sm && top ? longRangeTopEndpointQueries(sm, top) : undefined;
-  const requests =
-    sm && q ? promRunner(sm.metricsUid, q.requests) : runner(tracesUid, [tempoQuery('A', `${r} | rate() ${by}`)]);
-  const p95 =
-    sm && q
-      ? promRunner(sm.metricsUid, q.p95)
-      : runner(tracesUid, [tempoQuery('A', `${r} | quantile_over_time(span:duration, .95) ${by}`)]);
-  const errors =
-    sm && q
-      ? promRunner(sm.metricsUid, q.errors)
-      : runner(tracesUid, [tempoQuery('A', `{${sel.ep} && status=error} | rate() ${by}`)]);
+  const byName = (l: Labels | undefined) => labelValue(l, 'name') || 'unknown';
+  const requests = runner(tracesUid, [tempoQuery('A', `${r} | rate() ${by}`)]);
+  const p95 = runner(tracesUid, [tempoQuery('A', `${r} | quantile_over_time(span:duration, .95) ${by}`)]);
+  const errors = runner(tracesUid, [tempoQuery('A', `{${sel.ep} && status=error} | rate() ${by}`)]);
   return new EmbeddedScene({
     $timeRange: new SceneTimeRange({ from, to }),
     $behaviors: [new behaviors.CursorSync({ sync: DashboardCursorSync.Crosshair })],

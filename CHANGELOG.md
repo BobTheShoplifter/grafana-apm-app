@@ -6,15 +6,23 @@
 
 * windows over 6 hours read span metrics instead of TraceQL: the service overview, the endpoint
   page and their charts answer for up to the metrics store's retention in about a second once
-  cached, instead of timing out or stopping at the trace retention. Error details, the span
-  summary, an endpoint's callers and calls out, and the trace lists cover the window's last
-  24 hours, and the page says so. Versions and errors by HTTP status say from when span
-  metrics carry them.
+  cached, instead of timing out or stopping at the trace retention. The charts come with the
+  numbers and send no queries of their own. Error details, the span summary, an endpoint's
+  callers and calls out, pods, profiles and the trace lists cover the window's last 24 hours,
+  and the page says so. Versions and errors by HTTP status say from when span metrics carry
+  them.
+* code hotspots and the Profiling tab point at the eBPF CPU profile when a wall profile shows
+  native work as one frame, and so does the AI debugger.
 
 ### Bug Fixes
 
 * the "% of time spent" chart is a 5-bucket rolling share weighted by traffic, so it no longer
   jumps between 0% and 100% on quiet endpoints.
+* change flags no longer compare with last week when span metrics cover only part of it, and
+  find deploys on long windows.
+* the deployment comparison no longer fails with "metrics query time range exceeds the maximum
+  allowed duration".
+* errors from the backend show their message instead of "[object Object]".
 
 ## 0.32.0
 

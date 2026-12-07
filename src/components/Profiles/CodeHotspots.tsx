@@ -14,7 +14,7 @@ import { ProfileFunction, ProfileHotspotsResponse, getProfileHotspots } from '..
 import { Section } from '../../pages/endpoint/Section';
 import { useAppNavigate } from '../../utils/navigation';
 import { useFetch } from '../../utils/useFetch';
-import { PYROSCOPE_DS_TYPE, profileTypeLabel, usePyroscopeUid } from './profileTypes';
+import { PYROSCOPE_DS_TYPE, nativeWorkHint, profileTypeLabel, usePyroscopeUid } from './profileTypes';
 
 const ROWS = 15;
 
@@ -104,6 +104,7 @@ function CodeHotspotsSection({
   }
 
   const rows = d ? (sortBy === 'self' ? d.functions : d.byTotal) : [];
+  const processCpu = d ? nativeWorkHint(d.profileTypes, d.profileType ?? '', [...d.functions, ...d.byTotal]) : null;
   const typeOptions = (d?.profileTypes ?? []).map((id) => ({ label: profileTypeLabel(id), value: id }));
   const versionOptions = [
     { label: 'All versions', value: '' },
@@ -154,7 +155,8 @@ function CodeHotspotsSection({
       <p className={styles.note}>
         {scope === 'endpoint'
           ? `The whole of ${service}, not only this endpoint: profiles are not tied to requests.`
-          : `Every process of ${service} in the window.`}{' '}
+          : `Every process of ${service} ${d?.from ? 'in the last 24 h of the window' : 'in the window'}.`}{' '}
+        {scope === 'endpoint' && d?.from && <>Last 24 h of the window. </>}
         {d && d.total > 0 && d.idle > 0 && <>Idle: {profileShare(d.idle, d.total)}, left out. </>}
         {d && d.total > 0 && <>Percentages are of the total ({formatProfileValue(d.total, d.unit)}).</>}
       </p>
@@ -163,6 +165,15 @@ function CodeHotspotsSection({
       {d && d.total === 0 && <p className={styles.note}>{d.note || 'No samples in the window.'}</p>}
       {d && d.total > 0 && rows.length > 0 && (
         <HotspotsTable rows={rows} total={d.total} unit={d.unit} sortBy={sortBy} />
+      )}
+      {d && processCpu && (
+        <p className={styles.note}>
+          Native work shows as one frame here;{' '}
+          <Button size="sm" variant="secondary" fill="text" onClick={() => setProfileType(processCpu)}>
+            process_cpu
+          </Button>{' '}
+          breaks it down (GC, thread-pool work such as bcrypt or zlib, kernel).
+        </p>
       )}
       <div className={styles.footer}>
         {d?.selector && d.profileType && (
@@ -184,8 +195,8 @@ function CodeHotspotsSection({
           pyroscopeUid={pyroscopeUid}
           selector={d.selector}
           profileType={d.profileType}
-          fromMs={fromMs}
-          toMs={toMs}
+          fromMs={d.from ?? fromMs}
+          toMs={d.to ?? toMs}
         />
       )}
     </Section>

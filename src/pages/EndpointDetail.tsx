@@ -26,7 +26,8 @@ import { DownstreamTable, ErrorGroups, SpanSummary, StatusErrors, VersionsTable 
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatLatency } from './endpoint/format';
-import { isLongRange, spanMetricsNote, useSpanMetricsCharts } from './endpoint/longRange';
+import { isLongRange, spanMetricsNote } from './endpoint/longRange';
+import { buildLongSummaryScene, buildLongVersionScene } from './endpoint/longRangeScene';
 import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
@@ -87,11 +88,28 @@ function EndpointDetail() {
   const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
-  // Over a long window the charts read span metrics, like the numbers (longRange.ts).
+  // Over a long window the charts are drawn from the endpoint's span-metric timeline, with no
+  // queries of their own; until it answers there are none. Without span metrics they stay on
+  // TraceQL.
   const long = isLongRange(fromMs, toMs);
-  const spanMetrics = useSpanMetricsCharts({ namespace, service, environment: envFilter, name, kind });
-  const chartsReady = !long || spanMetrics.ready;
-  const sm = long ? spanMetrics.charts : undefined;
+  const dd = detail.data;
+  const timeline = long && dd?.source === 'spanmetrics' ? dd.timeline : undefined;
+  const longInput = useMemo(
+    () =>
+      timeline
+        ? {
+            timeline,
+            service,
+            from,
+            to,
+            statusCodesFrom: dd?.statusCodesFrom,
+            versionsFrom: dd?.versionsFrom,
+            endpointPage: true,
+          }
+        : undefined,
+    [timeline, service, from, to, dd?.statusCodesFrom, dd?.versionsFrom]
+  );
+  const waitForDetail = long && !dd;
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const explain = useMemo(
     () => ({
@@ -102,32 +120,29 @@ function EndpointDetail() {
     }),
     [namespace, service, envFilter, kind, name]
   );
-  const summaryScene = useMemo(
-    () =>
-      tracesUid && name && week.ready && chartsReady
-        ? withExplain(
-            buildSummaryScene({
-              sel,
-              tracesUid,
-              service,
-              from,
-              to,
-              comparison: week.comparison,
-              spanMetrics: sm,
-              windowMs,
-            }),
-            explain
-          )
-        : null,
-    [sel, tracesUid, service, name, from, to, week, chartsReady, sm, windowMs, explain]
-  );
-  const versionScene = useMemo(
-    () =>
-      tracesUid && name && chartsReady
-        ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to, spanMetrics: sm }), explain)
-        : null,
-    [sel, tracesUid, service, name, from, to, chartsReady, sm, explain]
-  );
+  const summaryScene = useMemo(() => {
+    if (!tracesUid || !name || waitForDetail) {
+      return null;
+    }
+    if (longInput) {
+      return withExplain(buildLongSummaryScene(longInput), explain);
+    }
+    return week.ready
+      ? withExplain(
+          buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
+          explain
+        )
+      : null;
+  }, [sel, tracesUid, service, name, from, to, week, longInput, waitForDetail, windowMs, explain]);
+  const versionScene = useMemo(() => {
+    if (!tracesUid || !name || waitForDetail) {
+      return null;
+    }
+    return withExplain(
+      longInput ? buildLongVersionScene(longInput) : buildVersionScene({ sel, tracesUid, service, from, to }),
+      explain
+    );
+  }, [sel, tracesUid, service, name, from, to, longInput, waitForDetail, explain]);
 
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
   // Back to the tab the endpoint was opened from (the page passes it along as `tab`).
@@ -213,7 +228,11 @@ function EndpointDetail() {
           {summaryScene && <summaryScene.Component model={summaryScene} />}
         </Section>
 
-        <TrafficShapeSections shape={shape} />
+        <TrafficShapeSections
+          shape={shape}
+          latency={long ? dd?.latency : undefined}
+          latencyLoading={long && !dd && detail.loading}
+        />
 
         <Section title="Dependencies" icon="sitemap">
           {!d && <SectionLoading loading={detail.loading} />}

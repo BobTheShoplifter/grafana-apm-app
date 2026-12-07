@@ -54,11 +54,40 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
 }
 
 /**
+ * The histogram's first line: what it counts and where the buckets come from. `part` names the
+ * part of the window it covers when that is not all of it ("the last 24 h of traces"). Pure.
+ */
+export function histogramCaption(d: LatencyDistribution, fromSpanMetrics?: boolean, part?: string): string {
+  const n = Math.round(d.total).toLocaleString();
+  if (part) {
+    return `${n} requests in ${part}.`;
+  }
+  if (!fromSpanMetrics) {
+    return `${n} requests, every one in the window.`;
+  }
+  const over =
+    d.overflow && d.overflowMs
+      ? ` ${Math.round(d.overflow).toLocaleString()} took over ${formatMs(d.overflowMs)}.`
+      : '';
+  return `${n} requests, every one in the window, in span metrics' latency buckets.${over}`;
+}
+
+/**
  * How long every request in the window took: one bar per power-of-two duration bucket (the
  * buckets Tempo counts in), with p50, p95 and p99 marked. The percentiles are the ones the
  * summary shows, computed from these same buckets.
  */
-export function LatencyHistogram({ distribution }: { distribution: LatencyDistribution }) {
+export function LatencyHistogram({
+  distribution,
+  fromSpanMetrics,
+  part,
+}: {
+  distribution: LatencyDistribution;
+  /** The buckets are span metrics' (a long window), not Tempo's. */
+  fromSpanMetrics?: boolean;
+  /** The part of the window the requests are from, when not all of it. */
+  part?: string;
+}) {
   const styles = useStyles2(getStyles);
   const theme = useTheme2();
   const [ref, width] = useWidth<HTMLDivElement>();
@@ -93,7 +122,7 @@ export function LatencyHistogram({ distribution }: { distribution: LatencyDistri
     <div>
       <div className={styles.head}>
         <span className={styles.muted}>
-          {Math.round(total).toLocaleString()} requests, every one in the window.
+          {histogramCaption(distribution, fromSpanMetrics, part)}
           {markers.map((m) => ` ${m.name} ${formatMs(m.ms)}.`).join('')}
         </span>
         <RadioButtonGroup

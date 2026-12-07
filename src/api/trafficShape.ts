@@ -45,6 +45,9 @@ export interface LatencyDistribution {
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Requests slower than overflowMs, the highest bucket of a span-metric histogram. */
+  overflow?: number;
+  overflowMs?: number;
 }
 
 export interface WeekNumbers {
@@ -79,6 +82,9 @@ export interface TrafficShapeResponse {
   week?: WeekOverWeek;
   incomplete?: string[];
   bucketMs: number;
+  /** Set when the pods cover only this part of a long window (and the latency is left out). */
+  podsFrom?: number;
+  podsTo?: number;
 }
 
 export interface TrafficShapeParams {
