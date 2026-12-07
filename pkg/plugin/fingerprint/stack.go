@@ -1,0 +1,283 @@
+package fingerprint
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Stack-trace grouping for backend errors recorded on spans (exception.stacktrace on an
+// "exception" span event). An error group is the exception type plus the top in-app frames
+// of its stack, so the same error thrown from the same code is one group whatever its message
+// says. Line and column numbers are left out: they move with every edit, and a group has to
+// keep its identity across deploys for "new since this version" to mean anything.
+
+// TierStackFrames groups by exception type plus the top in-app stack frames.
+const TierStackFrames Tier = 1
+
+// stackGroupFrames is how many frames, innermost first, make a group's identity: where the
+// error was thrown and the two callers above it.
+const stackGroupFrames = 3
+
+// maxStackInput bounds the text parsed per stack trace.
+const maxStackInput = 32 << 10
+
+// StackFrame is one frame of a parsed stack trace, without line or column.
+type StackFrame struct {
+	Function string `json:"function,omitempty"`
+	File     string `json:"file,omitempty"`
+	InApp    bool   `json:"inApp"`
+}
+
+// String renders the frame as "function (file)", or whichever half is known.
+func (f StackFrame) String() string {
+	switch {
+	case f.Function != "" && f.File != "":
+		return f.Function + " (" + f.File + ")"
+	case f.Function != "":
+		return f.Function
+	default:
+		return f.File
+	}
+}
+
+var (
+	// V8 (Node.js): "    at fn (file:line:col)" or "    at file:line:col".
+	reV8Call     = regexp.MustCompile(`^at (?:async )?(?:new )?(.+?) \((.*)\)$`)
+	reV8Location = regexp.MustCompile(`^at (?:async )?(\S+)$`)
+	// JVM: "\tat com.example.Foo.bar(Foo.java:42)"; no space before the parenthesis.
+	reJVM = regexp.MustCompile(`^at ([^\s()]+)\(([^)]*)\)$`)
+	// .NET: "   at Ns.Type.Method(Args) in /src/File.cs:line 42".
+	reDotNet = regexp.MustCompile(`^at ([^\s(]+)\([^)]*\)(?: in (.+?):line \d+)?$`)
+	// Python: '  File "/app/x.py", line 12, in handler'.
+	rePython = regexp.MustCompile(`^File "(.+?)", line \d+, in (.+)$`)
+	// Ruby: "/app/x.rb:12:in 'method'" (or a backtick before the method).
+	reRuby = regexp.MustCompile("^(.+?):\\d+:in [`'](.+)'$")
+	// Go (runtime.Stack): a function line, then "\t/path/file.go:12 +0x1d".
+	reGoFunc = regexp.MustCompile(`^(\S+)\([^()]*\)$`)
+	reGoFile = regexp.MustCompile(`^\t(\S+?):\d+(?: \+0x[0-9a-f]+)?$`)
+	// A trailing ":line" or ":line:col".
+	reLineCol = regexp.MustCompile(`(?::\d+){1,2}$`)
+)
+
+// ParseStack reads the frames of a stack trace as OpenTelemetry SDKs record it, innermost
+// first: V8 (Node.js), the JVM, .NET, Python, Ruby and Go. Lines that are not frames (the
+// message, "Caused by:", "... 5 more") are skipped.
+func ParseStack(stack string) []StackFrame {
+	if len(stack) > maxStackInput {
+		stack = stack[:maxStackInput]
+	}
+	lines := strings.Split(strings.ReplaceAll(stack, "\r\n", "\n"), "\n")
+	var frames []StackFrame
+	python := false
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if m := rePython.FindStringSubmatch(line); m != nil {
+			python = true
+			frames = append(frames, pathFrame(m[2], m[1]))
+			continue
+		}
+		if f, ok := parseAtFrame(line); ok {
+			frames = append(frames, f)
+			continue
+		}
+		if m := reRuby.FindStringSubmatch(line); m != nil {
+			frames = append(frames, pathFrame(m[2], m[1]))
+			continue
+		}
+		if i+1 < len(lines) && !strings.HasPrefix(raw, "\t") {
+			if fm := reGoFunc.FindStringSubmatch(line); fm != nil {
+				if pm := reGoFile.FindStringSubmatch(lines[i+1]); pm != nil {
+					frames = append(frames, goFrame(fm[1], pm[1]))
+					i++
+				}
+			}
+		}
+	}
+	if python {
+		// Python prints the outermost call first.
+		for l, r := 0, len(frames)-1; l < r; l, r = l+1, r-1 {
+			frames[l], frames[r] = frames[r], frames[l]
+		}
+	}
+	return frames
+}
+
+// parseAtFrame reads the "at ..." frame formats of V8, the JVM and .NET.
+func parseAtFrame(line string) (StackFrame, bool) {
+	if !strings.HasPrefix(line, "at ") {
+		return StackFrame{}, false
+	}
+	if m := reJVM.FindStringSubmatch(line); m != nil && !strings.Contains(m[2], "/") {
+		return jvmFrame(m[1]), true
+	}
+	if m := reDotNet.FindStringSubmatch(line); m != nil && (m[2] != "" || strings.Contains(m[1], ".")) && !strings.Contains(line, " (") {
+		f := StackFrame{Function: m[1], File: m[2]}
+		f.InApp = !hasAnyPrefix(m[1], dotNetLibraryPrefixes) && (m[2] == "" || isInAppPath(m[2]))
+		return f, true
+	}
+	if m := reV8Call.FindStringSubmatch(line); m != nil {
+		return pathFrame(m[1], stripLocation(m[2])), true
+	}
+	if m := reV8Location.FindStringSubmatch(line); m != nil {
+		return pathFrame("", stripLocation(m[1])), true
+	}
+	return StackFrame{}, false
+}
+
+func stripLocation(loc string) string {
+	loc = strings.TrimSpace(loc)
+	// "eval at fn (file:1:2), <anonymous>:3:4" — keep the outer location.
+	if i := strings.LastIndex(loc, "("); i >= 0 && strings.HasSuffix(loc, ")") {
+		loc = loc[i+1 : len(loc)-1]
+	}
+	loc = strings.TrimPrefix(loc, "file://")
+	return reLineCol.ReplaceAllString(loc, "")
+}
+
+func pathFrame(function, file string) StackFrame {
+	return StackFrame{Function: strings.TrimSpace(function), File: file, InApp: isInAppPath(file)}
+}
+
+func jvmFrame(function string) StackFrame {
+	// Java 9+ prefixes platform frames with their module: "java.base/java.lang.Thread.run".
+	name := function
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return StackFrame{Function: function, InApp: !hasAnyPrefix(name, jvmLibraryPrefixes) && !hasAnyPrefix(name, dotNetLibraryPrefixes)}
+}
+
+func goFrame(function, file string) StackFrame {
+	return StackFrame{Function: function, File: file, InApp: isInAppPath(file) && !goLibraryPath(file)}
+}
+
+var jvmLibraryPrefixes = []string{
+	"java.", "javax.", "jakarta.", "jdk.", "sun.", "com.sun.", "kotlin.", "kotlinx.", "scala.",
+	"org.springframework.", "org.apache.", "io.netty.", "reactor.", "io.reactivex.", "org.hibernate.",
+	"com.zaxxer.", "com.fasterxml.", "io.opentelemetry.", "io.grpc.", "okhttp3.", "okio.", "org.eclipse.",
+	"org.glassfish.", "io.ktor.", "io.micrometer.", "ch.qos.", "org.slf4j.", "com.google.", "io.undertow.",
+	"org.jboss.", "net.bytebuddy.", "feign.", "retrofit2.", "io.vertx.", "akka.", "org.postgresql.",
+	"com.mysql.", "oracle.", "org.mariadb.", "org.flywaydb.", "org.junit.", "graphql.", "com.netflix.",
+}
+
+var dotNetLibraryPrefixes = []string{"System.", "Microsoft.", "Npgsql.", "Grpc.", "Polly.", "Newtonsoft."}
+
+// libraryPathMarkers mark a frame's file as a dependency, the runtime or generated code.
+var libraryPathMarkers = []string{
+	"node:", "internal/", "/site-packages/", "/dist-packages/", "/lib/python", "<frozen ", "/usr/local/go/src/",
+	"/go/pkg/mod/", "/vendor/", "/gems/", "/rubygems/", "<internal:",
+}
+
+// isInAppPath extends the browser-frame rules (IsInAppFrame) with server runtimes'
+// dependency and standard-library locations.
+func isInAppPath(file string) bool {
+	if !IsInAppFrame(file) {
+		return false
+	}
+	p := strings.ToLower(file)
+	if p == "native" || strings.HasPrefix(p, "native ") {
+		return false
+	}
+	for _, m := range libraryPathMarkers {
+		if strings.Contains(p, m) {
+			return false
+		}
+	}
+	return true
+}
+
+// goLibraryPath is a Go standard-library or module-cache file outside the usual paths.
+func goLibraryPath(file string) bool {
+	return strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/http/")
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// GroupFrames are the frames that identify a stack: the top in-app frames, or the top frames
+// when none is in-app (an error raised and caught inside a library).
+func GroupFrames(frames []StackFrame) []StackFrame {
+	var out []StackFrame
+	for _, f := range frames {
+		if f.InApp {
+			out = append(out, f)
+			if len(out) == stackGroupFrames {
+				return out
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if len(frames) > stackGroupFrames {
+		return frames[:stackGroupFrames]
+	}
+	return frames
+}
+
+// ComputeStack is the identity of an error recorded with a stack trace: its type and the top
+// in-app frames (function and file). Errors without a usable stack fall back to Compute (type
+// and normalized message). where names the span the error was recorded on and only counts when
+// neither a stack nor a message is known.
+func ComputeStack(exType, message, stack, where string) Result {
+	frames := GroupFrames(ParseStack(stack))
+	exType = strings.TrimSpace(exType)
+	if len(frames) == 0 {
+		if strings.TrimSpace(message) == "" && strings.TrimSpace(where) != "" {
+			r := Compute(Event{Type: exType})
+			r.Value = hashFingerprint(TierTypeMessage, exType, "\x00where", strings.TrimSpace(where))
+			return r
+		}
+		return Compute(Event{Type: exType, Value: message})
+	}
+	inputs := make([]string, 0, len(frames)+1)
+	inputs = append(inputs, exType)
+	for _, f := range frames {
+		inputs = append(inputs, f.Function+"\x00"+f.File)
+	}
+	return Result{
+		Value: hashFingerprint(TierStackFrames, inputs...),
+		Tier:  TierStackFrames,
+		Title: buildTitle(Event{Type: exType, Value: message}),
+	}
+}
+
+// StackMessage is the message an exception's stack trace starts with ("Type: message" on the
+// first line for V8 and the JVM, the last line for Python), for errors recorded without
+// exception.message. Empty when the stack does not carry one.
+func StackMessage(stack string) string {
+	lines := strings.Split(strings.ReplaceAll(stack, "\r\n", "\n"), "\n")
+	pick := ""
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			pick = strings.TrimSpace(l)
+			break
+		}
+	}
+	if strings.HasPrefix(pick, "Traceback ") {
+		pick = ""
+		for i := len(lines) - 1; i >= 0; i-- {
+			if l := strings.TrimSpace(lines[i]); l != "" {
+				pick = l
+				break
+			}
+		}
+	}
+	if _, ok := parseAtFrame(pick); ok || rePython.MatchString(pick) {
+		return ""
+	}
+	if _, msg, found := strings.Cut(pick, ": "); found {
+		return strings.TrimSpace(msg)
+	}
+	return ""
+}

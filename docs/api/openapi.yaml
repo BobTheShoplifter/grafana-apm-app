@@ -226,6 +226,73 @@ paths:
             application/json:
               schema: { type: object }
 
+  /services/{namespace}/{service}/errors:
+    get:
+      tags: [experimental]
+      summary: The service's errors grouped by stack trace, from every error span (TraceQL metrics).
+      description: >-
+        Errors recorded with an exception event are grouped by exception type
+        plus the top in-app stack frames (no line numbers); failed requests and
+        calls without an exception are grouped by span kind and name. Counts and
+        the trend cover the window; first seen looks back up to 7 days before it
+        (cached); "new" compares first seen with when the latest service.version
+        started serving (cached 24-hour version timeline). Endpoints, the newest
+        message (normalized) and a trace per group come from the newest error
+        traces. A partial answer lists what is missing in incomplete and is not
+        cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Error groups.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [traceql, unavailable] }
+                  note: { type: string }
+                  errors: { type: number }
+                  bucketMs: { type: integer }
+                  lookbackFrom: { type: integer, description: Unix ms where first seen starts looking. }
+                  incomplete: { type: array, items: { type: string } }
+                  deploy:
+                    type: object
+                    properties:
+                      version: { type: string }
+                      at: { type: integer, description: Unix ms the version started serving; 0 when unknown. }
+                      previous: { type: string }
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        fingerprint: { type: string }
+                        kind: { type: string, enum: [exception, status] }
+                        type: { type: string }
+                        message: { type: string }
+                        where: { type: string }
+                        spanKind: { type: string }
+                        peer: { type: string }
+                        statusCode: { type: string }
+                        frames: { type: array, items: { type: string } }
+                        count: { type: number }
+                        buckets: { type: array, items: { type: number } }
+                        firstSeen: { type: integer }
+                        firstSeenBeyond: { type: boolean }
+                        lastSeen: { type: integer }
+                        new: { type: boolean }
+                        versions: { type: array, items: { type: string } }
+                        endpoints: { type: array, items: { type: string } }
+                        traceId: { type: string }
+                        spanId: { type: string }
+
   /services/{namespace}/{service}/frontend:
     get:
       tags: [experimental]
@@ -633,13 +700,14 @@ paths:
   /services/{namespace}/{service}/database/queries:
     get:
       tags: [experimental]
-      summary: Top normalized DB statements (Tempo, bounded + cached).
+      summary: The service's database statements by total time, from every client span (TraceQL metrics).
       description: >-
-        Aggregates normalized db.statement fingerprints from a bounded, cached
-        Tempo trace search. Statements are normalized server-side (literals
-        stripped) before return — raw literals are never exposed. On-demand
-        only; the window is clamped and the trace scan is limited to bound
-        Tempo cost.
+        Calls, errors, total time and p95 per statement over every database
+        client span in the window. SQL and document statements are grouped by
+        their normalized text (literals replaced by ?, never returned raw);
+        key-value stores by command. traceQL is a search that finds the spans
+        running a statement. A partial answer lists what is missing in
+        incomplete and is not cached.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -657,10 +725,12 @@ paths:
                 type: object
                 properties:
                   mode: { type: string, enum: [traceql, unavailable] }
-                  sampled: { type: integer }
-                  truncated: { type: boolean }
+                  spans: { type: integer }
+                  totalTimeMs: { type: number }
+                  statements: { type: integer }
                   windowSeconds: { type: integer }
                   note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
                   queries:
                     type: array
                     items:
@@ -668,12 +738,13 @@ paths:
                       properties:
                         statement: { type: string }
                         dbSystem: { type: string }
-                        table: { type: string }
                         count: { type: integer }
+                        errors: { type: integer }
                         totalTimeMs: { type: number }
                         avgTimeMs: { type: number }
                         p95Ms: { type: number }
-                        traceId: { type: string }
+                        timeShare: { type: number }
+                        traceQL: { type: string }
 
   /services/{namespace}/{service}/database/nplusone:
     get:
