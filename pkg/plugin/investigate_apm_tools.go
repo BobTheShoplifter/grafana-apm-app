@@ -14,8 +14,9 @@ import (
 )
 
 // The investigation's APM tools: the same exact numbers the service, endpoint and dependency
-// pages show, computed from every span with TraceQL metrics, plus raw TraceQL metrics for
-// anything else. They answer in one call what would otherwise take many raw queries.
+// pages show, computed from every span with TraceQL metrics (from span metrics for windows
+// longer than longRangeThreshold, as on the pages), plus raw TraceQL metrics for anything
+// else. They answer in one call what would otherwise take many raw queries.
 
 const maxAPMRows = 15
 
@@ -123,8 +124,20 @@ func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.Ra
 	}
 	ns, svc := inv.serviceArg(args)
 	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc}, start, end)
-	resp := inv.app.requestDetail(ctx, api, inv.app.serviceSelectors(ns, svc), svc, "service", detailScope{service: true, errorGroups: true}, start, end, log.DefaultLogger)
+	ctx, src := inv.detailSources(ctx, api)
+	resp := inv.app.detail(ctx, src, detailTarget{namespace: ns, service: svc, env: inv.env}, detailScope{service: true, errorGroups: true}, start, end, log.DefaultLogger)
 	return withTrafficShape(formatRequestDetail("Service "+svc, resp, start, end), shape()), nil
+}
+
+// detailSources are the investigation's Tempo and metrics store for a detail, and a context
+// the capability probe can read the metrics client from.
+func (inv *investigation) detailSources(ctx context.Context, api *tempoAPI) (context.Context, detailSources) {
+	src := detailSources{tempo: api}
+	if c, err := inv.promClient(); err == nil {
+		src.prom = c.WithMaxResponseBytes(spanMetricsMaxResponse)
+		ctx = withAuthContext(ctx, c)
+	}
+	return ctx, src
 }
 
 func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
@@ -153,7 +166,9 @@ func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.Raw
 	}
 	ns, svc := inv.serviceArg(args.apmServiceArgs)
 	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc, endpoint: args.Endpoint, kind: kind}, start, end)
-	resp := inv.app.requestDetail(ctx, api, inv.app.endpointSelectors(ns, svc, args.Endpoint, kind), args.Endpoint, kind, detailScope{errorGroups: true}, start, end, log.DefaultLogger)
+	ctx, src := inv.detailSources(ctx, api)
+	t := detailTarget{namespace: ns, service: svc, env: inv.env, endpoint: args.Endpoint, kind: kind}
+	resp := inv.app.detail(ctx, src, t, detailScope{errorGroups: true}, start, end, log.DefaultLogger)
 	return withTrafficShape(formatRequestDetail(fmt.Sprintf("Endpoint %q of %s", args.Endpoint, svc), resp, start, end), shape()), nil
 }
 
@@ -272,10 +287,14 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 	}
 	var b strings.Builder
 	s := r.Summary
-	fmt.Fprintf(&b, "%s, %s to %s, from every span.\n", title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
-	if len(r.Incomplete) > 0 {
-		fmt.Fprintf(&b, "INCOMPLETE: Tempo did not answer for %s. Numbers in those parts read 0 but are unknown; do not treat them as zero. Retry with a shorter window.\n",
-			strings.Join(r.Incomplete, ", "))
+	if r.Source == "spanmetrics" {
+		writeSpanMetricsHeader(&b, title, r, start, end)
+	} else {
+		fmt.Fprintf(&b, "%s, %s to %s, from every span.\n", title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+		if len(r.Incomplete) > 0 {
+			fmt.Fprintf(&b, "INCOMPLETE: Tempo did not answer for %s. Numbers in those parts read 0 but are unknown; do not treat them as zero. Retry with a shorter window.\n",
+				strings.Join(r.Incomplete, ", "))
+		}
 	}
 	fmt.Fprintf(&b, "Requests %s (%.3f/s), errors %s (%.2f%%), p50 %s, p95 %s, p99 %s. Requests with no traced caller: %.3f/s.\n",
 		fmtNum(s.Requests), s.Rate, fmtNum(s.Errors), s.ErrorRate, fmtMs(s.P50Ms), fmtMs(s.P95Ms), fmtMs(s.P99Ms), s.UntracedRate)
@@ -334,6 +353,7 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 				v.Version, fmtTime(v.FirstSeen), fmtTime(v.LastSeen), map[bool]string{true: " (active)", false: ""}[v.Active], v.Rate, v.ErrorRate, fmtMs(v.P95Ms))
 		}
 	}
+	writeStatusErrors(&b, r)
 	if len(r.Errors) > 0 {
 		b.WriteString("\nError groups (newest first):\n")
 		for i, e := range r.Errors {
@@ -369,6 +389,53 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 		}
 	}
 	return truncate(b.String(), maxToolResultChars)
+}
+
+// writeStatusErrors lists the failed requests by HTTP status code (span metrics only).
+func writeStatusErrors(b *strings.Builder, r EndpointDetailResponse) {
+	if len(r.ErrorsByStatus) == 0 {
+		return
+	}
+	b.WriteString("\nFailed requests by HTTP status")
+	if r.StatusCodesFrom > 0 {
+		fmt.Fprintf(b, " (from %s on only)", fmtTime(r.StatusCodesFrom))
+	}
+	b.WriteString(": ")
+	for i, e := range r.ErrorsByStatus {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(b, "%s %s", orDefault(e.StatusCode, "no status"), fmtNum(e.Count))
+	}
+	b.WriteString("\n")
+}
+
+// writeSpanMetricsHeader opens a long-window answer: where its numbers come from, which parts
+// cover only the end of the window, and what did not answer.
+func writeSpanMetricsHeader(b *strings.Builder, title string, r EndpointDetailResponse, start, end time.Time) {
+	step := "hourly"
+	if r.MetricsStepMs >= (24 * time.Hour).Milliseconds() {
+		step = "daily"
+	}
+	fmt.Fprintf(b, "%s, %s to %s, from span metrics (every request, %s totals; p50/p95/p99 are interpolated in power-of-two latency buckets, as TraceQL's are).\n",
+		title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), step)
+	if r.LatencyCapMs > 0 {
+		fmt.Fprintf(b, "A percentile of %s means at least %s (the highest latency bucket).\n", fmtMs(r.LatencyCapMs), fmtMs(r.LatencyCapMs))
+	}
+	if len(r.TraceSections) > 0 {
+		if r.TraceFrom > 0 {
+			fmt.Fprintf(b, "From the traces of %s to %s only: %s.\n", fmtTime(r.TraceFrom), fmtTime(r.TraceTo), strings.Join(r.TraceSections, ", "))
+		} else {
+			fmt.Fprintf(b, "No traces are kept this far back, so these are empty: %s.\n", strings.Join(r.TraceSections, ", "))
+		}
+	}
+	if r.VersionsFrom > 0 {
+		fmt.Fprintf(b, "Versions cover only %s onwards (span metrics carry the version from then).\n", fmtTime(r.VersionsFrom))
+	}
+	if len(r.Incomplete) > 0 {
+		fmt.Fprintf(b, "INCOMPLETE: no answer for %s. Numbers in those parts read 0 but are unknown; do not treat them as zero. Retry later.\n",
+			strings.Join(r.Incomplete, ", "))
+	}
 }
 
 func formatDependencyAnalysis(name string, r DependencyAnalysisResponse, start, end time.Time) string {

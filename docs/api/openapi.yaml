@@ -133,12 +133,16 @@ paths:
         Summary RED numbers, callers, downstream calls with their share of the endpoint's
         time, deployed versions, span summary and error groups. Needs Tempo's local-blocks
         processor with filter_server_spans false (and flush_to_storage for windows older
-        than query_backend_after).
+        than query_backend_after). Windows longer than 6 hours read span metrics from the
+        metrics datasource instead (source "spanmetrics"); callers, calls out, error groups
+        and the span summary then come from the traces of the window's last 24 hours only
+        (traceFrom..traceTo).
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
+        - { $ref: "#/components/parameters/environment" }
         - name: name
           in: query
           required: true
@@ -154,12 +158,15 @@ paths:
           description: Endpoint detail.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: "#/components/schemas/EndpointDetail" }
 
   /services/{namespace}/{service}/endpoint/traces:
     get:
       tags: [experimental]
       summary: Sampled request durations over the window, and the newest requests with their latency breakdown.
+      description: >-
+        For a window longer than 6 hours the sample covers its last 24 hours only (within
+        trace retention); from and to (Unix ms) in the answer then say which part.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -189,11 +196,16 @@ paths:
     get:
       tags: [experimental]
       summary: The endpoint page's numbers for every request a service answers, plus its endpoints table.
+      description: >-
+        Windows longer than 6 hours read span metrics from the metrics datasource (source
+        "spanmetrics"): callers from the service graph, calls out from the service's client
+        and producer spans.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
+        - { $ref: "#/components/parameters/environment" }
         - name: tracesUid
           in: query
           schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
@@ -202,12 +214,15 @@ paths:
           description: Service overview.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: "#/components/schemas/EndpointDetail" }
 
   /services/{namespace}/{service}/overview/traces:
     get:
       tags: [experimental]
       summary: Sampled request durations and the newest requests of a service, with their latency breakdown.
+      description: >-
+        For a window longer than 6 hours the sample covers its last 24 hours only (within
+        trace retention); from and to (Unix ms) in the answer then say which part.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -1383,6 +1398,59 @@ components:
               error: { type: string, example: "missing or invalid service" }
 
   schemas:
+    EndpointDetail:
+      type: object
+      description: >-
+        The endpoint page and the service overview. Every number counts every request in the
+        window; p50/p95/p99 are interpolated in power-of-two latency buckets.
+      properties:
+        mode: { type: string, enum: [traceql, unavailable], description: '"traceql" when the numbers are there (see source).' }
+        source:
+          type: string
+          enum: [traceql, spanmetrics]
+          description: TraceQL metrics over the window's spans, or span metrics for windows longer than 6 hours.
+        note: { type: string }
+        endpoint: { type: string }
+        kind: { type: string }
+        summary:
+          type: object
+          properties:
+            requests: { type: number }
+            errors: { type: number }
+            rate: { type: number }
+            errorRate: { type: number, description: Percent. }
+            p50Ms: { type: number }
+            p95Ms: { type: number }
+            p99Ms: { type: number }
+            untracedRate: { type: number }
+        upstreams: { type: array, items: { type: object } }
+        downstreams: { type: array, items: { type: object } }
+        versions: { type: array, items: { type: object } }
+        spansDownstream: { type: array, items: { type: object } }
+        spansUpstream: { type: array, items: { type: object } }
+        errors: { type: array, items: { type: object } }
+        endpoints: { type: array, items: { type: object }, description: Service overview only. }
+        incomplete: { type: array, items: { type: string }, description: Sections with no answer; their numbers read 0. }
+        bucketMs: { type: integer, description: Width of the error groups' sparkline buckets. }
+        metricsStepMs: { type: integer, description: Span-metric bucket width, an hour or (over three days) a day. }
+        traceFrom: { type: integer, format: int64, description: "Span metrics: the start (Unix ms) of the part of the window the traces cover; 0 when none." }
+        traceTo: { type: integer, format: int64 }
+        traceSections:
+          type: array
+          items: { type: string }
+          description: Span metrics only. The sections still read from the traces, over traceFrom..traceTo.
+        versionsFrom: { type: integer, format: int64, description: "Set when the versions cover only the window from this time (Unix ms) on: span metrics carry the version from then." }
+        errorsByStatus:
+          type: array
+          description: Span metrics only. Failed requests by HTTP status code ("" when none).
+          items:
+            type: object
+            properties:
+              statusCode: { type: string }
+              count: { type: number }
+              buckets: { type: array, items: { type: number }, description: Per metricsStepMs. }
+        statusCodesFrom: { type: integer, format: int64, description: Like versionsFrom, for errorsByStatus. }
+        latencyCapMs: { type: number, description: "Span metrics: the latency histogram's highest bucket; a percentile at this value is at least this." }
     ProfileFunction:
       type: object
       properties:

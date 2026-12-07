@@ -57,7 +57,11 @@ type PrometheusClient struct {
 	logger       log.Logger
 	serviceToken string      // Grafana service account token for internal API calls
 	authHeaders  http.Header // forwarded from incoming request (fallback when no serviceToken)
+	maxBody      int64       // largest query response read; 0 = defaultMaxBody
 }
+
+// defaultMaxBody is the largest query response a client reads unless told otherwise.
+const defaultMaxBody = 10 << 20
 
 // NewPrometheusClient creates a client that talks to a Prometheus-compatible endpoint.
 func NewPrometheusClient(baseURL string, serviceToken string) *PrometheusClient {
@@ -108,6 +112,14 @@ func (c *PrometheusClient) WithAuthHeaders(h http.Header) *PrometheusClient {
 func (c *PrometheusClient) WithServiceToken(token string) *PrometheusClient {
 	clone := *c
 	clone.serviceToken = token
+	return &clone
+}
+
+// WithMaxResponseBytes returns a shallow copy of the client that reads query responses of up
+// to n bytes (default 10 MB), for queries known to return many series.
+func (c *PrometheusClient) WithMaxResponseBytes(n int64) *PrometheusClient {
+	clone := *c
+	clone.maxBody = n
 	return &clone
 }
 
@@ -206,6 +218,17 @@ func (v PromValue) Timestamp() int64 {
 func (v PromValue) Float() float64 {
 	f, _ := strconv.ParseFloat(v.val, 64)
 	return f
+}
+
+// HTTPStatusError is a query answered with an HTTP status other than 200. A 429 or 503 from
+// Mimir's query frontend means its queue is full: worth asking again shortly.
+type HTTPStatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("prometheus returned %d: %s", e.Status, e.Body)
 }
 
 // InstantQuery executes a PromQL instant query.
@@ -383,13 +406,20 @@ func (c *PrometheusClient) doQuery(ctx context.Context, path string, params url.
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20)) // 10 MB max
+	limit := c.maxBody
+	if limit <= 0 {
+		limit = defaultMaxBody
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("response larger than %d bytes", limit)
+	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("prometheus returned %d: %s", resp.StatusCode, string(body))
+		return nil, &HTTPStatusError{Status: resp.StatusCode, Body: string(body)}
 	}
 
 	var pr PromResponse

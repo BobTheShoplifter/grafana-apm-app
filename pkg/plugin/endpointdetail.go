@@ -98,9 +98,20 @@ type EndpointErrorGroup struct {
 	SpanID     string    `json:"spanId,omitempty"`
 }
 
+// EndpointStatusErrors is the failed requests with one HTTP status code (span metrics only).
+type EndpointStatusErrors struct {
+	// StatusCode is "" for failed requests that carry no HTTP status code.
+	StatusCode string  `json:"statusCode"`
+	Count      float64 `json:"count"`
+	// Buckets are the counts per whole span-metric step (MetricsStepMs) from the first step the
+	// status code is known in.
+	Buckets []float64 `json:"buckets"`
+}
+
 // EndpointDetailResponse is the /endpoint payload.
 type EndpointDetailResponse struct {
-	// Mode is "traceql" when Tempo answered, else "unavailable".
+	// Mode is "traceql" when the numbers are there (Source says where from), else
+	// "unavailable".
 	Mode            string               `json:"mode"`
 	Note            string               `json:"note,omitempty"`
 	Endpoint        string               `json:"endpoint"`
@@ -120,6 +131,30 @@ type EndpointDetailResponse struct {
 	Incomplete []string `json:"incomplete,omitempty"`
 	// BucketMs is the width of the error sparkline buckets.
 	BucketMs int64 `json:"bucketMs"`
+
+	// Source is "traceql" (TraceQL metrics over every span in the window) or "spanmetrics"
+	// (span metrics, for windows longer than longRangeThreshold; see longrange.go).
+	Source string `json:"source,omitempty"`
+	// MetricsStepMs is the span-metric bucket width: an hour, or a day for windows over three
+	// days.
+	MetricsStepMs int64 `json:"metricsStepMs,omitempty"`
+	// TraceFrom and TraceTo (unix ms) are the part of a span-metric answer's window the traces
+	// cover: its end, within trace retention (traceOnlyWindow). TraceSections, which still come
+	// from the traces, and the trace lists cover only that part. Both 0 when the traces cover
+	// none of the window.
+	TraceSections []string `json:"traceSections,omitempty"`
+	TraceFrom     int64    `json:"traceFrom,omitempty"`
+	TraceTo       int64    `json:"traceTo,omitempty"`
+	// VersionsFrom (unix ms) is set when the versions cover only the window from then on: span
+	// metrics carry the version only from that time.
+	VersionsFrom int64 `json:"versionsFrom,omitempty"`
+	// ErrorsByStatus are the failed requests by HTTP status code (span metrics only), from
+	// StatusCodesFrom (unix ms) on when that is set.
+	ErrorsByStatus  []EndpointStatusErrors `json:"errorsByStatus,omitempty"`
+	StatusCodesFrom int64                  `json:"statusCodesFrom,omitempty"`
+	// LatencyCapMs is the span-metric histogram's highest finite bucket: a percentile at this
+	// value is at least this much.
+	LatencyCapMs float64 `json:"latencyCapMs,omitempty"`
 }
 
 // ServiceEndpointRow is one endpoint (server or consumer span name) of a service, over the
@@ -220,11 +255,13 @@ func (a *App) handleEndpointDetail(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, emptyEndpointDetail(name, kind, "traces datasource not configured"))
 		return
 	}
+	env := parseEnvironment(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
-	ck := cacheKey("endpointdetail", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID)
+	ck := cacheKey("endpointdetail", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, env)
 	headers := req.Header
 	a.writeCached(w, ck, "querying endpoint detail failed", func() (any, error) {
-		return a.queryEndpointDetail(ctx, headers, tracesUID, namespace, service, name, kind, from, to), nil
+		t := detailTarget{namespace: namespace, service: service, env: env, endpoint: name, kind: kind}
+		return a.queryEndpointDetail(ctx, headers, tracesUID, t, from, to), nil
 	})
 }
 
@@ -244,13 +281,58 @@ type endpointQuery struct {
 	instant bool
 }
 
-func (a *App) queryEndpointDetail(ctx context.Context, headers http.Header, tracesUID, namespace, service, name, kind string, from, to time.Time) EndpointDetailResponse {
-	logger := log.DefaultLogger.With("handler", "endpoint-detail", "service", service)
+func (a *App) queryEndpointDetail(ctx context.Context, headers http.Header, tracesUID string, t detailTarget, from, to time.Time) EndpointDetailResponse {
+	logger := log.DefaultLogger.With("handler", "endpoint-detail", "service", t.service)
+	src, ok := a.detailSourcesFor(ctx, headers, tracesUID)
+	if !ok {
+		return emptyEndpointDetail(t.endpoint, t.kind, "traces datasource not configured")
+	}
+	return a.detail(ctx, src, t, detailScope{errorGroups: true}, from, to, logger)
+}
+
+// detailSources are what a detail reads: Tempo, and the metrics store for long windows (nil
+// prom: TraceQL only).
+type detailSources struct {
+	tempo *tempoAPI
+	prom  promQuerier
+}
+
+// detailSourcesFor builds the sources for a request; ok is false without a traces datasource.
+func (a *App) detailSourcesFor(ctx context.Context, headers http.Header, tracesUID string) (detailSources, bool) {
 	api := a.newTempoAPI(ctx, headers, tracesUID)
 	if api == nil {
-		return emptyEndpointDetail(name, kind, "traces datasource not configured")
+		return detailSources{}, false
 	}
-	return a.requestDetail(ctx, api, a.endpointSelectors(namespace, service, name, kind), name, kind, detailScope{errorGroups: true}, from, to, logger)
+	src := detailSources{tempo: api}
+	if c := a.prom(ctx); c != nil {
+		src.prom = c.WithMaxResponseBytes(spanMetricsMaxResponse)
+	}
+	return src, true
+}
+
+// detailTarget names what a detail covers: one endpoint (name and kind), or with no endpoint
+// every request of the service. env narrows the span metrics to environments.
+type detailTarget struct {
+	namespace, service, env string
+	endpoint, kind          string
+}
+
+// detail computes the service overview (scope.service) or the endpoint page: from TraceQL
+// metrics over the window, or for a window longer than longRangeThreshold from span metrics
+// (spanMetricsDetail), when the metrics store has them and the names fit into PromQL.
+func (a *App) detail(ctx context.Context, src detailSources, t detailTarget, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
+	name, kind := t.endpoint, t.kind
+	sel := a.endpointSelectors(t.namespace, t.service, t.endpoint, t.kind)
+	if scope.service {
+		name, kind = t.service, "service"
+		sel = a.serviceSelectors(t.namespace, t.service)
+	}
+	if isLongRange(from, to) && src.prom != nil && spanMetricTarget(t) {
+		if caps := a.cachedOrDetectCapabilities(ctx); caps.SpanMetrics.Detected && caps.SpanMetrics.CallsMetric != "" && caps.SpanMetrics.DurationMetric != "" {
+			return a.spanMetricsDetail(ctx, src, caps, t, sel, name, kind, scope, from, to, logger)
+		}
+	}
+	return a.requestDetail(ctx, src.tempo, sel, name, kind, scope, from, to, logger)
 }
 
 // detailScope says what requestDetail covers.
@@ -282,6 +364,7 @@ func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelect
 	}
 
 	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)
+	resp.Source = "traceql"
 	if serviceScope {
 		resp.Endpoints = buildServiceEndpoints(results.series, to.Sub(from).Seconds())
 	}

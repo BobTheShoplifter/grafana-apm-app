@@ -54,6 +54,10 @@ type EndpointTracesResponse struct {
 	Note   string               `json:"note,omitempty"`
 	Points []EndpointTracePoint `json:"points"`
 	Traces []EndpointTraceRow   `json:"traces"`
+	// From and To (unix ms) are set when the sample covers only part of a long window (see
+	// traceOnlyWindow).
+	From int64 `json:"from,omitempty"`
+	To   int64 `json:"to,omitempty"`
 }
 
 const (
@@ -109,7 +113,21 @@ func (a *App) queryEndpointTraces(ctx context.Context, headers http.Header, trac
 	ctx, cancel := context.WithTimeout(ctx, endpointTracesLimit)
 	defer cancel()
 
-	return a.requestTraces(ctx, api, a.endpointSelectors(namespace, service, name, kind), status, from, to, logger)
+	return a.traceList(ctx, api, a.endpointSelectors(namespace, service, name, kind), status, from, to, logger)
+}
+
+// traceList is requestTraces over the part of the window traces cover: a long window's sample
+// covers only its end (traceOnlyWindow), and says which part.
+func (a *App) traceList(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, from, to time.Time, logger log.Logger) EndpointTracesResponse {
+	tFrom, tTo, narrowed, ok := narrowTraceList(from, to, time.Now())
+	if !ok {
+		return EndpointTracesResponse{Mode: "unavailable", Note: "No traces are kept this far back.", Points: []EndpointTracePoint{}, Traces: []EndpointTraceRow{}}
+	}
+	resp := a.requestTraces(ctx, api, s, status, tFrom, tTo, logger)
+	if narrowed {
+		resp.From, resp.To = tFrom.UnixMilli(), tTo.UnixMilli()
+	}
+	return resp
 }
 
 // requestTraces samples and lists the requests `s.ep` matches (one endpoint, or every request

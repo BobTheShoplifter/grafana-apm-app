@@ -473,6 +473,12 @@ func log2Quantile(p float64, buckets []LatencyBucket) float64 {
 	if maxSamples == 0 {
 		maxSamples = 1
 	}
+	return log2QuantileAt(maxSamples, buckets)
+}
+
+// log2QuantileAt is log2Quantile's search for the sample of rank maxSamples (from 1, at most
+// the buckets' total).
+func log2QuantileAt(maxSamples float64, buckets []LatencyBucket) float64 {
 	var seen float64
 	bucket := 0
 	for i, b := range buckets {

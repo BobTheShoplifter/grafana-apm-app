@@ -12,8 +12,9 @@ import (
 // (all its server and consumer spans together), plus a table of its endpoints. Same queries
 // and payload as the endpoint page (endpointdetail.go), from every span in the window,
 // except the error groups: the Backend tab's errors section (errortracking.go) has its own.
+// Windows longer than longRangeThreshold read span metrics instead (longrange.go).
 
-// handleServiceOverview serves GET /services/{namespace}/{service}/overview?from=&to=&tracesUid=
+// handleServiceOverview serves GET /services/{namespace}/{service}/overview?from=&to=&tracesUid=&environment=
 func (a *App) handleServiceOverview(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
@@ -29,21 +30,22 @@ func (a *App) handleServiceOverview(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, emptyEndpointDetail(service, "service", "traces datasource not configured"))
 		return
 	}
+	env := parseEnvironment(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
-	ck := cacheKey("serviceoverview", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID)
+	ck := cacheKey("serviceoverview", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, env)
 	headers := req.Header
 	a.writeCached(w, ck, "querying service overview failed", func() (any, error) {
-		return a.queryServiceOverview(ctx, headers, tracesUID, namespace, service, from, to), nil
+		return a.queryServiceOverview(ctx, headers, tracesUID, detailTarget{namespace: namespace, service: service, env: env}, from, to), nil
 	})
 }
 
-func (a *App) queryServiceOverview(ctx context.Context, headers http.Header, tracesUID, namespace, service string, from, to time.Time) EndpointDetailResponse {
-	logger := log.DefaultLogger.With("handler", "service-overview", "service", service)
-	api := a.newTempoAPI(ctx, headers, tracesUID)
-	if api == nil {
-		return emptyEndpointDetail(service, "service", "traces datasource not configured")
+func (a *App) queryServiceOverview(ctx context.Context, headers http.Header, tracesUID string, t detailTarget, from, to time.Time) EndpointDetailResponse {
+	logger := log.DefaultLogger.With("handler", "service-overview", "service", t.service)
+	src, ok := a.detailSourcesFor(ctx, headers, tracesUID)
+	if !ok {
+		return emptyEndpointDetail(t.service, "service", "traces datasource not configured")
 	}
-	return a.requestDetail(ctx, api, a.serviceSelectors(namespace, service), service, "service", detailScope{service: true}, from, to, logger)
+	return a.detail(ctx, src, t, detailScope{service: true}, from, to, logger)
 }
 
 // handleServiceOverviewTraces serves GET /services/{namespace}/{service}/overview/traces?from=&to=&tracesUid=&status=
@@ -77,6 +79,6 @@ func (a *App) handleServiceOverviewTraces(w http.ResponseWriter, req *http.Reque
 		}
 		tctx, cancel := context.WithTimeout(ctx, endpointTracesLimit)
 		defer cancel()
-		return a.requestTraces(tctx, api, a.serviceSelectors(namespace, service), status, from, to, logger), nil
+		return a.traceList(tctx, api, a.serviceSelectors(namespace, service), status, from, to, logger), nil
 	})
 }

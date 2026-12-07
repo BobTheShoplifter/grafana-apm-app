@@ -46,8 +46,9 @@ type Labels struct {
 	HTTPHost      string
 
 	// Resource / deployment
-	DeploymentEnv string
-	SDKLanguage   string
+	DeploymentEnv  string
+	SDKLanguage    string
+	ServiceVersion string
 
 	// Histogram bucket boundary
 	Le string
@@ -167,6 +168,8 @@ type ServiceGraph struct {
 	RequestTotal        string
 	RequestFailedTotal  string
 	RequestServerBucket string
+	// RequestClientBucket is the caller-side duration of each request.
+	RequestClientBucket string
 }
 
 // ---------------------------------------------------------------------------
@@ -383,8 +386,9 @@ func Default() Config {
 			ServerAddress: "server_address",
 			HTTPHost:      "http_host",
 
-			DeploymentEnv: "k8s_cluster_name",
-			SDKLanguage:   "telemetry_sdk_language",
+			DeploymentEnv:  "k8s_cluster_name",
+			SDKLanguage:    "telemetry_sdk_language",
+			ServiceVersion: "service_version",
 
 			Le: "le",
 
@@ -465,6 +469,7 @@ func Default() Config {
 			RequestTotal:        "_request_total",
 			RequestFailedTotal:  "_request_failed_total",
 			RequestServerBucket: "_request_server_seconds_bucket",
+			RequestClientBucket: "_request_client_seconds_bucket",
 		},
 
 		CustomMetrics: CustomMetrics{
