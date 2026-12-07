@@ -124,13 +124,19 @@ func (a *App) handleDependencyAnalysis(w http.ResponseWriter, req *http.Request)
 
 func (a *App) queryDependencyAnalysis(ctx context.Context, headers http.Header, tracesUID, name string, from, to time.Time) DependencyAnalysisResponse {
 	logger := log.DefaultLogger.With("handler", "dependency-analysis", "dep", name)
-	sel := dependencySelector(name)
-	resp := DependencyAnalysisResponse{Mode: "traceql", Selector: sel, Operations: []DependencyOperationRow{}, ErrorGroups: []EndpointErrorGroup{}}
 	api := a.newTempoAPI(ctx, headers, tracesUID)
 	if api == nil {
-		resp.Mode, resp.Note = "unavailable", "traces datasource not configured"
-		return resp
+		return DependencyAnalysisResponse{Mode: "unavailable", Note: "traces datasource not configured",
+			Operations: []DependencyOperationRow{}, ErrorGroups: []EndpointErrorGroup{}}
 	}
+	return a.dependencyAnalysis(ctx, api, name, from, to, logger)
+}
+
+// dependencyAnalysis computes the payload with a ready Tempo client (the page and the
+// investigation's dependency_detail tool).
+func (a *App) dependencyAnalysis(ctx context.Context, api *tempoAPI, name string, from, to time.Time, logger log.Logger) DependencyAnalysisResponse {
+	sel := dependencySelector(name)
+	resp := DependencyAnalysisResponse{Mode: "traceql", Selector: sel, Operations: []DependencyOperationRow{}, ErrorGroups: []EndpointErrorGroup{}}
 	d := "{" + sel + "}"
 	dErr := "{" + sel + " && status=error}"
 	by := ` by (resource.service.name, span:name)`

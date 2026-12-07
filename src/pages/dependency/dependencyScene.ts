@@ -14,7 +14,7 @@ import {
 import { DashboardCursorSync, GraphDrawStyle, StackingMode } from '@grafana/schema';
 import { map } from 'rxjs';
 import { traceDrawerData } from '../../components/TraceDrawer/traceDrawerData';
-import { isErrorSeries, labelValue, latencyName, nameSeries, traceQLString } from '../endpoint/endpointScene';
+import { isErrorSeries, keepTop, labelValue, latencyName, nameSeries, traceQLString } from '../endpoint/endpointScene';
 
 /**
  * The dependency page's charts, from TraceQL metrics over every client and producer span that
@@ -44,8 +44,8 @@ const named =
   (source) =>
     source.pipe(map((frames) => nameSeries(frames, (l) => name(l))));
 
-function transformed($data: SceneDataProvider, op: CustomTransformOperator): SceneDataProvider {
-  return traceDrawerData(new SceneDataTransformer({ $data, transformations: [op] }));
+function transformed($data: SceneDataProvider, ...ops: CustomTransformOperator[]): SceneDataProvider {
+  return traceDrawerData(new SceneDataTransformer({ $data, transformations: ops }));
 }
 
 function bars() {
@@ -179,9 +179,9 @@ export function buildDependencyOperationsScene({ name, tracesUid, from, to }: De
   const by = 'by (resource.service.name, span:name)';
   const opName = (l: Labels | undefined) =>
     `${labelValue(l, 'name') || 'unknown'} (${labelValue(l, 'resource.service.name') || 'unknown'})`;
-  const calls = runner(tracesUid, [tempoQuery('A', `{${sel}} | rate() ${by} | topk(5)`)]);
-  const p95 = runner(tracesUid, [tempoQuery('A', `{${sel}} | quantile_over_time(span:duration, .95) ${by} | topk(5)`)]);
-  const errors = runner(tracesUid, [tempoQuery('A', `{${sel} && status=error} | rate() ${by} | topk(5)`)]);
+  const calls = runner(tracesUid, [tempoQuery('A', `{${sel}} | rate() ${by}`)]);
+  const p95 = runner(tracesUid, [tempoQuery('A', `{${sel}} | quantile_over_time(span:duration, .95) ${by}`)]);
+  const errors = runner(tracesUid, [tempoQuery('A', `{${sel} && status=error} | rate() ${by}`)]);
   return new EmbeddedScene({
     $timeRange: new SceneTimeRange({ from, to }),
     $behaviors: [new behaviors.CursorSync({ sync: DashboardCursorSync.Crosshair })],
@@ -190,7 +190,7 @@ export function buildDependencyOperationsScene({ name, tracesUid, from, to }: De
         height: 220,
         body: bars()
           .setTitle('Requests (top 5)')
-          .setData(transformed(calls, named(opName)))
+          .setData(transformed(calls, keepTop(5, 'sum'), named(opName)))
           .setUnit('reqps')
           .setColor(palette)
           .build(),
@@ -199,7 +199,7 @@ export function buildDependencyOperationsScene({ name, tracesUid, from, to }: De
         height: 220,
         body: PanelBuilders.timeseries()
           .setTitle('p95 latency (top 5)')
-          .setData(transformed(p95, named(opName)))
+          .setData(transformed(p95, keepTop(5, 'mean'), named(opName)))
           .setUnit('s')
           .setColor(palette)
           .build(),
@@ -208,7 +208,7 @@ export function buildDependencyOperationsScene({ name, tracesUid, from, to }: De
         height: 220,
         body: bars()
           .setTitle('Errors (top 5)')
-          .setData(transformed(errors, named(opName)))
+          .setData(transformed(errors, keepTop(5, 'sum'), named(opName)))
           .setUnit('reqps')
           .setColor(palette)
           .build(),

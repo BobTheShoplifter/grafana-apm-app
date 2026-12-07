@@ -172,8 +172,10 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
         name: spanName,
         kind,
         environment: envFilter,
+        // The back button returns to this tab.
+        tab: activeTab === 'overview' ? '' : activeTab,
       }),
-    [appNavigate, namespace, service, envFilter]
+    [appNavigate, namespace, service, envFilter, activeTab]
   );
   const [percentile, setPercentile] = useUrlString('percentile', '0.95');
 

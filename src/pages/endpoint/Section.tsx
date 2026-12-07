@@ -1,0 +1,70 @@
+import React, { useState } from 'react';
+import { css } from '@emotion/css';
+import { GrafanaTheme2 } from '@grafana/data';
+import { Icon, IconButton, LoadingPlaceholder, useStyles2 } from '@grafana/ui';
+
+/** A collapsible page section with a title row, like the sections of an APM service page. */
+export function Section({
+  title,
+  icon,
+  right,
+  defaultOpen = true,
+  children,
+}: {
+  title: string;
+  icon: React.ComponentProps<typeof Icon>['name'];
+  right?: React.ReactNode;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const styles = useStyles2(getStyles);
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className={styles.section}>
+      <div className={styles.head}>
+        <IconButton
+          name={open ? 'angle-down' : 'angle-right'}
+          onClick={() => setOpen(!open)}
+          tooltip={open ? 'Collapse' : 'Expand'}
+        />
+        <Icon name={icon} className={styles.icon} />
+        <h3 className={styles.title}>{title}</h3>
+        <div className={styles.right}>{right}</div>
+      </div>
+      {open && <div className={styles.body}>{children}</div>}
+    </section>
+  );
+}
+
+/** Shown in a section while numbers over every span are being computed. */
+export function SectionLoading({ loading, text }: { loading: boolean; text?: string }) {
+  return loading ? <LoadingPlaceholder text={text ?? 'Counting every request in the window…'} /> : null;
+}
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  section: css`
+    border: 1px solid ${theme.colors.border.weak};
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.primary};
+  `,
+  head: css`
+    display: flex;
+    align-items: center;
+    gap: ${theme.spacing(1)};
+    padding: ${theme.spacing(1, 1.5)};
+    border-bottom: 1px solid ${theme.colors.border.weak};
+  `,
+  icon: css`
+    color: ${theme.colors.text.secondary};
+  `,
+  title: css`
+    margin: 0;
+    font-size: ${theme.typography.h5.fontSize};
+  `,
+  right: css`
+    margin-left: auto;
+  `,
+  body: css`
+    padding: ${theme.spacing(1.5)};
+  `,
+});

@@ -185,6 +185,47 @@ paths:
             application/json:
               schema: { type: object }
 
+  /services/{namespace}/{service}/overview:
+    get:
+      tags: [experimental]
+      summary: The endpoint page's numbers for every request a service answers, plus its endpoints table.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Service overview.
+          content:
+            application/json:
+              schema: { type: object }
+
+  /services/{namespace}/{service}/overview/traces:
+    get:
+      tags: [experimental]
+      summary: Sampled request durations and the newest requests of a service, with their latency breakdown.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: status
+          in: query
+          schema: { type: string, enum: [error, ok] }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Trace sample and recent requests.
+          content:
+            application/json:
+              schema: { type: object }
+
   /services/{namespace}/{service}/frontend:
     get:
       tags: [experimental]

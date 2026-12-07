@@ -112,8 +112,26 @@ type EndpointDetailResponse struct {
 	SpansDownstream []EndpointSpanRow    `json:"spansDownstream"`
 	SpansUpstream   []EndpointSpanRow    `json:"spansUpstream"`
 	Errors          []EndpointErrorGroup `json:"errors"`
+	// Endpoints lists every endpoint of the service (service overview only).
+	Endpoints []ServiceEndpointRow `json:"endpoints,omitempty"`
 	// BucketMs is the width of the error sparkline buckets.
 	BucketMs int64 `json:"bucketMs"`
+}
+
+// ServiceEndpointRow is one endpoint (server or consumer span name) of a service, over the
+// window, for the service overview's endpoints table.
+type ServiceEndpointRow struct {
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"`
+	Requests  float64 `json:"requests"`
+	Rate      float64 `json:"rate"`
+	Errors    float64 `json:"errors"`
+	ErrorRate float64 `json:"errorRate"`
+	P50Ms     float64 `json:"p50Ms"`
+	P95Ms     float64 `json:"p95Ms"`
+	P99Ms     float64 `json:"p99Ms"`
+	// TotalSec is the time all its requests took together.
+	TotalSec float64 `json:"totalSec"`
 }
 
 const (
@@ -142,6 +160,14 @@ func (a *App) endpointSelectors(namespace, service, endpoint, kind string) endpo
 		svc: svc,
 		ep:  fmt.Sprintf(`%s && span:name=%s && span:kind=%s`, svc, traceQLQuote(endpoint), kind),
 	}
+}
+
+// serviceSelectors treats every request a service answers (its server and consumer spans) as
+// one "endpoint", for the service overview.
+func (a *App) serviceSelectors(namespace, service string) endpointSelectors {
+	s := a.endpointSelectors(namespace, service, "", "server")
+	s.ep = s.svc + ` && (span:kind=server || span:kind=consumer)`
+	return s
 }
 
 // outbound matches the service's own calls out: client and producer spans.
@@ -220,25 +246,59 @@ func (a *App) queryEndpointDetail(ctx context.Context, headers http.Header, trac
 	if api == nil {
 		return emptyEndpointDetail(name, kind, "traces datasource not configured")
 	}
-	s := a.endpointSelectors(namespace, service, name, kind)
+	return a.requestDetail(ctx, api, a.endpointSelectors(namespace, service, name, kind), name, kind, false, from, to, logger)
+}
+
+// requestDetail computes the detail payload for the requests `s.ep` matches: one endpoint, or
+// (serviceScope) every request of the service, which adds the endpoints table and leaves out
+// the span summary.
+func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelectors, name, kind string, serviceScope bool, from, to time.Time, logger log.Logger) EndpointDetailResponse {
 	step := metricsStep(from, to)
-	qs := buildEndpointQueries(s)
+	qs := buildEndpointQueries(s, serviceScope)
 	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
 	if results.failed == len(qs) {
 		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
 	}
 
 	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)
+	if serviceScope {
+		resp.Endpoints = buildServiceEndpoints(results.series, to.Sub(from).Seconds())
+	}
 
 	// The newest message and trace of each error group, from a small search (the metrics
 	// above count every error but cannot carry a free-text message).
-	a.attachErrorExamples(ctx, api, s, &resp, from, to, logger)
+	a.attachErrorExamples(ctx, api, s, &resp, serviceScope, from, to, logger)
 	return resp
 }
 
-func buildEndpointQueries(s endpointSelectors) []endpointQuery {
+func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuery {
 	r := "{" + s.ep + "}"
 	rErr := "{" + s.ep + " && status=error}"
+	if serviceScope {
+		by := ` by (span:name, span:kind)`
+		return append(commonRequestQueries(s, r, rErr),
+			endpointQuery{key: "epCount", query: r + ` | count_over_time()` + by, instant: true},
+			endpointQuery{key: "epErrors", query: rErr + ` | count_over_time()` + by, instant: true},
+			endpointQuery{key: "epQuantiles", query: r + ` | quantile_over_time(span:duration, .5, .95, .99)` + by, instant: true},
+			endpointQuery{key: "epTime", query: r + ` | sum_over_time(span:duration)` + by, instant: true},
+			// Errors per endpoint, so each group names where it happened.
+			endpointQuery{key: "errSelf", query: rErr + ` | count_over_time() by (span:name, event.exception.type, span.http.response.status_code)`},
+		)
+	}
+	return append(commonRequestQueries(s, r, rErr),
+		// Span summary.
+		endpointQuery{key: "spDownCount", query: r + ` >> {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "spDownTime", query: r + ` >> {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "spDownErrors", query: r + ` >> {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "spUpCount", query: r + ` << {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "spUpTime", query: r + ` << {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "spUpErrors", query: r + ` << {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
+		endpointQuery{key: "errSelf", query: rErr + ` | count_over_time() by (event.exception.type, span.http.response.status_code)`},
+	)
+}
+
+// commonRequestQueries are the queries both scopes share.
+func commonRequestQueries(s endpointSelectors, r, rErr string) []endpointQuery {
 	return []endpointQuery{
 		{key: "count", query: r + ` | count_over_time()`, instant: true},
 		{key: "errors", query: rErr + ` | count_over_time()`, instant: true},
@@ -261,16 +321,8 @@ func buildEndpointQueries(s endpointSelectors) []endpointQuery {
 		{key: "verErrors", query: rErr + ` | count_over_time() by (resource.service.version)`, instant: true},
 		{key: "verP95", query: r + ` | quantile_over_time(span:duration, .95) by (resource.service.version)`, instant: true},
 
-		// Span summary.
-		{key: "spDownCount", query: r + ` >> {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
-		{key: "spDownTime", query: r + ` >> {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
-		{key: "spDownErrors", query: r + ` >> {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
-		{key: "spUpCount", query: r + ` << {} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
-		{key: "spUpTime", query: r + ` << {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
-		{key: "spUpErrors", query: r + ` << {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
-
-		// Errors: on the endpoint span, and on the service's own spans inside its requests.
-		{key: "errSelf", query: rErr + ` | count_over_time() by (event.exception.type, span.http.response.status_code)`},
+		// Errors on the service's own spans inside the requests (errors on the request span
+		// itself are scope-specific: errSelf).
 		{key: "errInner", query: r + ` >> {` + s.svc + ` && status=error} | count_over_time() by (span:name, event.exception.type)`},
 	}
 }
@@ -631,7 +683,8 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 		}
 	}
 	for _, s := range self {
-		add("", s.Labels["event.exception.type"], s.Labels["span.http.response.status_code"], s)
+		// The service overview groups by endpoint (name); one endpoint's own errors have none.
+		add(s.Labels["name"], s.Labels["event.exception.type"], s.Labels["span.http.response.status_code"], s)
 	}
 	for _, s := range inner {
 		add(s.Labels["name"], s.Labels["event.exception.type"], "", s)
@@ -650,7 +703,7 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 
 // attachErrorExamples fills each error group's newest message and trace from two small
 // searches (errors on the endpoint span, errors on spans inside it). Best effort.
-func (a *App) attachErrorExamples(ctx context.Context, api *tempoAPI, s endpointSelectors, resp *EndpointDetailResponse, from, to time.Time, logger log.Logger) {
+func (a *App) attachErrorExamples(ctx context.Context, api *tempoAPI, s endpointSelectors, resp *EndpointDetailResponse, serviceScope bool, from, to time.Time, logger log.Logger) {
 	if len(resp.Errors) == 0 {
 		return
 	}
@@ -679,6 +732,9 @@ func (a *App) attachErrorExamples(ctx context.Context, api *tempoAPI, s endpoint
 					continue
 				}
 				where := ""
+				if serviceScope {
+					where = sp.Name
+				}
 				code := sp.Attrs["http.response.status_code"]
 				if sr.inner {
 					where = sp.Name
@@ -704,6 +760,60 @@ func (a *App) attachErrorExamples(ctx context.Context, api *tempoAPI, s endpoint
 			g.SpanID = ex.spanID
 		}
 	}
+}
+
+// buildServiceEndpoints joins the per-endpoint series into the endpoints table, busiest by
+// total time first. Pure, for tests.
+func buildServiceEndpoints(r map[string][]tmSeries, secs float64) []ServiceEndpointRow {
+	if secs <= 0 {
+		secs = 1
+	}
+	key := func(l map[string]string) string { return l["name"] + "\x00" + l["kind"] }
+	rows := map[string]*ServiceEndpointRow{}
+	for _, s := range r["epCount"] {
+		n := finite(s.Value)
+		if n <= 0 {
+			continue
+		}
+		rows[key(s.Labels)] = &ServiceEndpointRow{Name: s.Labels["name"], Kind: s.Labels["kind"], Requests: n, Rate: n / secs}
+	}
+	for _, s := range r["epErrors"] {
+		if row, ok := rows[key(s.Labels)]; ok {
+			row.Errors += finite(s.Value)
+		}
+	}
+	for _, s := range r["epQuantiles"] {
+		row, ok := rows[key(s.Labels)]
+		if !ok {
+			continue
+		}
+		ms := finite(s.Value) * 1000
+		switch s.Labels["p"] {
+		case "0.5":
+			row.P50Ms = ms
+		case "0.95":
+			row.P95Ms = ms
+		case "0.99":
+			row.P99Ms = ms
+		}
+	}
+	for _, s := range r["epTime"] {
+		if row, ok := rows[key(s.Labels)]; ok {
+			row.TotalSec += finite(s.Value)
+		}
+	}
+	out := make([]ServiceEndpointRow, 0, len(rows))
+	for _, row := range rows {
+		row.ErrorRate = pct(row.Errors, row.Requests)
+		out = append(out, *row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalSec != out[j].TotalSec {
+			return out[i].TotalSec > out[j].TotalSec
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // spanAttr reads a selected attribute whether Tempo kept its scope prefix or not

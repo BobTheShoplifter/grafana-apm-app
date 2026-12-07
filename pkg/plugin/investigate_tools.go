@@ -120,6 +120,7 @@ func investigationTools() map[string]investigationTool {
 			run:      runListLabels,
 		},
 	}
+	tools = append(tools, apmInvestigationTools()...)
 	out := make(map[string]investigationTool, len(tools))
 	for _, t := range tools {
 		out[t.name] = t

@@ -48,6 +48,12 @@ export function endpointSelectors(
   return { svc, ep: `${svc} && span:name=${traceQLString(name)} && span:kind=${kind}` };
 }
 
+/** Every request a service answers (its server and consumer spans), for the service overview. */
+export function serviceSelectors(namespace: string, service: string): EndpointSelectors {
+  const { svc } = endpointSelectors(namespace, service, '', 'server');
+  return { svc, ep: `${svc} && (span:kind=server || span:kind=consumer)` };
+}
+
 /** The service's own calls out of a request. */
 export function outboundSelector(sel: EndpointSelectors, extra = ''): string {
   return `{${sel.svc} && (span:kind=client || span:kind=producer)${extra ? ` && ${extra}` : ''}}`;
@@ -193,6 +199,30 @@ export function timeShareFrames(frames: DataFrame[], selfName: string): DataFram
   return out;
 }
 
+/**
+ * Keeps the n series with the largest total (or mean, for latency) over the whole window.
+ * TraceQL's topk picks per bucket, so the set drifts over time and a "top 5" chart shows
+ * many more than 5 series. Pure, for tests.
+ */
+export function topSeries(frames: DataFrame[], n: number, by: 'sum' | 'mean' = 'sum'): DataFrame[] {
+  const score = (frame: DataFrame) => {
+    const values = Array.from(series(frame).values());
+    const sum = values.reduce((s, v) => s + v, 0);
+    return by === 'mean' ? (values.length ? sum / values.length : 0) : sum;
+  };
+  return frames
+    .map((frame) => ({ frame, score: score(frame) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, n)
+    .map((x) => x.frame);
+}
+
+export const keepTop =
+  (n: number, by: 'sum' | 'mean' = 'sum'): CustomTransformOperator =>
+  () =>
+  (source) =>
+    source.pipe(map((frames) => topSeries(frames, n, by)));
+
 const timeShare =
   (selfName: string): CustomTransformOperator =>
   () =>
@@ -203,10 +233,14 @@ function tempoQuery(refId: string, query: string) {
   return { refId, queryType: 'traceql', query, metricsQueryType: 'range' };
 }
 
-function runner(tracesUid: string, queries: Array<ReturnType<typeof tempoQuery>>): SceneQueryRunner {
+function runner(
+  tracesUid: string,
+  queries: Array<ReturnType<typeof tempoQuery>>,
+  maxDataPoints = 120
+): SceneQueryRunner {
   return new SceneQueryRunner({
     datasource: { uid: tracesUid, type: 'tempo' },
-    maxDataPoints: 120,
+    maxDataPoints,
     queries,
   });
 }
@@ -232,10 +266,19 @@ export interface EndpointSceneInput {
   service: string;
   from: string;
   to: string;
+  /** What the requests are: "this endpoint" (default) or "the service". */
+  subject?: string;
 }
 
 /** Requests and errors, errors by status code, latency percentiles, % of time spent. */
-export function buildSummaryScene({ sel, tracesUid, service, from, to }: EndpointSceneInput): EmbeddedScene {
+export function buildSummaryScene({
+  sel,
+  tracesUid,
+  service,
+  from,
+  to,
+  subject = 'this endpoint',
+}: EndpointSceneInput): EmbeddedScene {
   const r = `{${sel.ep}}`;
   const rErr = `{${sel.ep} && status=error}`;
 
@@ -248,13 +291,17 @@ export function buildSummaryScene({ sel, tracesUid, service, from, to }: Endpoin
     tempoQuery('A', `${r} | quantile_over_time(span:duration, .5, .75, .9, .95, .99)`),
     tempoQuery('B', `${r} | max_over_time(span:duration)`),
   ]);
-  const share = runner(tracesUid, [
-    tempoQuery('A', `${r} | sum_over_time(span:duration)`),
-    tempoQuery(
-      'B',
-      `${r} >> ${outboundSelector(sel)} | sum_over_time(span:duration) by (span.db.system, span.server.address, span.messaging.system)`
-    ),
-  ]);
+  const share = runner(
+    tracesUid,
+    [
+      tempoQuery('A', `${r} | sum_over_time(span:duration)`),
+      tempoQuery(
+        'B',
+        `${r} >> ${outboundSelector(sel)} | sum_over_time(span:duration) by (span.db.system, span.server.address, span.messaging.system)`
+      ),
+    ],
+    60
+  );
 
   const row = (children: SceneFlexItem[]) => new SceneFlexLayout({ direction: 'row', children });
 
@@ -269,7 +316,7 @@ export function buildSummaryScene({ sel, tracesUid, service, from, to }: Endpoin
             height: 230,
             body: bars()
               .setTitle('Requests and errors')
-              .setDescription('Every request to this endpoint, counted from all spans in the window.')
+              .setDescription(`Every request to ${subject}, counted from all spans in the window.`)
               .setData(transformed(requests, [named((l) => (isErrorSeries(l) ? 'Errors' : 'Requests'))]))
               .setUnit('reqps')
               .setOverrides((b) =>
@@ -372,6 +419,52 @@ export function buildVersionScene({ sel, tracesUid, from, to }: EndpointSceneInp
           body: bars()
             .setTitle('Errors by version')
             .setData(transformed(errors, [named(byVersion)]))
+            .setUnit('reqps')
+            .setColor(paletteColor)
+            .build(),
+        }),
+      ],
+    }),
+  });
+}
+
+/** Requests, p95 latency and errors for the busiest endpoints of a service (top 5 each). */
+export function buildTopEndpointsScene({ sel, tracesUid, from, to }: EndpointSceneInput): EmbeddedScene {
+  const r = `{${sel.ep}}`;
+  const by = 'by (span:name)';
+  const byName = (l: Labels | undefined) => labelValue(l, 'name') || 'unknown';
+  const requests = runner(tracesUid, [tempoQuery('A', `${r} | rate() ${by}`)]);
+  const p95 = runner(tracesUid, [tempoQuery('A', `${r} | quantile_over_time(span:duration, .95) ${by}`)]);
+  const errors = runner(tracesUid, [tempoQuery('A', `{${sel.ep} && status=error} | rate() ${by}`)]);
+  return new EmbeddedScene({
+    $timeRange: new SceneTimeRange({ from, to }),
+    $behaviors: [new behaviors.CursorSync({ sync: DashboardCursorSync.Crosshair })],
+    body: new SceneFlexLayout({
+      direction: 'row',
+      children: [
+        new SceneFlexItem({
+          height: 220,
+          body: bars()
+            .setTitle('Requests (top 5)')
+            .setData(transformed(requests, [keepTop(5), named(byName)]))
+            .setUnit('reqps')
+            .setColor(paletteColor)
+            .build(),
+        }),
+        new SceneFlexItem({
+          height: 220,
+          body: PanelBuilders.timeseries()
+            .setTitle('p95 latency (top 5 slowest)')
+            .setData(transformed(p95, [keepTop(5, 'mean'), named(byName)]))
+            .setUnit('s')
+            .setColor(paletteColor)
+            .build(),
+        }),
+        new SceneFlexItem({
+          height: 220,
+          body: bars()
+            .setTitle('Errors (top 5)')
+            .setData(transformed(errors, [keepTop(5), named(byName)]))
             .setUnit('reqps')
             .setColor(paletteColor)
             .build(),

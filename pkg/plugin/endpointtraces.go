@@ -32,8 +32,10 @@ type EndpointBreakdownPart struct {
 
 // EndpointTraceRow is one recent request.
 type EndpointTraceRow struct {
-	TraceID    string                  `json:"traceId"`
-	SpanID     string                  `json:"spanId"`
+	TraceID string `json:"traceId"`
+	SpanID  string `json:"spanId"`
+	// Name is the request's span name (the endpoint), for lists that mix endpoints.
+	Name       string                  `json:"name"`
 	StartMs    int64                   `json:"startMs"`
 	DurationMs float64                 `json:"durationMs"`
 	Method     string                  `json:"method,omitempty"`
@@ -107,7 +109,13 @@ func (a *App) queryEndpointTraces(ctx context.Context, headers http.Header, trac
 	ctx, cancel := context.WithTimeout(ctx, endpointTracesLimit)
 	defer cancel()
 
-	s := a.endpointSelectors(namespace, service, name, kind)
+	return a.requestTraces(ctx, api, a.endpointSelectors(namespace, service, name, kind), status, from, to, logger)
+}
+
+// requestTraces samples and lists the requests `s.ep` matches (one endpoint, or every request
+// of a service).
+func (a *App) requestTraces(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, from, to time.Time, logger log.Logger) EndpointTracesResponse {
+	resp := EndpointTracesResponse{Mode: "traceql", Points: []EndpointTracePoint{}, Traces: []EndpointTraceRow{}}
 	ep := s.ep
 	switch status {
 	case "error":
@@ -250,6 +258,7 @@ func buildTraceRow(traceID string, root tempoSpan, outbound []tempoSpan) Endpoin
 	row := EndpointTraceRow{
 		TraceID:    traceID,
 		SpanID:     root.SpanID,
+		Name:       root.Name,
 		StartMs:    int64(root.StartMs),
 		DurationMs: total,
 		Method:     root.Attrs["http.request.method"],

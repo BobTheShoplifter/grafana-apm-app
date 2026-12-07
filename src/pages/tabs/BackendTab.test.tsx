@@ -13,6 +13,11 @@ import {
   RuntimeResponse,
 } from '../../api/client';
 
+// The service summary (Tempo, Scenes) has its own tests; here it is a stub.
+jest.mock('./backend/ServiceSummary', () => ({
+  ServiceSummary: () => <div>service summary</div>,
+}));
+
 jest.mock('../../api/client', () => ({
   getEndpoints: jest.fn(),
   getGraphQLMetrics: jest.fn(),
@@ -72,33 +77,27 @@ describe('BackendTab', () => {
     (getGraphQLMetrics as jest.Mock).mockResolvedValue(null);
   });
 
-  it('renders both the Endpoints and Runtime sections', async () => {
+  it('renders the service summary, all operations and runtime sections', async () => {
     (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, http: [httpEndpoint] });
     (getRuntimeMetrics as jest.Mock).mockResolvedValue(containerRuntime);
 
     renderBackendTab();
 
-    expect(screen.getByText('Endpoints')).toBeInTheDocument();
-    expect(screen.getByText('RED — rate, errors, duration per operation')).toBeInTheDocument();
+    expect(screen.getByText('service summary')).toBeInTheDocument();
+    expect(screen.getByText('All operations')).toBeInTheDocument();
     expect(await screen.findByText('/health')).toBeInTheDocument();
-    expect(screen.getByText('Runtime — process resources')).toBeInTheDocument();
+    expect(screen.getByText('Runtime and infrastructure — container and process resources')).toBeInTheDocument();
   });
 
-  it('keeps the Runtime section collapsed by default', async () => {
+  it('shows the runtime section open, like an APM service page', async () => {
     (getEndpoints as jest.Mock).mockResolvedValue(emptyEndpoints);
     (getRuntimeMetrics as jest.Mock).mockResolvedValue(containerRuntime);
 
     renderBackendTab();
 
-    // The collapse header renders immediately; its content (the RuntimeTab,
-    // and therefore its getRuntimeMetrics fetch) is not mounted until opened.
-    expect(screen.getByText('Runtime — process resources')).toBeInTheDocument();
-    expect(screen.queryByText('Container Resources')).not.toBeInTheDocument();
-    expect(getRuntimeMetrics).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByText('Runtime — process resources'));
-
     expect(await screen.findByText('Container Resources')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Runtime and infrastructure — container and process resources'));
+    expect(screen.queryByText('Container Resources')).not.toBeInTheDocument();
   });
 
   it('forwards onViewTraces from the Endpoints section', async () => {
@@ -153,5 +152,48 @@ describe('RuntimeTab (standalone, backward-compat)', () => {
     );
 
     expect(await screen.findByText('Container Resources')).toBeInTheDocument();
+  });
+});
+
+// Switching the sort column used to make two URL updates in one click; React Router gave
+// both the same previous params, so the second undid the first and only the direction flipped.
+describe('ServerTab sorting', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getGraphQLMetrics as jest.Mock).mockResolvedValue(null);
+  });
+
+  const ep = (route: string, rate: number, errorRate: number, p95Duration: number): EndpointSummary => ({
+    ...httpEndpoint,
+    spanName: `GET ${route}`,
+    httpRoute: route,
+    rate,
+    errorRate,
+    p95Duration,
+  });
+
+  const order = () => screen.getAllByText(/^\/(fast|slow|broken)$/).map((el) => el.textContent);
+
+  it('sorts by another column in one click', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({
+      ...emptyEndpoints,
+      http: [ep('/fast', 10, 0, 5), ep('/slow', 5, 1, 900), ep('/broken', 1, 50, 20)],
+    });
+    render(
+      <MemoryRouter>
+        <ServerTab service="checkout" namespace="team-a" fromMs={1000} toMs={2000} />
+      </MemoryRouter>
+    );
+    await screen.findByText('/fast');
+    expect(order()).toEqual(['/fast', '/slow', '/broken']);
+
+    fireEvent.click(screen.getByText('Error %'));
+    expect(order()).toEqual(['/broken', '/slow', '/fast']);
+
+    fireEvent.click(screen.getByText('P95'));
+    expect(order()).toEqual(['/slow', '/broken', '/fast']);
+
+    fireEvent.click(screen.getByText('P95'));
+    expect(order()).toEqual(['/fast', '/broken', '/slow']);
   });
 });

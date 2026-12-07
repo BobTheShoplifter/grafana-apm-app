@@ -163,7 +163,7 @@ export function BreakdownLegend({ colors }: { colors: Map<string, string> }) {
 }
 
 /** The newest requests; click one to open its trace. */
-export function RecentTraces({ rows }: { rows: EndpointTraceRow[] }) {
+export function RecentTraces({ rows, showName }: { rows: EndpointTraceRow[]; showName?: boolean }) {
   const styles = useStyles2(getStyles);
   const colors = useBreakdownColors(rows);
   const hasIp = rows.some((r) => r.clientIp);
@@ -175,6 +175,7 @@ export function RecentTraces({ rows }: { rows: EndpointTraceRow[] }) {
         <thead>
           <tr>
             <th>Date</th>
+            {showName && <th>Endpoint</th>}
             <th className={styles.num}>Duration</th>
             {hasMethod && <th>Method</th>}
             <th>Status</th>
@@ -192,6 +193,11 @@ export function RecentTraces({ rows }: { rows: EndpointTraceRow[] }) {
               onClick={() => openTraceDrawer(r.traceId, r.spanId)}
             >
               <td className={styles.nowrap}>{dateTimeFormat(r.startMs, { format: 'MMM DD HH:mm:ss.SSS' })}</td>
+              {showName && (
+                <td className={styles.endpoint} title={r.name}>
+                  {r.name}
+                </td>
+              )}
               <td className={styles.num}>{formatMs(r.durationMs)}</td>
               {hasMethod && <td>{r.method}</td>}
               <td>
@@ -313,6 +319,13 @@ const getStyles = (theme: GrafanaTheme2) => ({
   nowrap: css`
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  `,
+  endpoint: css`
+    font-family: ${theme.typography.fontFamilyMonospace};
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   `,
   message: css`
     max-width: 280px;

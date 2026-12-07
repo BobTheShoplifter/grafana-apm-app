@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, PageLayoutType } from '@grafana/data';
 import { PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Icon, IconButton, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
 import {
   EndpointDetailResponse,
   EndpointKind,
@@ -21,45 +21,11 @@ import { sanitizeParam, useAppNavigate } from '../utils/navigation';
 import { useFetch } from '../utils/useFetch';
 import { useTimeRange } from '../utils/timeRange';
 import { DependencyMap } from './endpoint/DependencyMap';
+import { Section, SectionLoading } from './endpoint/Section';
 import { DownstreamTable, ErrorGroups, SpanSummary, VersionsTable } from './endpoint/EndpointTables';
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatMs } from './endpoint/format';
-
-function Section({
-  title,
-  icon,
-  right,
-  children,
-}: {
-  title: string;
-  icon: React.ComponentProps<typeof Icon>['name'];
-  right?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  const styles = useStyles2(getStyles);
-  const [open, setOpen] = useState(true);
-  return (
-    <section className={styles.section}>
-      <div className={styles.sectionHead}>
-        <IconButton
-          name={open ? 'angle-down' : 'angle-right'}
-          onClick={() => setOpen(!open)}
-          tooltip={open ? 'Collapse' : 'Expand'}
-        />
-        <Icon name={icon} className={styles.sectionIcon} />
-        <h3 className={styles.sectionTitle}>{title}</h3>
-        <div className={styles.sectionRight}>{right}</div>
-      </div>
-      {open && <div className={styles.sectionBody}>{children}</div>}
-    </section>
-  );
-}
-
-/** Shown in a section while the endpoint's tables are computed (every span, so it can take a while). */
-function SectionLoading({ loading }: { loading: boolean }) {
-  return loading ? <LoadingPlaceholder text="Counting every request in the window…" /> : null;
-}
 
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
@@ -120,7 +86,9 @@ function EndpointDetail() {
   );
 
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
-  const goService = () => appNavigate(serviceHref, envFilter ? { environment: envFilter } : undefined);
+  // Back to the tab the endpoint was opened from (the page passes it along as `tab`).
+  const backTab = searchParams.get('tab') ?? '';
+  const goService = () => appNavigate(serviceHref, { environment: envFilter, tab: backTab });
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>
     appNavigate(`dependencies/${encodeURIComponent(address)}`, envFilter ? { environment: envFilter } : undefined);
@@ -347,31 +315,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-weight: ${theme.typography.fontWeightMedium};
     font-variant-numeric: tabular-nums;
     color: ${theme.colors.error.text};
-  `,
-  section: css`
-    border: 1px solid ${theme.colors.border.weak};
-    border-radius: ${theme.shape.radius.default};
-    background: ${theme.colors.background.primary};
-  `,
-  sectionHead: css`
-    display: flex;
-    align-items: center;
-    gap: ${theme.spacing(1)};
-    padding: ${theme.spacing(1, 1.5)};
-    border-bottom: 1px solid ${theme.colors.border.weak};
-  `,
-  sectionIcon: css`
-    color: ${theme.colors.text.secondary};
-  `,
-  sectionTitle: css`
-    margin: 0;
-    font-size: ${theme.typography.h5.fontSize};
-  `,
-  sectionRight: css`
-    margin-left: auto;
-  `,
-  sectionBody: css`
-    padding: ${theme.spacing(1.5)};
   `,
   empty: css`
     color: ${theme.colors.text.secondary};

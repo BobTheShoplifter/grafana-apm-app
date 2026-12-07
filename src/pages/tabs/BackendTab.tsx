@@ -4,6 +4,7 @@ import { useStyles2 } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { ServerTab } from './ServerTab';
+import { ServiceSummary } from './backend/ServiceSummary';
 import { EndpointKind } from '../../api/client';
 import { RuntimeTab } from './RuntimeTab';
 
@@ -48,10 +49,19 @@ export function BackendTab({
 
   return (
     <div className={styles.container}>
+      <ServiceSummary
+        service={service}
+        namespace={namespace}
+        environment={environment}
+        onOpenEndpoint={onOpenEndpoint}
+      />
+
       <section className={styles.section}>
         <div className={styles.sectionHeader}>
-          <h3 className={styles.sectionTitle}>Endpoints</h3>
-          <span className={styles.sectionSubtitle}>RED — rate, errors, duration per operation</span>
+          <h3 className={styles.sectionTitle}>All operations</h3>
+          <span className={styles.sectionSubtitle}>
+            Inbound, outbound, database, messaging and internal spans, from span metrics
+          </span>
         </div>
         <ServerTab
           service={service}
@@ -65,7 +75,7 @@ export function BackendTab({
       </section>
 
       <section className={styles.section}>
-        <CollapsibleSection label="Runtime — process resources">
+        <CollapsibleSection label="Runtime and infrastructure — container and process resources" defaultOpen>
           <RuntimeTab service={service} namespace={namespace} environment={environment} fromMs={fromMs} toMs={toMs} />
         </CollapsibleSection>
       </section>

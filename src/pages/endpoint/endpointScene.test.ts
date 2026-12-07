@@ -9,6 +9,7 @@ import {
   peerName,
   percentileName,
   timeShareFrames,
+  topSeries,
   traceQLString,
 } from './endpointScene';
 import { formatMs, shortVersion, timeAgo } from './format';
@@ -148,5 +149,26 @@ describe('format helpers', () => {
     expect(timeAgo(0, 2 * 3600_000)).toBe('2 hours ago');
     expect(shortVersion('sha-e68b7a8e6212aabbccdd')).toBe('sha-e68b7a8e6212');
     expect(shortVersion('v1.2.3')).toBe('v1.2.3');
+  });
+});
+
+describe('topSeries', () => {
+  it('keeps the series with the largest total over the window, not per bucket', () => {
+    const frames = [
+      frame('A', { name: 'a' }, [
+        [1, 10],
+        [2, 0],
+      ]),
+      frame('A', { name: 'b' }, [
+        [1, 3],
+        [2, 3],
+      ]),
+      frame('A', { name: 'c' }, [
+        [1, 1],
+        [2, 1],
+      ]),
+    ];
+    expect(topSeries(frames, 2).map((f) => f.fields[1].labels?.name)).toEqual(['a', 'b']);
+    expect(topSeries(frames, 1, 'mean').map((f) => f.fields[1].labels?.name)).toEqual(['a']);
   });
 });

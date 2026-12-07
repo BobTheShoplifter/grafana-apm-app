@@ -1,0 +1,218 @@
+import React, { useMemo, useState } from 'react';
+import { css } from '@emotion/css';
+import { GrafanaTheme2 } from '@grafana/data';
+import { Alert, RadioButtonGroup, useStyles2 } from '@grafana/ui';
+import {
+  EndpointDetailResponse,
+  EndpointKind,
+  EndpointTracesResponse,
+  getServiceOverview,
+  getServiceOverviewTraces,
+} from '../../../api/client';
+import { usePluginDatasources } from '../../../utils/datasources';
+import { formatErrorRate, formatRate } from '../../../utils/format';
+import { useAppNavigate } from '../../../utils/navigation';
+import { useFetch } from '../../../utils/useFetch';
+import { useTimeRange } from '../../../utils/timeRange';
+import { DependencyMap } from '../../endpoint/DependencyMap';
+import { DownstreamTable, ErrorGroups, VersionsTable } from '../../endpoint/EndpointTables';
+import { Section, SectionLoading } from '../../endpoint/Section';
+import { RecentTraces, TraceScatter } from '../../endpoint/TraceViews';
+import {
+  buildSummaryScene,
+  buildTopEndpointsScene,
+  buildVersionScene,
+  serviceSelectors,
+} from '../../endpoint/endpointScene';
+import { formatMs } from '../../endpoint/format';
+import { ServiceEndpointsTable } from './ServiceEndpointsTable';
+
+interface Props {
+  service: string;
+  namespace: string;
+  environment?: string;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+}
+
+/**
+ * The service as one page, like an APM tool's service page: summary charts, every endpoint
+ * (sortable), deployments, dependencies, traces and errors. Everything but the trace scatter
+ * and the request list counts every span in the window (TraceQL metrics).
+ */
+export function ServiceSummary({ service, namespace, environment, onOpenEndpoint }: Props) {
+  const styles = useStyles2(getStyles);
+  const appNavigate = useAppNavigate();
+  const { from, to, fromMs, toMs } = useTimeRange();
+  const ds = usePluginDatasources(environment || undefined);
+  const tracesUid = ds.tracesUid ?? '';
+  const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
+
+  const overview = useFetch<EndpointDetailResponse>(
+    () => getServiceOverview(namespace, service, fromMs, toMs, tracesUid),
+    [namespace, service, fromMs, toMs, tracesUid],
+    { skip: !tracesUid }
+  );
+  const traces = useFetch<EndpointTracesResponse>(
+    () => getServiceOverviewTraces(namespace, service, fromMs, toMs, tracesUid, traceStatus || undefined),
+    [namespace, service, fromMs, toMs, tracesUid, traceStatus],
+    { skip: !tracesUid }
+  );
+
+  const sel = useMemo(() => serviceSelectors(namespace, service), [namespace, service]);
+  const input = useMemo(
+    () => ({ sel, tracesUid, service, from, to, subject: 'the service' }),
+    [sel, tracesUid, service, from, to]
+  );
+  const summaryScene = useMemo(() => (tracesUid ? buildSummaryScene(input) : null), [input, tracesUid]);
+  const topScene = useMemo(() => (tracesUid ? buildTopEndpointsScene(input) : null), [input, tracesUid]);
+  const versionScene = useMemo(() => (tracesUid ? buildVersionScene(input) : null), [input, tracesUid]);
+
+  const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
+  const openDependency = (address: string) =>
+    appNavigate(`dependencies/${encodeURIComponent(address)}`, environment ? { environment } : undefined);
+
+  if (!tracesUid) {
+    return (
+      <Alert severity="info" title="No traces datasource">
+        The service summary reads Tempo. Configure a traces datasource in the app settings.
+      </Alert>
+    );
+  }
+
+  const d = overview.data;
+  const loading = <SectionLoading loading={overview.loading} />;
+
+  return (
+    <div className={styles.page}>
+      {d?.mode === 'unavailable' && (
+        <Alert severity="warning" title="Tempo did not answer">
+          {d.note || 'TraceQL metrics are unavailable.'}
+        </Alert>
+      )}
+
+      <Section title="Service summary" icon="chart-line">
+        {d && d.mode === 'traceql' && (
+          <div className={styles.stats}>
+            <Stat label="Requests" value={formatRate(d.summary.rate)} />
+            <Stat label="Errors" value={formatErrorRate(d.summary.errorRate)} error={d.summary.errorRate > 0} />
+            <Stat label="p50" value={formatMs(d.summary.p50Ms)} />
+            <Stat label="p95" value={formatMs(d.summary.p95Ms)} />
+            <Stat label="p99" value={formatMs(d.summary.p99Ms)} />
+            <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
+          </div>
+        )}
+        {summaryScene && <summaryScene.Component model={summaryScene} />}
+      </Section>
+
+      <Section title="Endpoints" icon="list-ul">
+        {topScene && <topScene.Component model={topScene} />}
+        {d?.endpoints ? <ServiceEndpointsTable rows={d.endpoints} onOpen={onOpenEndpoint} /> : loading}
+      </Section>
+
+      <Section title="Deployments" icon="code-branch">
+        {versionScene && <versionScene.Component model={versionScene} />}
+        {d ? <VersionsTable versions={d.versions} /> : loading}
+      </Section>
+
+      <Section title="Dependencies" icon="sitemap">
+        {d ? (
+          <>
+            <DependencyMap
+              endpoint={service}
+              service="all endpoints"
+              rate={d.summary.rate}
+              errorRate={d.summary.errorRate}
+              upstreams={d.upstreams}
+              untracedRate={d.summary.untracedRate}
+              downstreams={d.downstreams}
+              onOpenService={openService}
+              onOpenDependency={openDependency}
+            />
+            <DownstreamTable peers={d.downstreams} onOpenDependency={openDependency} />
+          </>
+        ) : (
+          loading
+        )}
+      </Section>
+
+      <Section
+        title="Traces"
+        icon="gf-traces"
+        right={
+          <RadioButtonGroup<'' | 'error'>
+            size="sm"
+            value={traceStatus}
+            onChange={(v) => setTraceStatus(v === 'error' ? 'error' : '')}
+            options={[
+              { label: 'All', value: '' },
+              { label: 'Errors', value: 'error' },
+            ]}
+          />
+        }
+      >
+        <SectionLoading loading={traces.loading && !traces.data} text="Sampling traces…" />
+        {traces.data && (
+          <>
+            <TraceScatter points={traces.data.points} fromMs={fromMs} toMs={toMs} />
+            {traces.data.traces.length > 0 ? (
+              <RecentTraces rows={traces.data.traces} showName />
+            ) : (
+              <p className={styles.empty}>No requests in the window.</p>
+            )}
+          </>
+        )}
+      </Section>
+
+      <Section title="Errors" icon="bug">
+        {d ? <ErrorGroups groups={d.errors} whereLabel="Endpoint" whereFallback="(request)" /> : loading}
+      </Section>
+    </div>
+  );
+}
+
+function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
+  const styles = useStyles2(getStyles);
+  return (
+    <div className={styles.stat}>
+      <span className={styles.statLabel}>{label}</span>
+      <span className={error ? styles.statValueError : styles.statValue}>{value}</span>
+    </div>
+  );
+}
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  page: css`
+    display: flex;
+    flex-direction: column;
+    gap: ${theme.spacing(2)};
+  `,
+  stats: css`
+    display: flex;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(4)};
+    padding: ${theme.spacing(0.5, 0.5, 1.5)};
+  `,
+  stat: css`
+    display: flex;
+    flex-direction: column;
+    gap: ${theme.spacing(0.25)};
+  `,
+  statLabel: css`
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+  statValue: css`
+    font-size: ${theme.typography.h4.fontSize};
+    font-weight: ${theme.typography.fontWeightMedium};
+    font-variant-numeric: tabular-nums;
+  `,
+  statValueError: css`
+    font-size: ${theme.typography.h4.fontSize};
+    font-weight: ${theme.typography.fontWeightMedium};
+    font-variant-numeric: tabular-nums;
+    color: ${theme.colors.error.text};
+  `,
+  empty: css`
+    color: ${theme.colors.text.secondary};
+  `,
+});

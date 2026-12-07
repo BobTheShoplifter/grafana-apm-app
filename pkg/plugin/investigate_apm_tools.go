@@ -1,0 +1,386 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
+)
+
+// The investigation's APM tools: the same exact numbers the service, endpoint and dependency
+// pages show, computed from every span with TraceQL metrics, plus raw TraceQL metrics for
+// anything else. They answer in one call what would otherwise take many raw queries.
+
+const maxAPMRows = 15
+
+func apmInvestigationTools() []investigationTool {
+	return []investigationTool{
+		{
+			name: "service_overview",
+			description: "Exact numbers for a service from every span (TraceQL metrics, not a sample): request rate, " +
+				"error rate, p50/p95/p99; its endpoints, busiest by total time, with error rates and p95; what it calls " +
+				"(databases, caches, HTTP hosts, queues) with calls per request, error rate, p95 and share of request " +
+				"time; its callers; deployed versions with first/last seen, error rate and p95; and error groups with " +
+				"their newest message and trace id. Good first call. Defaults to the service under investigation.",
+			properties: withTimeProps(map[string]any{
+				"service":   map[string]any{"type": "string", "description": "Another service to look at instead (its name in resource.service.name)."},
+				"namespace": map[string]any{"type": "string", "description": "That service's namespace (resource.service.namespace). Omit for the investigated service's."},
+			}),
+			run: runServiceOverviewTool,
+		},
+		{
+			name: "endpoint_detail",
+			description: "Exact numbers for one endpoint of the service (a server span name such as \"GET /v1/users/:id\", " +
+				"or a consumer span name), from every span: rate, errors, p50/p95/p99, callers, downstream calls with " +
+				"their share of the endpoint's time, versions, error groups, and the span summary (which spans each " +
+				"request runs, how many, how long). Take endpoint names from service_overview.",
+			properties: withTimeProps(map[string]any{
+				"endpoint":  map[string]any{"type": "string", "description": "The endpoint's span name, exactly."},
+				"kind":      map[string]any{"type": "string", "enum": []string{"server", "consumer"}, "description": "server (default) or consumer."},
+				"service":   map[string]any{"type": "string", "description": "Another service instead of the investigated one."},
+				"namespace": map[string]any{"type": "string", "description": "That service's namespace."},
+			}),
+			required: []string{"endpoint"},
+			run:      runEndpointDetailTool,
+		},
+		{
+			name: "dependency_detail",
+			description: "Exact numbers for one dependency (an external host, a database or a queue, named as " +
+				"service_overview names it: a host such as api.example.com, or a database name) from every call to it " +
+				"by every service: calls, errors, p50/p95/p99, total time spent, operations per calling service, and " +
+				"error groups (exception or error type, status code, newest message, trace id).",
+			properties: withTimeProps(map[string]any{
+				"name": map[string]any{"type": "string", "description": "The host, database name or peer.service."},
+			}),
+			required: []string{"name"},
+			run:      runDependencyDetailTool,
+		},
+		{
+			name: "traceql_metrics",
+			description: "Run a TraceQL metrics query over every span (Tempo), for anything the other tools do not cover. " +
+				"Examples: {resource.service.name=\"api\" && status=error} | rate() by (span:name); " +
+				"{resource.service.name=\"api\" && span:kind=server} | quantile_over_time(span:duration, .99) by (span:name); " +
+				"{resource.service.name=\"api\" && span:name=\"GET /x\"} >> {span:kind=client} | sum_over_time(span:duration) by (span.server.address). " +
+				"Functions: rate, count_over_time, sum_over_time, avg_over_time, min/max_over_time, quantile_over_time, " +
+				"histogram_over_time, then optionally | topk(n). Durations are in seconds.",
+			properties: withTimeProps(map[string]any{
+				"query":   map[string]any{"type": "string", "description": "The TraceQL metrics query."},
+				"instant": map[string]any{"type": "boolean", "description": "One value per series over the whole range instead of a series. Default false."},
+			}),
+			required: []string{"query"},
+			run:      runTraceQLMetricsTool,
+		},
+	}
+}
+
+// tempoAPI for the investigation: Grafana's proxy to the investigation's traces datasource,
+// with the request's auth.
+func (inv *investigation) tempo() (*tempoAPI, error) {
+	base := inv.app.tempoURL(inv.env)
+	if base == "" {
+		return nil, errors.New("no traces datasource is configured")
+	}
+	return &tempoAPI{base: base, headers: inv.headers, token: inv.token, client: inv.http}, nil
+}
+
+type apmServiceArgs struct {
+	Service   string `json:"service"`
+	Namespace string `json:"namespace"`
+	timeArgs
+}
+
+func (inv *investigation) serviceArg(a apmServiceArgs) (string, string) {
+	if strings.TrimSpace(a.Service) == "" {
+		return inv.namespace, inv.service
+	}
+	return strings.TrimSpace(a.Namespace), strings.TrimSpace(a.Service)
+}
+
+func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
+	var args apmServiceArgs
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	start, end, err := inv.window(args.timeArgs)
+	if err != nil {
+		return "", err
+	}
+	api, err := inv.tempo()
+	if err != nil {
+		return "", err
+	}
+	ns, svc := inv.serviceArg(args)
+	resp := inv.app.requestDetail(ctx, api, inv.app.serviceSelectors(ns, svc), svc, "service", true, start, end, log.DefaultLogger)
+	return formatRequestDetail("Service "+svc, resp, start, end), nil
+}
+
+func runEndpointDetailTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
+	var args struct {
+		Endpoint string `json:"endpoint"`
+		Kind     string `json:"kind"`
+		apmServiceArgs
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(args.Endpoint) == "" {
+		return "", errors.New("endpoint is required")
+	}
+	kind := args.Kind
+	if !endpointKinds[kind] {
+		kind = "server"
+	}
+	start, end, err := inv.window(args.timeArgs)
+	if err != nil {
+		return "", err
+	}
+	api, err := inv.tempo()
+	if err != nil {
+		return "", err
+	}
+	ns, svc := inv.serviceArg(args.apmServiceArgs)
+	resp := inv.app.requestDetail(ctx, api, inv.app.endpointSelectors(ns, svc, args.Endpoint, kind), args.Endpoint, kind, false, start, end, log.DefaultLogger)
+	return formatRequestDetail(fmt.Sprintf("Endpoint %q of %s", args.Endpoint, svc), resp, start, end), nil
+}
+
+func runDependencyDetailTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
+	var args struct {
+		Name string `json:"name"`
+		timeArgs
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(args.Name) == "" {
+		return "", errors.New("name is required")
+	}
+	start, end, err := inv.window(args.timeArgs)
+	if err != nil {
+		return "", err
+	}
+	api, err := inv.tempo()
+	if err != nil {
+		return "", err
+	}
+	resp := inv.app.dependencyAnalysis(ctx, api, strings.TrimSpace(args.Name), start, end, log.DefaultLogger)
+	return formatDependencyAnalysis(args.Name, resp, start, end), nil
+}
+
+func runTraceQLMetricsTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
+	var args struct {
+		Query   string `json:"query"`
+		Instant bool   `json:"instant"`
+		timeArgs
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	if !strings.Contains(args.Query, "|") {
+		return "", errors.New("a TraceQL metrics query needs a pipeline, e.g. {…} | rate()")
+	}
+	start, end, err := inv.window(args.timeArgs)
+	if err != nil {
+		return "", err
+	}
+	api, err := inv.tempo()
+	if err != nil {
+		return "", err
+	}
+	if args.Instant {
+		series, err := api.metricsInstant(ctx, args.Query, start, end)
+		if err != nil {
+			return "", err
+		}
+		return formatTraceQLSeries(series, true), nil
+	}
+	series, err := api.metricsRange(ctx, args.Query, start, end, metricsStep(start, end))
+	if err != nil {
+		return "", err
+	}
+	return formatTraceQLSeries(series, false), nil
+}
+
+func formatTraceQLSeries(series []tmSeries, instant bool) string {
+	if len(series) == 0 {
+		return "No series matched."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d series", len(series))
+	if len(series) > maxToolSeries {
+		fmt.Fprintf(&b, " (showing %d; filter or topk to see the rest)", maxToolSeries)
+		series = series[:maxToolSeries]
+	}
+	b.WriteString(".\n")
+	for _, s := range series {
+		b.WriteString(formatLabels(s.Labels))
+		if instant {
+			fmt.Fprintf(&b, " = %s\n", fmtNum(finite(s.Value)))
+			continue
+		}
+		values := make([][2]any, 0, len(s.Points))
+		for _, p := range s.Points {
+			values = append(values, [2]any{float64(p.TimeMs) / 1000, strconv.FormatFloat(p.Value, 'f', -1, 64)})
+		}
+		b.WriteString(summariseSeries(values))
+	}
+	return truncate(b.String(), maxToolResultChars)
+}
+
+func fmtMs(ms float64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.2fs", ms/1000)
+	}
+	return fmt.Sprintf("%.1fms", ms)
+}
+
+func fmtTime(ms int64) string {
+	if ms == 0 {
+		return "-"
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// formatRequestDetail renders a service overview or endpoint detail as compact text.
+func formatRequestDetail(title string, r EndpointDetailResponse, start, end time.Time) string {
+	if r.Mode != "traceql" {
+		return fmt.Sprintf("%s: no trace metrics (%s).", title, r.Note)
+	}
+	var b strings.Builder
+	s := r.Summary
+	fmt.Fprintf(&b, "%s, %s to %s, from every span.\n", title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Requests %s (%.3f/s), errors %s (%.2f%%), p50 %s, p95 %s, p99 %s. Requests with no traced caller: %.3f/s.\n",
+		fmtNum(s.Requests), s.Rate, fmtNum(s.Errors), s.ErrorRate, fmtMs(s.P50Ms), fmtMs(s.P95Ms), fmtMs(s.P99Ms), s.UntracedRate)
+
+	if len(r.Endpoints) > 0 {
+		b.WriteString("\nEndpoints (busiest by total time):\n")
+		for i, e := range r.Endpoints {
+			if i == maxAPMRows {
+				fmt.Fprintf(&b, "… %d more\n", len(r.Endpoints)-maxAPMRows)
+				break
+			}
+			fmt.Fprintf(&b, "- %q (%s): %s requests, %.2f%% errors, p50 %s, p95 %s, p99 %s, total %.1fs\n",
+				e.Name, e.Kind, fmtNum(e.Requests), e.ErrorRate, fmtMs(e.P50Ms), fmtMs(e.P95Ms), fmtMs(e.P99Ms), e.TotalSec)
+		}
+		// The ones with the most errors, if not already near the top.
+		byErr := append([]ServiceEndpointRow(nil), r.Endpoints...)
+		sort.Slice(byErr, func(i, j int) bool { return byErr[i].Errors > byErr[j].Errors })
+		if len(byErr) > 0 && byErr[0].Errors > 0 {
+			b.WriteString("Most errors: ")
+			for i := 0; i < len(byErr) && i < 5 && byErr[i].Errors > 0; i++ {
+				fmt.Fprintf(&b, "%q %s (%.1f%%); ", byErr[i].Name, fmtNum(byErr[i].Errors), byErr[i].ErrorRate)
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(r.Downstreams) > 0 {
+		b.WriteString("\nCalls out (share of request time):\n")
+		for i, d := range r.Downstreams {
+			if i == maxAPMRows {
+				break
+			}
+			fmt.Fprintf(&b, "- %s [%s]: %.2f calls/request, %.3f/s, %.2f%% errors, p95 %s, %.1f%% of time\n",
+				d.Name, d.Type, d.PerRequest, d.Rate, d.ErrorRate, fmtMs(d.P95Ms), d.TimeShare*100)
+		}
+	}
+	if len(r.Upstreams) > 0 {
+		b.WriteString("\nCallers:\n")
+		for i, u := range r.Upstreams {
+			if i == maxAPMRows {
+				break
+			}
+			fmt.Fprintf(&b, "- %s: %.3f/s, %.2f%% errors, caller-side p95 %s\n", u.Name, u.Rate, u.ErrorRate, fmtMs(u.P95Ms))
+		}
+	}
+	if len(r.Versions) > 0 {
+		b.WriteString("\nVersions (newest first):\n")
+		for i, v := range r.Versions {
+			if i == 8 {
+				break
+			}
+			fmt.Fprintf(&b, "- %s: first seen %s, last seen %s%s, %.3f/s, %.2f%% errors, p95 %s\n",
+				v.Version, fmtTime(v.FirstSeen), fmtTime(v.LastSeen), map[bool]string{true: " (active)", false: ""}[v.Active], v.Rate, v.ErrorRate, fmtMs(v.P95Ms))
+		}
+	}
+	if len(r.Errors) > 0 {
+		b.WriteString("\nError groups (newest first):\n")
+		for i, e := range r.Errors {
+			if i == maxAPMRows {
+				break
+			}
+			where := e.Where
+			if where == "" {
+				where = "the request span"
+			}
+			fmt.Fprintf(&b, "- %s at %s", orDefault(e.Type, "error"), where)
+			if e.StatusCode != "" {
+				fmt.Fprintf(&b, " (HTTP %s)", e.StatusCode)
+			}
+			fmt.Fprintf(&b, ": %s times, first %s, last %s", fmtNum(e.Count), fmtTime(e.FirstSeen), fmtTime(e.LastSeen))
+			if e.Message != "" {
+				fmt.Fprintf(&b, ", message %q", truncate(e.Message, 200))
+			}
+			if e.TraceID != "" {
+				fmt.Fprintf(&b, ", trace %s", e.TraceID)
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(r.SpansDownstream) > 0 {
+		b.WriteString("\nSpans inside each request (by time spent):\n")
+		for i, sp := range r.SpansDownstream {
+			if i == maxAPMRows {
+				break
+			}
+			fmt.Fprintf(&b, "- %s %q [%s]: %.2f per request, avg %s, %.2f%% errors, %.1f%% of time\n",
+				sp.Service, sp.Span, sp.Kind, sp.PerRequest, fmtMs(sp.AvgMs), sp.ErrorRate, sp.TimeShare*100)
+		}
+	}
+	return truncate(b.String(), maxToolResultChars)
+}
+
+func formatDependencyAnalysis(name string, r DependencyAnalysisResponse, start, end time.Time) string {
+	if r.Mode != "traceql" {
+		return fmt.Sprintf("Dependency %s: no trace metrics (%s).", name, r.Note)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Dependency %s, %s to %s, from every call.\n", name, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Calls %s, errors %s (%.2f%%), p50 %s, p95 %s, p99 %s, total time spent %.1fs.\n",
+		fmtNum(r.Calls), fmtNum(r.Errors), pct(r.Errors, r.Calls), fmtMs(r.P50Ms), fmtMs(r.P95Ms), fmtMs(r.P99Ms), r.TotalSec)
+	if len(r.Operations) > 0 {
+		b.WriteString("\nOperations (by total time):\n")
+		for i, o := range r.Operations {
+			if i == maxAPMRows {
+				break
+			}
+			fmt.Fprintf(&b, "- %q from %s: %s calls, %.2f%% errors, p95 %s, total %.1fs\n",
+				o.Operation, o.Service, fmtNum(o.Calls), o.ErrorRate, fmtMs(o.P95Ms), o.TotalSec)
+		}
+	}
+	if len(r.ErrorGroups) > 0 {
+		b.WriteString("\nError groups:\n")
+		for i, e := range r.ErrorGroups {
+			if i == maxAPMRows {
+				break
+			}
+			fmt.Fprintf(&b, "- %s from %s", orDefault(e.Type, "error"), orDefault(e.Where, "unknown"))
+			if e.StatusCode != "" && e.StatusCode != e.Type {
+				fmt.Fprintf(&b, " (HTTP %s)", e.StatusCode)
+			}
+			fmt.Fprintf(&b, ": %s times, last %s", fmtNum(e.Count), fmtTime(e.LastSeen))
+			if e.Message != "" {
+				fmt.Fprintf(&b, ", message %q", truncate(e.Message, 200))
+			}
+			if e.TraceID != "" {
+				fmt.Fprintf(&b, ", trace %s", e.TraceID)
+			}
+			b.WriteString("\n")
+		}
+	}
+	return truncate(b.String(), maxToolResultChars)
+}

@@ -87,10 +87,23 @@ func TestEndpointSelectorsQuoteAndScope(t *testing.T) {
 	if strings.Contains(noNS.svc, "namespace") || !strings.HasSuffix(noNS.ep, "span:kind=consumer") {
 		t.Errorf("no-namespace selector = %s", noNS.ep)
 	}
-	for _, q := range buildEndpointQueries(s) {
-		if strings.Count(q.query, "{") != strings.Count(q.query, "}") {
-			t.Errorf("%s: unbalanced braces: %s", q.key, q.query)
+	for _, scope := range []bool{false, true} {
+		for _, q := range buildEndpointQueries(s, scope) {
+			if strings.Count(q.query, "{") != strings.Count(q.query, "}") {
+				t.Errorf("%s: unbalanced braces: %s", q.key, q.query)
+			}
 		}
+	}
+	svc := a.serviceSelectors("staging", "api")
+	if !strings.HasSuffix(svc.ep, `&& (span:kind=server || span:kind=consumer)`) || strings.Contains(svc.ep, "span:name") {
+		t.Errorf("service selector = %s", svc.ep)
+	}
+	keys := map[string]bool{}
+	for _, q := range buildEndpointQueries(svc, true) {
+		keys[q.key] = true
+	}
+	if !keys["epCount"] || keys["spDownCount"] || !keys["errSelf"] {
+		t.Errorf("service scope queries: %v", keys)
 	}
 }
 
@@ -257,6 +270,73 @@ func TestPadTraceID(t *testing.T) {
 	for in, want := range cases {
 		if got := padTraceID(in); got != want {
 			t.Errorf("padTraceID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBuildServiceEndpoints(t *testing.T) {
+	ep := func(name, kind string, extra ...string) map[string]string {
+		m := map[string]string{"name": name, "kind": kind}
+		for i := 0; i+1 < len(extra); i += 2 {
+			m[extra[i]] = extra[i+1]
+		}
+		return m
+	}
+	r := map[string][]tmSeries{
+		"epCount":  {instant(ep("GET /a", "server"), 100), instant(ep("GET /b", "server"), 10), instant(ep("q", "consumer"), 0)},
+		"epErrors": {instant(ep("GET /b", "server"), 5)},
+		"epQuantiles": {
+			instant(ep("GET /a", "server", "p", "0.95"), 0.2),
+			instant(ep("GET /b", "server", "p", "0.5"), 0.01),
+		},
+		"epTime": {instant(ep("GET /a", "server"), 5), instant(ep("GET /b", "server"), 50)},
+	}
+	rows := buildServiceEndpoints(r, 100)
+	if len(rows) != 2 || rows[0].Name != "GET /b" {
+		t.Fatalf("rows by total time, empty endpoints dropped: %+v", rows)
+	}
+	approx(t, "b error rate", rows[0].ErrorRate, 50)
+	approx(t, "b p50", rows[0].P50Ms, 10)
+	approx(t, "a p95", rows[1].P95Ms, 200)
+	approx(t, "a rate", rows[1].Rate, 1)
+}
+
+func TestServiceErrorGroupsNameTheEndpoint(t *testing.T) {
+	self := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "TypeError"}, Points: []tmPoint{{1000, 2}}}}
+	groups := buildErrorGroups(self, nil)
+	if len(groups) != 1 || groups[0].Where != "GET /a" {
+		t.Fatalf("groups: %+v", groups)
+	}
+}
+
+func TestFormatRequestDetail(t *testing.T) {
+	r := emptyEndpointDetail("api", "service", "")
+	r.Mode = "traceql"
+	r.Summary = EndpointSummary{Requests: 10, Rate: 0.1, P95Ms: 120}
+	r.Endpoints = []ServiceEndpointRow{{Name: "GET /a", Kind: "server", Requests: 10, Errors: 2, ErrorRate: 20}}
+	r.Downstreams = []EndpointPeer{{Name: "mysql · db1", Type: "database", PerRequest: 2, TimeShare: 0.4}}
+	r.Errors = []EndpointErrorGroup{{Where: "GET /a", Type: "TypeError", Count: 2, Message: "x is undefined", TraceID: "abc"}}
+	out := formatRequestDetail("Service api", r, time.Unix(0, 0), time.Unix(100, 0))
+	for _, want := range []string{"p95 120.0ms", `"GET /a" (server)`, "Most errors", "mysql · db1 [database]", "40.0% of time", "TypeError at GET /a", "trace abc"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(formatRequestDetail("x", emptyEndpointDetail("x", "server", "down"), time.Unix(0, 0), time.Unix(1, 0)), "no trace metrics") {
+		t.Error("unavailable detail must say so")
+	}
+}
+
+func TestAPMToolsRegistered(t *testing.T) {
+	tools := investigationTools()
+	for _, name := range []string{"service_overview", "endpoint_detail", "dependency_detail", "traceql_metrics"} {
+		tool, ok := tools[name]
+		if !ok {
+			t.Errorf("tool %s not registered", name)
+			continue
+		}
+		if tool.run == nil || tool.description == "" {
+			t.Errorf("tool %s incomplete", name)
 		}
 	}
 }

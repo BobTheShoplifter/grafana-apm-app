@@ -1511,7 +1511,22 @@ export interface EndpointDetailResponse {
   spansDownstream: EndpointSpanRow[];
   spansUpstream: EndpointSpanRow[];
   errors: EndpointErrorGroup[];
+  /** Every endpoint of the service (service overview only). */
+  endpoints?: ServiceEndpointRow[];
   bucketMs: number;
+}
+
+export interface ServiceEndpointRow {
+  name: string;
+  kind: string;
+  requests: number;
+  rate: number;
+  errors: number;
+  errorRate: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  totalSec: number;
 }
 
 export interface EndpointTracePoint {
@@ -1531,6 +1546,8 @@ export interface EndpointBreakdownPart {
 export interface EndpointTraceRow {
   traceId: string;
   spanId: string;
+  /** The request's span name (its endpoint). */
+  name?: string;
   startMs: number;
   durationMs: number;
   method?: string;
@@ -1664,4 +1681,36 @@ export async function getDependencyTraces(
     tracesUid,
     ...(status ? { status } : {}),
   });
+}
+
+// ---- Service overview (the endpoint page's numbers for every request of a service) ----
+
+export async function getServiceOverview(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number,
+  tracesUid: string
+): Promise<EndpointDetailResponse> {
+  return fetchResource<EndpointDetailResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/overview`,
+    {
+      ...timeParams(from, to),
+      tracesUid,
+    }
+  );
+}
+
+export async function getServiceOverviewTraces(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number,
+  tracesUid: string,
+  status?: 'error'
+): Promise<EndpointTracesResponse> {
+  return fetchResource<EndpointTracesResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/overview/traces`,
+    { ...timeParams(from, to), tracesUid, ...(status ? { status } : {}) }
+  );
 }

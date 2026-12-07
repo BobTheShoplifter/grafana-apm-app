@@ -14,6 +14,7 @@ const MAX_NODES = 8;
 
 interface Props {
   endpoint: string;
+  /** Second line of the center node: the service (endpoint page) or a summary (service page). */
   service: string;
   rate: number;
   errorRate: number;
