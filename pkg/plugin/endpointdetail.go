@@ -529,10 +529,10 @@ func buildVersions(r map[string][]tmSeries, secs float64, step time.Duration) []
 			if val <= 0 {
 				continue
 			}
-			v.Requests += val
-			if v.FirstSeen == 0 || p.TimeMs < v.FirstSeen {
+			if v.Requests == 0 || p.TimeMs < v.FirstSeen {
 				v.FirstSeen = p.TimeMs
 			}
+			v.Requests += val
 			if p.TimeMs > v.LastSeen {
 				v.LastSeen = p.TimeMs
 			}
@@ -618,10 +618,10 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 			if v <= 0 {
 				continue
 			}
-			g.Count += v
-			if g.FirstSeen == 0 || p.TimeMs < g.FirstSeen {
+			if g.Count == 0 || p.TimeMs < g.FirstSeen {
 				g.FirstSeen = p.TimeMs
 			}
+			g.Count += v
 			if p.TimeMs > g.LastSeen {
 				g.LastSeen = p.TimeMs
 			}
