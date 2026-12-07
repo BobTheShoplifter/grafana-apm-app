@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -170,11 +169,6 @@ func matchers(parts ...string) string {
 		}
 	}
 	return strings.Join(out, ", ")
-}
-
-// promRegexLiteral quotes s for a PromQL regex matcher inside a double-quoted string.
-func promRegexLiteral(s string) string {
-	return strings.ReplaceAll(regexp.QuoteMeta(s), `\`, `\\`)
 }
 
 // timelineLeg is one series of a timeline query.

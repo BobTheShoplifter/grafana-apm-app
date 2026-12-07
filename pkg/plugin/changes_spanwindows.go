@@ -235,11 +235,7 @@ func (a *App) parseSpanWindows(calls, latency []queries.PromResult, durationUnit
 	return out
 }
 
-// promBucket is one cumulative histogram bucket: count observations at or below le.
-type promBucket struct {
-	le    float64
-	count float64
-}
+// promBucket (trafficshape.go) is one cumulative histogram bucket: count observations at or below le.
 
 // bucketQuantile is PromQL's histogram_quantile over one histogram: linear interpolation in
 // the bucket the rank falls in, the highest finite bound when it falls in the +Inf bucket.

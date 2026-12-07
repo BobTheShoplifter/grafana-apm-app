@@ -266,7 +266,7 @@ func TestSpanMetricsFilterAndWeekQueries(t *testing.T) {
 	}
 }
 
-func promResult(metric map[string]string, v string) queries.PromResult {
+func tsPromResult(metric map[string]string, v string) queries.PromResult {
 	return queries.PromResult{Metric: metric, Value: queries.NewPromValue(0, v)}
 }
 
@@ -292,10 +292,10 @@ func TestParseWeekOverWeek(t *testing.T) {
 		promRange(last("STATUS_CODE_UNSET"), 0, "700", "700", "600"),
 	}
 	latency := []queries.PromResult{
-		promResult(map[string]string{weekLabel: "this", "le": "0.1"}, "500"),
-		promResult(map[string]string{weekLabel: "this", "le": "+Inf"}, "1000"),
-		promResult(map[string]string{weekLabel: "last", "le": "0.1"}, "2000"),
-		promResult(map[string]string{weekLabel: "last", "le": "+Inf"}, "2000"),
+		tsPromResult(map[string]string{weekLabel: "this", "le": "0.1"}, "500"),
+		tsPromResult(map[string]string{weekLabel: "this", "le": "+Inf"}, "1000"),
+		tsPromResult(map[string]string{weekLabel: "last", "le": "0.1"}, "2000"),
+		tsPromResult(map[string]string{weekLabel: "last", "le": "+Inf"}, "2000"),
 	}
 	w := parseWeekOverWeek(calls, latency, "status_code", "STATUS_CODE_ERROR", "le", 1000, 100, 3)
 	if w.ThisWeek.Requests != 1000 || w.ThisWeek.Errors != 100 || w.ThisWeek.ErrorRate != 10 || w.ThisWeek.Rate != 10 || w.ThisWeek.Coverage != 1 {
@@ -372,8 +372,8 @@ func (f *fakeProm) RangeQuery(_ context.Context, q string, start, end time.Time,
 	}, nil
 }
 
-// fakeTempo answers the traffic-shape queries by what they compute.
-func fakeTempo(t *testing.T, fail string) *httptest.Server {
+// tsFakeTempo answers the traffic-shape queries by what they compute.
+func tsFakeTempo(t *testing.T, fail string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
@@ -414,7 +414,7 @@ func TestQueryTrafficShape(t *testing.T) {
 	from := time.Unix(1_700_000_000, 0)
 	to := from.Add(30 * time.Minute)
 	prom := &fakeProm{}
-	srv := fakeTempo(t, "")
+	srv := tsFakeTempo(t, "")
 	defer srv.Close()
 	api := &tempoAPI{base: srv.URL, client: srv.Client()}
 	scope := trafficScope{namespace: "shop", service: "web", endpoint: "GET /", kind: "server"}
@@ -444,7 +444,7 @@ func TestQueryTrafficShape(t *testing.T) {
 		t.Errorf("no metrics store: %+v", resp)
 	}
 
-	failing := fakeTempo(t, "histogram_over_time")
+	failing := tsFakeTempo(t, "histogram_over_time")
 	defer failing.Close()
 	resp = a.queryTrafficShape(context.Background(), &tempoAPI{base: failing.URL, client: failing.Client()}, nil, caps, scope, from, to, log.DefaultLogger)
 	if len(resp.Pods) != 0 || resp.Incomplete[0] != "pods and latency distribution" {

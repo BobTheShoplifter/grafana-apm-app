@@ -170,23 +170,23 @@ func formatRuntimeLines(b *strings.Builder, ts timelineIndex, step int64, clock 
 	}
 	if p := one(tsEventLoopUtil); len(p) > 0 {
 		st := pointStats(p)
-		fmt.Fprintf(b, "- Event loop utilization: average pod mean %s", fmtRatio(st.mean))
+		fmt.Fprintf(b, "- Event loop utilization: average pod mean %s", fmtShare(st.mean))
 		if pm := one(tsEventLoopUtilMax); len(pm) > 0 {
 			mx := pointStats(pm)
-			fmt.Fprintf(b, "; busiest pod peak %s at %s", fmtRatio(mx.max), clock(mx.maxAt))
+			fmt.Fprintf(b, "; busiest pod peak %s at %s", fmtShare(mx.max), clock(mx.maxAt))
 		}
 		b.WriteString(".\n")
 	}
 	if gc := ts.by[tsGCPause]; len(gc) > 0 {
 		total := sumSeries(gc)
 		st := pointStats(total)
-		fmt.Fprintf(b, "- GC pause, share of time per pod: mean %s, peak %s at %s", fmtRatio(st.mean), fmtRatio(st.max), clock(st.maxAt))
+		fmt.Fprintf(b, "- GC pause, share of time per pod: mean %s, peak %s at %s", fmtShare(st.mean), fmtShare(st.max), clock(st.maxAt))
 		if len(gc) > 1 || gc[0].Label != "" {
 			parts := []string{}
 			for _, s := range gc {
 				for _, pt := range s.Points {
 					if int64(pt[0]) == st.maxAt && pt[1] > 0 {
-						parts = append(parts, fmt.Sprintf("%s %s", orDefault(s.Label, "gc"), fmtRatio(pt[1])))
+						parts = append(parts, fmt.Sprintf("%s %s", orDefault(s.Label, "gc"), fmtShare(pt[1])))
 					}
 				}
 			}
@@ -200,7 +200,7 @@ func formatRuntimeLines(b *strings.Builder, ts timelineIndex, step int64, clock 
 		st := pointStats(p)
 		fmt.Fprintf(b, "- Heap used, largest pod: peak %s at %s", fmtBytes(st.max), clock(st.maxAt))
 		if lim := lastValue(one(tsHeapLimit)); lim > 0 {
-			fmt.Fprintf(b, ", limit %s (peak %s of limit)", fmtBytes(lim), fmtRatio(st.max/lim))
+			fmt.Fprintf(b, ", limit %s (peak %s of limit)", fmtBytes(lim), fmtShare(st.max/lim))
 		}
 		if c := one(tsHeapCommitted); len(c) > 0 {
 			fmt.Fprintf(b, "; allocated heap peak %s", fmtBytes(pointStats(c).max))
@@ -222,7 +222,7 @@ func formatContainerLines(b *strings.Builder, ts timelineIndex, clock func(int64
 			fmt.Fprintf(b, "; request %s", fmtCores(req))
 		}
 		if lim := lastValue(one(tsCPULimit)); lim > 0 {
-			fmt.Fprintf(b, "; limit %s (peak %s of limit)", fmtCores(lim), fmtRatio(st.max/lim))
+			fmt.Fprintf(b, "; limit %s (peak %s of limit)", fmtCores(lim), fmtShare(st.max/lim))
 		} else {
 			b.WriteString("; no CPU limit")
 		}
@@ -230,10 +230,10 @@ func formatContainerLines(b *strings.Builder, ts timelineIndex, clock func(int64
 	}
 	if p := one(tsCPUThrottled); len(p) > 0 {
 		st := pointStats(p)
-		fmt.Fprintf(b, "- CPU throttling, share of CFS periods throttled: all pods mean %s, peak %s at %s", fmtRatio(st.mean), fmtRatio(st.max), clock(st.maxAt))
+		fmt.Fprintf(b, "- CPU throttling, share of CFS periods throttled: all pods mean %s, peak %s at %s", fmtShare(st.mean), fmtShare(st.max), clock(st.maxAt))
 		if pm := one(tsCPUThrottledMax); len(pm) > 0 {
 			mx := pointStats(pm)
-			fmt.Fprintf(b, "; most throttled pod peak %s at %s", fmtRatio(mx.max), clock(mx.maxAt))
+			fmt.Fprintf(b, "; most throttled pod peak %s at %s", fmtShare(mx.max), clock(mx.maxAt))
 		}
 		b.WriteString(".\n")
 	}
@@ -241,7 +241,7 @@ func formatContainerLines(b *strings.Builder, ts timelineIndex, clock func(int64
 		st := pointStats(p)
 		fmt.Fprintf(b, "- Memory working set, largest pod: peak %s at %s", fmtBytes(st.max), clock(st.maxAt))
 		if lim := lastValue(one(tsMemoryLimit)); lim > 0 {
-			fmt.Fprintf(b, ", limit %s (peak %s of limit)", fmtBytes(lim), fmtRatio(st.max/lim))
+			fmt.Fprintf(b, ", limit %s (peak %s of limit)", fmtBytes(lim), fmtShare(st.max/lim))
 		} else {
 			b.WriteString(", no memory limit")
 		}
@@ -478,7 +478,7 @@ func containsString(list []string, s string) bool {
 
 func fmtSec(s float64) string { return fmtMs(s * 1000) }
 
-func fmtRatio(r float64) string {
+func fmtShare(r float64) string {
 	pct := r * 100
 	if pct != 0 && math.Abs(pct) < 1 {
 		return fmt.Sprintf("%.2g%%", pct)
