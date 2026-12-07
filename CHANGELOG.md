@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.31.0
+
+### Features
+
+* the Backend tab opens with the whole service on one page, like an APM service page: summary
+  numbers and charts (requests and errors, errors by status code, latency percentiles and max,
+  % of time spent in each database, cache, HTTP host or queue), every endpoint in a table that
+  sorts by any column (requests, total time, p50/p95/p99, errors, error rate) and searches,
+  with the five busiest charted, deployed versions, a dependency map with callers and calls, a
+  trace scatter with the newest requests and their latency breakdown, and error groups per
+  endpoint. All of it counts every span (TraceQL metrics). The span-metrics operation tables and
+  the runtime and container section, now open by default, follow below.
+* the AI investigation gets the same numbers as tools: service_overview, endpoint_detail,
+  dependency_detail and traceql_metrics. When Tempo does not answer some of the queries, the
+  tools say which numbers are missing instead of reporting them as 0.
+
+### Bug Fixes
+
+* the Server tab's operation tables sort by any column (error rate, p50, p95…): the sort
+  column and direction were two URL updates and the second undid the first. The search box
+  keeps its text for the same reason.
+* Back on the endpoint page returns to the tab it was opened from, with its tables' sort,
+  search and page.
+* the endpoint and service pages say when Tempo left some numbers out or the load failed,
+  instead of showing 0 or the previous window's numbers, and a partial answer is not cached.
+* a request's latency breakdown counts only the calls made during that request.
+
 ## 0.30.1
 
 ### Bug Fixes
