@@ -134,7 +134,7 @@ func TestHistoryDeployAndNew(t *testing.T) {
 	}
 
 	// One version all along may only mean the data starts there: no deploy time.
-	single := versionTimeline{From: 0, StepMs: 300_000, Versions: []versionSpan{{Version: "v2", FirstEnd: 900_000, LastEnd: 9_000_000}}}
+	single := errVersionTimeline{From: 0, StepMs: 300_000, Versions: []versionSpan{{Version: "v2", FirstEnd: 900_000, LastEnd: 9_000_000}}}
 	if d := latestDeploy(&single, nil, 60_000); d == nil || d.At != 0 {
 		t.Errorf("single version deploy = %+v", d)
 	}
@@ -143,7 +143,7 @@ func TestHistoryDeployAndNew(t *testing.T) {
 	if d := latestDeploy(&timeline, g, step.Milliseconds()); d.Version != "v3" || d.Previous != "v2" || d.At != from.UnixMilli()+2_940_000 {
 		t.Errorf("fresh deploy = %+v", d)
 	}
-	if latestDeploy(&versionTimeline{}, nil, 1) != nil {
+	if latestDeploy(&errVersionTimeline{}, nil, 1) != nil {
 		t.Error("no versions: no deploy")
 	}
 }

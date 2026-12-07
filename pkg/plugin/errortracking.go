@@ -205,8 +205,8 @@ type versionSpan struct {
 	LastEnd  int64  `json:"lastEnd"`
 }
 
-// versionTimeline is the service's versions over the deploy lookback.
-type versionTimeline struct {
+// errVersionTimeline is the service's versions over the deploy lookback.
+type errVersionTimeline struct {
 	From     int64         `json:"from"`
 	StepMs   int64         `json:"stepMs"`
 	Versions []versionSpan `json:"versions"`
@@ -221,7 +221,7 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 		wg                         sync.WaitGroup
 		window                     []tmSeries
 		hist                       *errorHistory
-		vers                       *versionTimeline
+		vers                       *errVersionTimeline
 		sample                     []tempoTrace
 		wErr, hErr, vErr, sErr     error
 		histFrom, histEnd, verFrom time.Time
@@ -344,7 +344,7 @@ func buildErrorHistory(series []tmSeries, from time.Time, step time.Duration) er
 }
 
 // cachedVersionTimeline runs the version query, cached per service for a few minutes.
-func cachedVersionTimeline(ctx context.Context, api *tempoAPI, scope, query string, from, to time.Time) (*versionTimeline, error) {
+func cachedVersionTimeline(ctx context.Context, api *tempoAPI, scope, query string, from, to time.Time) (*errVersionTimeline, error) {
 	key := cacheKey("errversions", scope, query, roundedUnix(to.Truncate(errorDeployStep)), roundedUnix(from.Truncate(errorDeployStep)))
 	data, err := errorDeployCache.getOrCompute(key, func() (any, error) {
 		series, err := api.metricsRange(ctx, query, from, to, errorDeployStep)
@@ -356,7 +356,7 @@ func cachedVersionTimeline(ctx context.Context, api *tempoAPI, scope, query stri
 	if err != nil {
 		return nil, err
 	}
-	var v versionTimeline
+	var v errVersionTimeline
 	if err := json.Unmarshal(data, &v); err != nil {
 		return nil, err
 	}
@@ -364,8 +364,8 @@ func cachedVersionTimeline(ctx context.Context, api *tempoAPI, scope, query stri
 }
 
 // buildVersionTimeline keeps each version's first and last bucket. Pure, for tests.
-func buildVersionTimeline(series []tmSeries, from time.Time, step time.Duration) versionTimeline {
-	t := versionTimeline{From: from.UnixMilli(), StepMs: step.Milliseconds(), Versions: []versionSpan{}}
+func buildVersionTimeline(series []tmSeries, from time.Time, step time.Duration) errVersionTimeline {
+	t := errVersionTimeline{From: from.UnixMilli(), StepMs: step.Milliseconds(), Versions: []versionSpan{}}
 	for _, s := range series {
 		v := versionSpan{Version: s.Labels["resource.service.version"]}
 		for _, p := range s.Points {
@@ -563,7 +563,7 @@ func applyErrorHistory(groups map[string]*errorGroupAcc, h *errorHistory) {
 // latestDeploy is the version serving at the end and when it started. A version the error
 // query saw that the (cached) timeline does not know yet is newer still: it started in the
 // window.
-func latestDeploy(t *versionTimeline, groups map[string]*errorGroupAcc, stepMs int64) *ErrorDeploy {
+func latestDeploy(t *errVersionTimeline, groups map[string]*errorGroupAcc, stepMs int64) *ErrorDeploy {
 	if t == nil {
 		return nil
 	}
