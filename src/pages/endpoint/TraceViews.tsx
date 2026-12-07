@@ -4,6 +4,7 @@ import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Badge, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
 import { EndpointTracePoint, EndpointTraceRow } from '../../api/client';
 import { openTraceDrawer } from '../../components/TraceDrawer/traceLinks';
+import { ProfileRequestButton, TracePointMenu, useProfilingAvailable } from '../../components/Profiles/ProfileActions';
 import { formatMs } from './format';
 
 const PALETTE = ['orange', 'purple', 'green', 'yellow', 'red', 'light-blue', 'dark-orange', 'dark-purple'];
@@ -52,6 +53,9 @@ export function TraceScatter({ points, fromMs, toMs }: { points: EndpointTracePo
   const theme = useTheme2();
   const [ref, width] = useWidth<HTMLDivElement>();
   const [scale, setScale] = useState<'log' | 'linear'>('log');
+  // With profiles, a dot offers its trace or its profile; without, it opens the trace.
+  const canProfile = useProfilingAvailable();
+  const [menu, setMenu] = useState<{ p: EndpointTracePoint; x: number; y: number } | null>(null);
 
   const plotW = width - PAD.left - PAD.right;
   const plotH = HEIGHT - PAD.top - PAD.bottom;
@@ -81,7 +85,8 @@ export function TraceScatter({ points, fromMs, toMs }: { points: EndpointTracePo
     <div className={styles.scatterWrap}>
       <div className={styles.scatterHead}>
         <span className={styles.muted}>
-          {points.length} sampled requests{errors > 0 ? `, ${errors} with errors` : ''}. Click a dot to open its trace.
+          {points.length} sampled requests{errors > 0 ? `, ${errors} with errors` : ''}. Click a dot to open its trace
+          {canProfile ? ' or profile' : ''}.
         </span>
         <RadioButtonGroup
           size="sm"
@@ -122,13 +127,24 @@ export function TraceScatter({ points, fromMs, toMs }: { points: EndpointTracePo
               fill={p.e ? theme.colors.error.main : theme.colors.success.main}
               fillOpacity={0.7}
               className={styles.dot}
-              onClick={() => openTraceDrawer(p.traceId, p.spanId)}
+              onClick={(e) =>
+                canProfile ? setMenu({ p, x: e.clientX, y: e.clientY }) : openTraceDrawer(p.traceId, p.spanId)
+              }
             >
               <title>{`${dateTimeFormat(p.t, { format: 'YYYY-MM-DD HH:mm:ss' })} · ${formatMs(p.d)}${p.e ? ' · error' : ''}`}</title>
             </circle>
           ))}
         </svg>
       </div>
+      {menu && (
+        <TracePointMenu
+          x={menu.x}
+          y={menu.y}
+          traceId={menu.p.traceId}
+          spanId={menu.p.spanId}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -168,6 +184,7 @@ export function RecentTraces({ rows, showName }: { rows: EndpointTraceRow[]; sho
   const colors = useBreakdownColors(rows);
   const hasIp = rows.some((r) => r.clientIp);
   const hasMethod = rows.some((r) => r.method);
+  const canProfile = useProfilingAvailable();
   return (
     <>
       <BreakdownLegend colors={colors} />
@@ -183,6 +200,7 @@ export function RecentTraces({ rows, showName }: { rows: EndpointTraceRow[]; sho
             <th className={styles.num}>Calls</th>
             <th>Error</th>
             {hasIp && <th>Client IP</th>}
+            {canProfile && <th aria-label="Profile" />}
           </tr>
         </thead>
         <tbody>
@@ -216,6 +234,11 @@ export function RecentTraces({ rows, showName }: { rows: EndpointTraceRow[]; sho
                 {r.message}
               </td>
               {hasIp && <td className={styles.nowrap}>{r.clientIp}</td>}
+              {canProfile && (
+                <td>
+                  <ProfileRequestButton traceId={r.traceId} spanId={r.spanId} />
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

@@ -1,0 +1,164 @@
+import { useEffect, useState } from 'react';
+import { getBackendSrv } from '@grafana/runtime';
+import { lastValueFrom } from 'rxjs';
+import { sanitizeLabelValue } from '../../utils/sanitize';
+import { getPyroscope, useCapabilities } from '../../utils/capabilities';
+
+export const PYROSCOPE_DS_TYPE = 'grafana-pyroscope-datasource';
+
+/** Pyroscope's labels for a service's profiles (OTel resource attributes, dots as underscores). */
+export const PYROSCOPE_LABELS = {
+  service: 'service_name',
+  namespace: 'service_namespace',
+  version: 'service_version',
+  pod: 'pod',
+} as const;
+
+export interface ProfileTypeOption {
+  label: string;
+  value: string;
+}
+
+// LAST-RESORT fallback only. `value` is Pyroscope's fully-qualified profileTypeId in
+// `name:sampleType:sampleUnit:periodType:periodUnit` form - the exact shape the
+// grafana-pyroscope-datasource query model expects.
+//
+// These are the GO spellings, and a hardcoded list is why the Profiling tab rendered empty for
+// every service that is not Go. Node's Pyroscope SDK pushes `wall`, not `process_cpu`, and
+// spells its memory type differently too. Measured on one Node service:
+//     asked for   process_cpu:cpu:nanoseconds:cpu:nanoseconds
+//     exists      wall:cpu:nanoseconds:wall:nanoseconds
+//     asked for   memory:inuse_space:bytes:space:bytes
+//     exists      memory:inuse_space:bytes:inuse_space:bytes
+// The real list is asked FOR THE SERVICE (useProfileTypes); this array survives only for the
+// case where that call fails.
+export const FALLBACK_PROFILE_TYPES: ProfileTypeOption[] = [
+  { label: 'CPU', value: 'process_cpu:cpu:nanoseconds:cpu:nanoseconds' },
+  { label: 'Memory — in-use space', value: 'memory:inuse_space:bytes:space:bytes' },
+  { label: 'Memory — allocated space', value: 'memory:alloc_space:bytes:space:bytes' },
+  { label: 'Memory — allocated objects', value: 'memory:alloc_objects:count:space:bytes' },
+  { label: 'Goroutines', value: 'goroutine:goroutines:count:goroutine:count' },
+];
+
+/**
+ * Human label for a profileTypeId: "wall:cpu:nanoseconds:wall:nanoseconds" -> "wall - cpu".
+ * The first two segments are the profile name and the sample type, which is what distinguishes
+ * one entry from another in the picker; the period half is noise to a reader.
+ */
+export function profileTypeLabel(id: string): string {
+  const [name, sampleType] = id.split(':');
+  return sampleType ? `${name} - ${sampleType}` : id;
+}
+
+/**
+ * Pick the entry to open on. CPU-ish profiles answer "what is this service doing" and are what
+ * anyone opening a profile is looking for, whatever the runtime happens to call them -
+ * `process_cpu` on Go, `wall` on Node. Anything else falls back to the first available, which
+ * is still a profile the service HAS, rather than one it has never emitted.
+ */
+export function preferredProfileType(ids: string[]): string {
+  return ids.find((id) => /^(process_cpu|cpu|wall):/.test(id)) ?? ids[0];
+}
+
+/** The sample unit of a profile type: "nanoseconds", "bytes" or "count". */
+export function profileUnit(id: string): string {
+  return id.split(':')[2] ?? '';
+}
+
+export interface ProfileSelectorTarget {
+  service: string;
+  namespace?: string;
+  version?: string;
+  pod?: string;
+}
+
+/** A Pyroscope label selector for a service, optionally narrowed to a namespace, version or pod. */
+export function pyroscopeSelector(t: ProfileSelectorTarget, serviceLabel: string = PYROSCOPE_LABELS.service): string {
+  const parts = [`${serviceLabel}="${sanitizeLabelValue(t.service)}"`];
+  if (t.namespace) {
+    parts.push(`${PYROSCOPE_LABELS.namespace}="${sanitizeLabelValue(t.namespace)}"`);
+  }
+  if (t.version) {
+    parts.push(`${PYROSCOPE_LABELS.version}="${sanitizeLabelValue(t.version)}"`);
+  }
+  if (t.pod) {
+    parts.push(`${PYROSCOPE_LABELS.pod}="${sanitizeLabelValue(t.pod)}"`);
+  }
+  return `{${parts.join(', ')}}`;
+}
+
+/** The detected Pyroscope datasource's UID, or '' when there is none (or it is still loading). */
+export function usePyroscopeUid(): string {
+  const { caps } = useCapabilities();
+  const p = getPyroscope(caps);
+  return p?.available === true && p.uid ? p.uid : '';
+}
+
+/**
+ * The profile types the selector really has in the window, asked from the datasource's own
+ * labelValues resource (`__profile_type__` carries the fully-qualified ids), and the one to
+ * show: the caller's pick while it is among them, else the CPU-ish one.
+ *
+ * Deliberately NOT the /resources/profileTypes route: that returns every type in the tenant,
+ * including ones other services emit, which render empty.
+ */
+export function useProfileTypes(
+  pyroscopeUid: string,
+  selector: string,
+  fromMs: number,
+  toMs: number
+): {
+  options: ProfileTypeOption[];
+  value: string;
+  setValue: (v: string) => void;
+  /** True once the datasource answered with at least one type. */
+  discovered: boolean;
+} {
+  const [options, setOptions] = useState(FALLBACK_PROFILE_TYPES);
+  const [value, setValue] = useState<string>(FALLBACK_PROFILE_TYPES[0].value);
+  const [discovered, setDiscovered] = useState(false);
+
+  useEffect(() => {
+    if (!pyroscopeUid) {
+      return;
+    }
+    let cancelled = false;
+    lastValueFrom(
+      getBackendSrv().fetch<string[]>({
+        url: `/api/datasources/uid/${encodeURIComponent(pyroscopeUid)}/resources/labelValues`,
+        params: {
+          label: '__profile_type__',
+          query: selector,
+          // Pyroscope's label API takes epoch MILLISECONDS. A mismatch returns an empty list
+          // rather than an error, which would look exactly like "service has no profiles".
+          start: String(Math.floor(fromMs)),
+          end: String(Math.floor(toMs)),
+        },
+        method: 'GET',
+        showErrorAlert: false,
+      })
+    )
+      .then((res) => {
+        if (cancelled) {
+          return;
+        }
+        const ids = (res.data ?? []).filter((id) => typeof id === 'string' && id.includes(':'));
+        if (ids.length === 0) {
+          return; // keep the fallback; the panels show their own empty state
+        }
+        setOptions(ids.map((id) => ({ label: profileTypeLabel(id), value: id })));
+        setDiscovered(true);
+        // Move the selection only when the current one is not among them, so a deliberate pick
+        // survives a time-range change that re-runs this.
+        setValue((current) => (ids.includes(current) ? current : preferredProfileType(ids)));
+      })
+      .catch(() => {
+        // Keep the fallback list: a discovery failure should not empty the picker.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pyroscopeUid, selector, fromMs, toMs]);
+
+  return { options, value, setValue, discovered };
+}

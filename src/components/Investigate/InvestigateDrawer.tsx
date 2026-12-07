@@ -18,6 +18,17 @@ interface InvestigateProps {
   toMs: number;
 }
 
+/** "Explain this" opens the drawer about one chart (components/Explain). */
+interface FocusProps {
+  /** The chart's summary, sent with the question. */
+  focus?: string;
+  /** The chart's title, for the drawer's title. */
+  focusTitle?: string;
+  /** Set on a dependency's page: the investigation is about this dependency. */
+  dependency?: string;
+  initialQuestion?: string;
+}
+
 type Phase = 'idle' | 'running' | 'done' | 'error' | 'stopped';
 
 interface ToolStep {
@@ -139,9 +150,13 @@ export function InvestigateDrawer({
   toMs,
   model,
   onClose,
-}: InvestigateProps & { model?: string; onClose: () => void }) {
+  focus,
+  focusTitle,
+  dependency,
+  initialQuestion,
+}: InvestigateProps & FocusProps & { model?: string; onClose: () => void }) {
   const styles = useStyles2(getStyles);
-  const [question, setQuestion] = useState(DEFAULT_QUESTION);
+  const [question, setQuestion] = useState(initialQuestion ?? DEFAULT_QUESTION);
   const [phase, setPhase] = useState<Phase>('idle');
   const [view, setView] = useState<InvestigationView>(emptyView);
   const abortRef = useRef<AbortController | null>(null);
@@ -158,7 +173,7 @@ export function InvestigateDrawer({
     let failed = false;
     try {
       await runInvestigation(
-        { namespace, service, environment, question: question.trim(), fromMs, toMs },
+        { namespace, service, environment, question: question.trim(), fromMs, toMs, focus, dependency },
         (e) => {
           if (e.type === 'error') {
             failed = true;
@@ -176,7 +191,7 @@ export function InvestigateDrawer({
       setView((v) => ({ ...v, error: err instanceof Error ? err.message : String(err) }));
       setPhase('error');
     }
-  }, [namespace, service, environment, question, fromMs, toMs]);
+  }, [namespace, service, environment, question, fromMs, toMs, focus, dependency]);
 
   const stop = () => abortRef.current?.abort();
   const report = reportText(view);
@@ -188,7 +203,7 @@ export function InvestigateDrawer({
 
   return (
     <Drawer
-      title={`Investigate ${namespace ? `${namespace}/` : ''}${service}`}
+      title={focusTitle ? `Explain "${focusTitle}"` : `Investigate ${namespace ? `${namespace}/` : ''}${service}`}
       subtitle={`${new Date(fromMs).toLocaleString()} to ${new Date(toMs).toLocaleString()}${
         environment ? ` · ${environment}` : ''
       }`}
@@ -207,6 +222,14 @@ export function InvestigateDrawer({
               value={question}
               onChange={(e) => setQuestion(e.currentTarget.value)}
             />
+            {focus && (
+              <details className={styles.steps}>
+                <summary>What Claude gets about this chart</summary>
+                <pre className={styles.preview} data-testid="investigate-focus">
+                  {focus}
+                </pre>
+              </details>
+            )}
             <div className={styles.note}>
               Claude ({model ?? 'Anthropic'}) reads this service&apos;s metrics, logs and traces with read-only queries
               and writes up what it finds. The data it reads is sent to Anthropic. A run takes a few minutes.

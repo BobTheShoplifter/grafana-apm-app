@@ -77,6 +77,10 @@ export interface InvestigateArgs {
   fromMs: number;
   toMs: number;
   environment?: string;
+  /** What the user is looking at (a chart's summary, from "Explain this"). */
+  focus?: string;
+  /** Set when the question is about a dependency rather than the service. */
+  dependency?: string;
 }
 
 /**
@@ -104,6 +108,8 @@ export async function runInvestigation(
       from: Math.round(args.fromMs),
       to: Math.round(args.toMs),
       environment: args.environment ?? '',
+      ...(args.focus ? { focus: args.focus } : {}),
+      ...(args.dependency ? { dependency: args.dependency } : {}),
     }),
   });
   if (!res.ok || !res.body) {

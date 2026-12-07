@@ -26,6 +26,8 @@ import { DownstreamTable, ErrorGroups, SpanSummary, VersionsTable } from './endp
 import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatMs } from './endpoint/format';
+import { withExplain } from '../components/Explain/ExplainChartAction';
+import { CodeHotspots } from '../components/Profiles/CodeHotspots';
 
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
@@ -76,13 +78,22 @@ function EndpointDetail() {
   );
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
+  const explain = useMemo(
+    () => ({
+      namespace,
+      service,
+      environment: envFilter || undefined,
+      page: `${kind === 'consumer' ? 'consumer' : 'endpoint'} "${name}" of service "${service}"`,
+    }),
+    [namespace, service, envFilter, kind, name]
+  );
   const summaryScene = useMemo(
-    () => (tracesUid && name ? buildSummaryScene({ sel, tracesUid, service, from, to }) : null),
-    [sel, tracesUid, service, name, from, to]
+    () => (tracesUid && name ? withExplain(buildSummaryScene({ sel, tracesUid, service, from, to }), explain) : null),
+    [sel, tracesUid, service, name, from, to, explain]
   );
   const versionScene = useMemo(
-    () => (tracesUid && name ? buildVersionScene({ sel, tracesUid, service, from, to }) : null),
-    [sel, tracesUid, service, name, from, to]
+    () => (tracesUid && name ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),
+    [sel, tracesUid, service, name, from, to, explain]
   );
 
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
@@ -186,6 +197,15 @@ function EndpointDetail() {
             </>
           )}
         </Section>
+
+        <CodeHotspots
+          namespace={namespace}
+          service={service}
+          fromMs={fromMs}
+          toMs={toMs}
+          environment={envFilter || undefined}
+          scope="endpoint"
+        />
 
         <Section
           title="Traces"

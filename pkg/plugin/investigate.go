@@ -106,6 +106,11 @@ type investigateRequest struct {
 	From        int64  `json:"from"` // epoch ms
 	To          int64  `json:"to"`   // epoch ms
 	Environment string `json:"environment"`
+	// Focus is the chart the user asked about (title, queries, a summary of its series);
+	// Dependency is set when the question is about a dependency. Both optional
+	// (investigate_focus.go).
+	Focus      string `json:"focus"`
+	Dependency string `json:"dependency"`
 }
 
 func (a *App) handleInvestigate(w http.ResponseWriter, req *http.Request) {
@@ -175,6 +180,7 @@ func (a *App) handleInvestigate(w http.ResponseWriter, req *http.Request) {
 		emit:      stream.send,
 		http:      newInvestigationHTTPClient(),
 	}
+	inv.focus, inv.dependency = cleanFocus(body.Focus), queries.MustSanitizeLabel(strings.TrimSpace(body.Dependency))
 
 	logger := log.DefaultLogger.With("component", "investigate", "user", user, "namespace", namespace, "service", service)
 	logger.Info("Investigation started", "model", settings.model, "window", end.Sub(start).String())
@@ -388,6 +394,7 @@ type investigation struct {
 	http     *http.Client
 
 	namespace, service, env string
+	focus, dependency       string
 	start, end              time.Time
 	question                string
 
@@ -582,7 +589,7 @@ func (inv *investigation) userPrompt() string {
 	if q == "" {
 		q = "Is anything wrong with this service in the window? If so, what is happening and why?"
 	}
-	return q
+	return q + focusPrompt(inv.focus)
 }
 
 func (inv *investigation) systemPrompt(ctx context.Context) string {
@@ -611,9 +618,13 @@ What the team should check or do, most useful first.
 
 If the data shows nothing wrong, say so plainly and say what you checked. Do not invent data; if a signal is missing, say which.
 `)
-	fmt.Fprintf(&b, "\nThe service: %q", inv.service)
-	if inv.namespace != "" {
-		fmt.Fprintf(&b, " in namespace %q", inv.namespace)
+	if inv.dependency != "" {
+		b.WriteString(dependencySubject(inv.dependency))
+	} else {
+		fmt.Fprintf(&b, "\nThe service: %q", inv.service)
+		if inv.namespace != "" {
+			fmt.Fprintf(&b, " in namespace %q", inv.namespace)
+		}
 	}
 	if inv.env != "" {
 		fmt.Fprintf(&b, ", environment %q", inv.env)
@@ -631,6 +642,7 @@ If the data shows nothing wrong, say so plainly and say what you checked. Do not
 	fmt.Fprintf(&b, "- Traces: TraceQL resource attributes %s and %s.\n", a.otelCfg.TraceQL.ServiceName, a.otelCfg.TraceQL.ServiceNamespace)
 	fmt.Fprintf(&b, "- Application metrics scraped from the service carry labels %q (app) and %q (namespace).\n",
 		a.otelCfg.Runtime.Labels.App, a.otelCfg.Runtime.Labels.Namespace)
+	b.WriteString(a.profilePromptNote(ctx))
 	if inv.settings.context != "" {
 		b.WriteString("\nNotes from the platform team:\n")
 		b.WriteString(inv.settings.context)

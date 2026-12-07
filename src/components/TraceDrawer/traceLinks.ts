@@ -5,6 +5,8 @@ import type { MouseEvent } from 'react';
 /** URL params of the trace drawer (docs/url-contract.md). */
 export const TRACE_ID_PARAM = 'traceId';
 export const SPAN_ID_PARAM = 'spanId';
+/** The drawer's view when it is not the trace: `profile` (components/Profiles). */
+export const TRACE_VIEW_PARAM = 'traceView';
 
 // Tempo IDs are hex: 32 characters for a trace (search results may drop leading zeros), 16 for a
 // span. Anything else in the URL is ignored rather than interpolated into TraceQL or LogQL.
@@ -33,7 +35,13 @@ export function openTraceDrawer(traceId: string, spanId?: string): void {
   if (!id) {
     return;
   }
-  locationService.partial({ [TRACE_ID_PARAM]: id, [SPAN_ID_PARAM]: validSpanId(spanId) || null });
+  // A trace opens on the trace, not on the view another one was left on.
+  const viewSet = new URLSearchParams(locationService.getLocation()?.search ?? '').has(TRACE_VIEW_PARAM);
+  locationService.partial({
+    [TRACE_ID_PARAM]: id,
+    [SPAN_ID_PARAM]: validSpanId(spanId) || null,
+    ...(viewSet ? { [TRACE_VIEW_PARAM]: null } : {}),
+  });
 }
 
 /**
@@ -46,6 +54,7 @@ export function traceDrawerHref(traceId: string, spanId?: string): string {
   const params = new URLSearchParams(location.search);
   params.delete(TRACE_ID_PARAM);
   params.delete(SPAN_ID_PARAM);
+  params.delete(TRACE_VIEW_PARAM);
   params.set(TRACE_ID_PARAM, traceId);
   if (spanId) {
     params.set(SPAN_ID_PARAM, spanId);
