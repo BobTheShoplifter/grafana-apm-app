@@ -27,6 +27,7 @@ import {
 import { formatMs } from '../../endpoint/format';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
 import { useWeekComparison } from '../../endpoint/weekComparison';
+import { useDeployMarkers } from '../../endpoint/deployMarkers';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
 import { withExplain } from '../../../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../../../components/Profiles/CodeHotspots';
@@ -73,20 +74,21 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     () => ({ namespace, service, environment, page: `service "${service}"` }),
     [namespace, service, environment]
   );
+  const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
   const summaryScene = useMemo(
     () =>
       tracesUid && week.ready
-        ? withExplain(buildSummaryScene({ ...input, comparison: week.comparison }), explain)
+        ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain)
         : null,
-    [input, tracesUid, week, explain]
+    [input, tracesUid, week, explain, mark]
   );
   const topScene = useMemo(
-    () => (tracesUid ? withExplain(buildTopEndpointsScene(input), explain) : null),
-    [input, tracesUid, explain]
+    () => (tracesUid ? withExplain(mark(buildTopEndpointsScene(input)), explain) : null),
+    [input, tracesUid, explain, mark]
   );
   const versionScene = useMemo(
-    () => (tracesUid ? withExplain(buildVersionScene(input), explain) : null),
-    [input, tracesUid, explain]
+    () => (tracesUid ? withExplain(mark(buildVersionScene(input)), explain) : null),
+    [input, tracesUid, explain, mark]
   );
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);

@@ -175,10 +175,10 @@ func TestInvestigationRequestShape(t *testing.T) {
 	if req.OutputConfig.Effort != anthropic.BetaOutputConfigEffortHigh {
 		t.Errorf("effort = %q", req.OutputConfig.Effort)
 	}
-	// 5 telemetry tools plus the 4 APM tools (service, endpoint, dependency, TraceQL metrics)
-	// and the profile tool.
-	if len(req.Tools) != 10 {
-		t.Errorf("tools = %d, want 10", len(req.Tools))
+	// 5 telemetry tools plus the 4 APM tools (service, endpoint, dependency, TraceQL metrics),
+	// the profile tool and the runtime timeline.
+	if len(req.Tools) != 11 {
+		t.Errorf("tools = %d, want 11", len(req.Tools))
 	}
 	if req.Fallbacks.OfDefault != "default" || req.Thinking.OfAdaptive.Display != "updates" || len(req.Betas) != 2 {
 		t.Errorf("default model should use fallbacks and progress updates: fallbacks=%q display=%q betas=%v",

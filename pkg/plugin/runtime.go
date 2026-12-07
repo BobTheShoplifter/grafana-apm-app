@@ -48,22 +48,10 @@ func (a *App) queryRuntimeMetrics(ctx context.Context, namespace, service, envir
 		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
-	// Single discovery query: find all runtime metric families for this service.
-	discoveryQuery := fmt.Sprintf(
-		`count by (__name__) ({%s, __name__=~"jvm_.*|nodejs_.*|hikaricp_.*|db_client_connections_.*|kafka_consumer_.*|kafka_producer_.*|process_.*|system_.*|go_.*"})`,
-		svcFilter,
-	)
-	results, err := client.InstantQuery(ctx, discoveryQuery, at)
+	discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, at)
 	if err != nil {
 		logger.Warn("runtime discovery query failed", "error", err)
 		return queries.RuntimeResponse{}
-	}
-
-	discovered := make(map[string]bool, len(results))
-	for _, r := range results {
-		if name := r.Metric["__name__"]; name != "" {
-			discovered[name] = true
-		}
 	}
 
 	if len(discovered) == 0 {
@@ -130,6 +118,26 @@ func (a *App) queryRuntimeMetrics(ctx context.Context, namespace, service, envir
 
 	wg.Wait()
 	return resp
+}
+
+// discoverRuntimeMetrics runs a single discovery query: the runtime metric families the
+// service emits at the given time, by name.
+func discoverRuntimeMetrics(ctx context.Context, client *queries.PrometheusClient, svcFilter string, at time.Time) (map[string]bool, error) {
+	discoveryQuery := fmt.Sprintf(
+		`count by (__name__) ({%s, __name__=~"jvm_.*|nodejs_.*|hikaricp_.*|db_client_connections_.*|kafka_consumer_.*|kafka_producer_.*|process_.*|system_.*|go_.*"})`,
+		svcFilter,
+	)
+	results, err := client.InstantQuery(ctx, discoveryQuery, at)
+	if err != nil {
+		return nil, err
+	}
+	discovered := make(map[string]bool, len(results))
+	for _, r := range results {
+		if name := r.Metric["__name__"]; name != "" {
+			discovered[name] = true
+		}
+	}
+	return discovered, nil
 }
 
 // ---------------------------------------------------------------------------

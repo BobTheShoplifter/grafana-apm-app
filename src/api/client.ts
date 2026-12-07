@@ -1229,6 +1229,70 @@ export async function getRuntimeMetrics(
   );
 }
 
+/** One series of a runtime timeline: [unix seconds, value] points. */
+export interface RuntimeTimelineSeries {
+  /** eventLoopDelayP99, gcPause, heapUsed, cpuUsed, memoryLimit, restarts, hpaMax, ... */
+  metric: string;
+  /** Breakdown value, e.g. the GC kind for gcPause. */
+  label?: string;
+  points: Array<[number, number]>;
+}
+
+/** Runtime and infrastructure over time (backend runtimetimeline.go). */
+export interface RuntimeTimelineResponse {
+  from: number;
+  to: number;
+  /** Seconds between points; each point covers the interval before it. */
+  step: number;
+  runtime?: 'nodejs' | 'jvm' | 'go';
+  series: RuntimeTimelineSeries[];
+  /** Sections the metrics store did not answer for. */
+  incomplete?: string[];
+}
+
+export async function getRuntimeTimeline(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number,
+  environment?: string
+): Promise<RuntimeTimelineResponse> {
+  const params: Record<string, string> = timeParams(from, to);
+  if (environment) {
+    params.environment = environment;
+  }
+  return fetchResource<RuntimeTimelineResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/runtime/timeline`,
+    params
+  );
+}
+
+/** A rollout: a new ReplicaSet of the service's workload. */
+export interface DeployMarker {
+  /** Unix seconds the ReplicaSet was created. */
+  time: number;
+  replicaSet: string;
+  /** Image tag or short digest, when known. */
+  version?: string;
+}
+
+export interface DeploysResponse {
+  deploys: DeployMarker[];
+  incomplete?: string[];
+}
+
+export async function getDeploys(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number
+): Promise<DeploysResponse> {
+  return fetchResource<DeploysResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/deploys`,
+    timeParams(from, to)
+  );
+}
+
 // --- Ops Watchlist API ---
 
 export interface OpsWatchlistEntry {
