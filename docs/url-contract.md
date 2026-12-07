@@ -142,6 +142,7 @@ tab or other drawer is open, so a trace is shareable without a new route:
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `traceId` | Hex trace ID (up to 32 characters; Tempo's search results drop leading zeros). Opens the drawer on that trace. Anything that is not hex is ignored, never interpolated into TraceQL or LogQL. |
 | `spanId`  | Hex span ID (up to 16 characters). Focuses that span in the trace view. Never meaningful without `traceId`.                                                                                   |
+| `traceView` | `profile` opens the drawer on its Profile tab: the flame graph of the pod that served the request (or span `spanId`), over the request's time padded a minute each side. Needs a Pyroscope datasource; ignored without one. Cleared when another trace opens or the drawer closes. |
 
 Rules for maintainers:
 

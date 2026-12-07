@@ -26,6 +26,8 @@ import {
 } from '../../endpoint/endpointScene';
 import { formatMs } from '../../endpoint/format';
 import { ServiceEndpointsTable } from './ServiceEndpointsTable';
+import { withExplain } from '../../../components/Explain/ExplainChartAction';
+import { CodeHotspots } from '../../../components/Profiles/CodeHotspots';
 
 interface Props {
   service: string;
@@ -63,9 +65,22 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     () => ({ sel, tracesUid, service, from, to, subject: 'the service' }),
     [sel, tracesUid, service, from, to]
   );
-  const summaryScene = useMemo(() => (tracesUid ? buildSummaryScene(input) : null), [input, tracesUid]);
-  const topScene = useMemo(() => (tracesUid ? buildTopEndpointsScene(input) : null), [input, tracesUid]);
-  const versionScene = useMemo(() => (tracesUid ? buildVersionScene(input) : null), [input, tracesUid]);
+  const explain = useMemo(
+    () => ({ namespace, service, environment, page: `service "${service}"` }),
+    [namespace, service, environment]
+  );
+  const summaryScene = useMemo(
+    () => (tracesUid ? withExplain(buildSummaryScene(input), explain) : null),
+    [input, tracesUid, explain]
+  );
+  const topScene = useMemo(
+    () => (tracesUid ? withExplain(buildTopEndpointsScene(input), explain) : null),
+    [input, tracesUid, explain]
+  );
+  const versionScene = useMemo(
+    () => (tracesUid ? withExplain(buildVersionScene(input), explain) : null),
+    [input, tracesUid, explain]
+  );
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>
@@ -135,6 +150,8 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
           loading
         )}
       </Section>
+
+      <CodeHotspots namespace={namespace} service={service} fromMs={fromMs} toMs={toMs} environment={environment} />
 
       <Section
         title="Traces"

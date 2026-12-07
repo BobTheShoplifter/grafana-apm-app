@@ -29,12 +29,16 @@ import { useUrlParams } from '../../utils/useUrlState';
 import {
   SPAN_ID_PARAM,
   TRACE_ID_PARAM,
+  TRACE_VIEW_PARAM,
   openTraceOnClick,
   traceDrawerHref,
   validSpanId,
   validTraceId,
 } from './traceLinks';
 import { traceDrawerData } from './traceDrawerData';
+import { TraceProfileTab } from '../Profiles/RequestProfile';
+import { PROFILE_VIEW } from '../Profiles/requestProfileTarget';
+import { usePyroscopeUid } from '../Profiles/profileTypes';
 import {
   TRACE_LOGS_MARGIN_MS,
   TraceSummary,
@@ -57,7 +61,7 @@ export interface TraceDrawerProps {
   clusterFilter?: string;
 }
 
-type DrawerTab = 'trace' | 'logs';
+type DrawerTab = 'trace' | 'logs' | 'profile';
 
 // Lines each logs query returns: Loki's own default, plenty for one trace.
 const LOG_LINE_LIMIT = 1000;
@@ -75,7 +79,15 @@ export function TraceDrawer(props: TraceDrawerProps) {
     return null;
   }
   // Keyed on the trace: another trace gets a fresh scene, tab and summary.
-  return <TraceDrawerContent key={traceId} {...props} traceId={traceId} spanId={spanId} />;
+  return (
+    <TraceDrawerContent
+      key={traceId}
+      {...props}
+      traceId={traceId}
+      spanId={spanId}
+      view={searchParams.get(TRACE_VIEW_PARAM) ?? ''}
+    />
+  );
 }
 
 function TraceDrawerContent({
@@ -88,7 +100,8 @@ function TraceDrawerContent({
   clusterFilter,
   traceId,
   spanId,
-}: TraceDrawerProps & { traceId: string; spanId: string }) {
+  view,
+}: TraceDrawerProps & { traceId: string; spanId: string; view: string }) {
   const styles = useStyles2(getStyles);
   const updateParams = useUrlParams();
   const { fromMs, toMs } = useTimeRange();
@@ -96,6 +109,16 @@ function TraceDrawerContent({
   // The Logs tab can go away after the drawer opens (its Loki turns out unavailable): the trace
   // shows then, rather than an empty drawer.
   const tab: DrawerTab = selectedTab === 'logs' && !logsUid ? 'trace' : selectedTab;
+  // The Profile tab follows the URL (`traceView=profile`), so a request list's "Profile" opens
+  // the drawer on it. It shows only with a Pyroscope datasource.
+  const pyroscopeUid = usePyroscopeUid();
+  const shownTab: DrawerTab = view === PROFILE_VIEW && pyroscopeUid ? 'profile' : tab;
+  const showTab = (next: DrawerTab) => {
+    setTab(next);
+    if (view) {
+      updateParams({ [TRACE_VIEW_PARAM]: null });
+    }
+  };
 
   // Built once per trace: a time-range change on the page must not refetch it. Tempo looks a
   // trace up by ID whatever the range.
@@ -129,14 +152,21 @@ function TraceDrawerContent({
     <Drawer
       title={summary?.rootName || 'Trace'}
       subtitle={<TraceHeader traceId={traceId} summary={summary} exploreUrl={exploreUrl} />}
-      onClose={() => updateParams({ [TRACE_ID_PARAM]: null, [SPAN_ID_PARAM]: null })}
+      onClose={() => updateParams({ [TRACE_ID_PARAM]: null, [SPAN_ID_PARAM]: null, [TRACE_VIEW_PARAM]: null })}
       closeOnMaskClick={true}
       scrollableContent={false}
       size="lg"
       tabs={
         <TabsBar>
-          <Tab label="Trace" active={tab === 'trace'} onChangeTab={() => setTab('trace')} />
-          {logsUid && <Tab label="Logs" active={tab === 'logs'} onChangeTab={() => setTab('logs')} />}
+          <Tab label="Trace" active={shownTab === 'trace'} onChangeTab={() => showTab('trace')} />
+          {logsUid && <Tab label="Logs" active={shownTab === 'logs'} onChangeTab={() => showTab('logs')} />}
+          {pyroscopeUid && (
+            <Tab
+              label="Profile"
+              active={shownTab === 'profile'}
+              onChangeTab={() => updateParams({ [TRACE_VIEW_PARAM]: PROFILE_VIEW })}
+            />
+          )}
         </TabsBar>
       }
     >
@@ -155,12 +185,12 @@ function TraceDrawerContent({
         {/* Hidden, not unmounted: back on this tab the trace is still there, not fetched again. */}
         <div
           className={styles.pane}
-          style={{ display: tab === 'trace' ? undefined : 'none' }}
+          style={{ display: shownTab === 'trace' ? undefined : 'none' }}
           data-testid="trace-drawer-trace"
         >
           <scene.Component model={scene} />
         </div>
-        {tab === 'logs' && logsUid && (
+        {shownTab === 'logs' && logsUid && (
           <div className={styles.pane}>
             {/* The search is scoped to the trace's services and time, so it waits for the trace
                 rather than scanning the page's whole range. */}
@@ -182,6 +212,16 @@ function TraceDrawerContent({
                 The logs are looked up by the trace&apos;s services and time, so they need the trace to load.
               </p>
             )}
+          </div>
+        )}
+        {shownTab === 'profile' && (
+          <div className={styles.pane}>
+            <TraceProfileTab
+              pyroscopeUid={pyroscopeUid}
+              frame={data?.series?.[0]}
+              spanId={spanId}
+              loading={lookup.status === 'loading'}
+            />
           </div>
         )}
       </div>

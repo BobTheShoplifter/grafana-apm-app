@@ -48,6 +48,7 @@ import { DependencyCalls, DependencyOperations, formatTotal } from './dependency
 import { ErrorGroups } from './endpoint/EndpointTables';
 import { TraceScatter } from './endpoint/TraceViews';
 import { formatMs } from './endpoint/format';
+import { withExplain } from '../components/Explain/ExplainChartAction';
 
 /**
  * Build a PromQL regex that matches the normalized address and its raw forms.
@@ -103,13 +104,19 @@ function DependencyDetail() {
     [name, fromMs, toMs, tracesUid, traceStatus],
     { skip: !name || !tracesUid }
   );
+  // "Explain this" on the charts investigates the dependency itself.
+  const explain = useMemo(
+    () => ({ service: name, dependency: name, environment: envFilter || undefined, page: `dependency "${name}"` }),
+    [name, envFilter]
+  );
   const summaryScene = useMemo(
-    () => (tracesUid && name ? buildDependencySummaryScene({ name, tracesUid, from, to }) : null),
-    [name, tracesUid, from, to]
+    () => (tracesUid && name ? withExplain(buildDependencySummaryScene({ name, tracesUid, from, to }), explain) : null),
+    [name, tracesUid, from, to, explain]
   );
   const operationsScene = useMemo(
-    () => (tracesUid && name ? buildDependencyOperationsScene({ name, tracesUid, from, to }) : null),
-    [name, tracesUid, from, to]
+    () =>
+      tracesUid && name ? withExplain(buildDependencyOperationsScene({ name, tracesUid, from, to }), explain) : null,
+    [name, tracesUid, from, to, explain]
   );
   const openService = (svc: string) => {
     const ns = serviceNsMap.get(svc);
@@ -209,7 +216,7 @@ function DependencyDetail() {
     // An exemplar opens its trace in the drawer, from the environment-resolved Tempo.
     const withTraceLinks = (data: SceneDataProvider) => (ds.tracesUid ? traceDrawerData(data) : data);
 
-    return new EmbeddedScene({
+    const scene = new EmbeddedScene({
       $timeRange: timeRange,
       $behaviors: [new behaviors.CursorSync({ sync: DashboardCursorSync.Crosshair })],
       body: new SceneFlexLayout({
@@ -242,7 +249,8 @@ function DependencyDetail() {
         ],
       }),
     });
-  }, [name, from, to, ds.metricsUid, ds.tracesUid, caps, envFilter, labelOverrides.deploymentEnvLabel]);
+    return withExplain(scene, explain);
+  }, [name, from, to, ds.metricsUid, ds.tracesUid, caps, envFilter, labelOverrides.deploymentEnvLabel, explain]);
 
   return (
     <PluginPage layout={PageLayoutType.Canvas}>
