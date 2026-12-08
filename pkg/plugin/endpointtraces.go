@@ -58,6 +58,8 @@ type EndpointTracesResponse struct {
 	// traceOnlyWindow).
 	From int64 `json:"from,omitempty"`
 	To   int64 `json:"to,omitempty"`
+	// Slowest is set for a slowest-first list (order=slowest): how its rows were found.
+	Slowest *SlowestSearch `json:"slowest,omitempty"`
 }
 
 const (
@@ -69,7 +71,7 @@ const (
 	endpointTracesLimit = 3 * time.Minute
 )
 
-// handleEndpointTraces serves GET /services/{namespace}/{service}/endpoint/traces?name=&kind=&from=&to=&tracesUid=&status=
+// handleEndpointTraces serves GET /services/{namespace}/{service}/endpoint/traces?name=&kind=&from=&to=&tracesUid=&status=&order=&minMs=
 func (a *App) handleEndpointTraces(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
@@ -94,15 +96,16 @@ func (a *App) handleEndpointTraces(w http.ResponseWriter, req *http.Request) {
 	if status != "error" && status != "ok" {
 		status = ""
 	}
+	order := parseTraceOrder(req.URL.Query())
 	orgID := req.Header.Get("X-Grafana-Org-Id")
-	ck := cacheKey("endpointtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, status)
+	ck := cacheKey("endpointtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, status, order.key())
 	headers := req.Header
 	a.writeCached(w, ck, "querying endpoint traces failed", func() (any, error) {
-		return a.queryEndpointTraces(ctx, headers, tracesUID, namespace, service, name, kind, status, from, to), nil
+		return a.queryEndpointTraces(ctx, headers, tracesUID, namespace, service, name, kind, status, order, from, to), nil
 	})
 }
 
-func (a *App) queryEndpointTraces(ctx context.Context, headers http.Header, tracesUID, namespace, service, name, kind, status string, from, to time.Time) EndpointTracesResponse {
+func (a *App) queryEndpointTraces(ctx context.Context, headers http.Header, tracesUID, namespace, service, name, kind, status string, order traceOrder, from, to time.Time) EndpointTracesResponse {
 	logger := log.DefaultLogger.With("handler", "endpoint-traces", "service", service)
 	resp := EndpointTracesResponse{Mode: "traceql", Points: []EndpointTracePoint{}, Traces: []EndpointTraceRow{}}
 	api := a.newTempoAPI(ctx, headers, tracesUID)
@@ -113,17 +116,17 @@ func (a *App) queryEndpointTraces(ctx context.Context, headers http.Header, trac
 	ctx, cancel := context.WithTimeout(ctx, endpointTracesLimit)
 	defer cancel()
 
-	return a.traceList(ctx, api, a.endpointSelectors(namespace, service, name, kind), status, from, to, logger)
+	return a.traceList(ctx, api, a.endpointSelectors(namespace, service, name, kind), status, order, from, to, logger)
 }
 
 // traceList is requestTraces over the part of the window traces cover: a long window's sample
 // covers only its end (traceOnlyWindow), and says which part.
-func (a *App) traceList(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, from, to time.Time, logger log.Logger) EndpointTracesResponse {
+func (a *App) traceList(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, order traceOrder, from, to time.Time, logger log.Logger) EndpointTracesResponse {
 	tFrom, tTo, narrowed, ok := narrowTraceList(from, to, time.Now())
 	if !ok {
 		return EndpointTracesResponse{Mode: "unavailable", Note: "No traces are kept this far back.", Points: []EndpointTracePoint{}, Traces: []EndpointTraceRow{}}
 	}
-	resp := a.requestTraces(ctx, api, s, status, tFrom, tTo, logger)
+	resp := a.requestTraces(ctx, api, s, status, order, tFrom, tTo, logger)
 	if narrowed {
 		resp.From, resp.To = tFrom.UnixMilli(), tTo.UnixMilli()
 	}
@@ -131,8 +134,8 @@ func (a *App) traceList(ctx context.Context, api *tempoAPI, s endpointSelectors,
 }
 
 // requestTraces samples and lists the requests `s.ep` matches (one endpoint, or every request
-// of a service).
-func (a *App) requestTraces(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, from, to time.Time, logger log.Logger) EndpointTracesResponse {
+// of a service): the newest, or with order.slowest the slowest in the window.
+func (a *App) requestTraces(ctx context.Context, api *tempoAPI, s endpointSelectors, status string, order traceOrder, from, to time.Time, logger log.Logger) EndpointTracesResponse {
 	resp := EndpointTracesResponse{Mode: "traceql", Points: []EndpointTracePoint{}, Traces: []EndpointTraceRow{}}
 	ep := s.ep
 	switch status {
@@ -152,7 +155,15 @@ func (a *App) requestTraces(ctx context.Context, api *tempoAPI, s endpointSelect
 	var rowsErr error
 	go func() {
 		defer wg.Done()
-		rows, rowsErr = recentEndpointTraces(ctx, api, s, ep, from, to)
+		if !order.slowest {
+			rows, rowsErr = recentEndpointTraces(ctx, api, s, ep, from, to)
+			return
+		}
+		var info SlowestSearch
+		rows, info, rowsErr = slowestEndpointTraces(ctx, api, s, ep, from, to, order.p99)
+		if rowsErr == nil {
+			resp.Slowest = &info
+		}
 	}()
 	wg.Wait()
 	if rowsErr != nil {
@@ -231,26 +242,13 @@ func recentEndpointTraces(ctx context.Context, api *tempoAPI, s endpointSelector
 	if err != nil {
 		withCalls = nil
 	}
-	calls := map[string]tempoTrace{}
-	for _, tr := range withCalls {
-		calls[tr.TraceID] = tr
-	}
-	rows := make([]EndpointTraceRow, 0, len(plain))
+	roots := make([]traceRoot, 0, len(plain))
 	for _, tr := range plain {
-		root := endpointSpanOf(tr)
-		if root == nil {
-			continue
+		if root := endpointSpanOf(tr); root != nil {
+			roots = append(roots, traceRoot{traceID: tr.TraceID, span: *root})
 		}
-		var outbound []tempoSpan
-		if full, ok := calls[tr.TraceID]; ok {
-			for _, sp := range full.Spans {
-				if sp.SpanID != root.SpanID && (sp.Attrs["kind"] == "client" || sp.Attrs["kind"] == "producer") && within(*root, sp) {
-					outbound = append(outbound, sp)
-				}
-			}
-		}
-		rows = append(rows, buildTraceRow(tr.TraceID, *root, outbound))
 	}
+	rows := traceRows(roots, withCalls)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].StartMs > rows[j].StartMs })
 	return rows, nil
 }

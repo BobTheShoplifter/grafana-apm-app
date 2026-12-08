@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, PageLayoutType, dateTimeFormat } from '@grafana/data';
 import { PluginPage } from '@grafana/runtime';
-import { Alert, Badge, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, LoadingPlaceholder, RadioButtonGroup, Stack, useStyles2 } from '@grafana/ui';
 import {
   EndpointDetailResponse,
   EndpointKind,
@@ -23,7 +23,8 @@ import { useTimeRange } from '../utils/timeRange';
 import { DependencyMap } from './endpoint/DependencyMap';
 import { LoadWarnings, PageNote, Section, SectionLoading } from './endpoint/Section';
 import { DownstreamTable, ErrorGroups, SpanSummary, StatusErrors, VersionsTable } from './endpoint/EndpointTables';
-import { RecentTraces, TraceScatter } from './endpoint/TraceViews';
+import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from './endpoint/TraceViews';
+import { traceListCaption } from './endpoint/traceSort';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatLatency } from './endpoint/format';
 import { isLongRange, spanMetricsNote } from './endpoint/longRange';
@@ -76,10 +77,26 @@ function EndpointDetail() {
     [namespace, service, name, kind, fromMs, toMs, tracesUid, envFilter],
     { skip: !name || !tracesUid }
   );
+  const [traceList, setTraceList] = useTraceListState('et');
+  const slowest = traceList.view === 'slowest';
+  // The slowest search starts at the window's p99 when the summary has it (every request's, so
+  // not for errors only); it waits for the summary rather than search twice.
+  const p99 = slowest && !traceStatus ? detail.data?.summary?.p99Ms : undefined;
   const traces = useFetch<EndpointTracesResponse>(
-    () => getEndpointTraces(namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus || undefined),
-    [namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus],
-    { skip: !name || !tracesUid }
+    () =>
+      getEndpointTraces(
+        namespace,
+        service,
+        name,
+        kind,
+        fromMs,
+        toMs,
+        tracesUid,
+        traceStatus || undefined,
+        slowest ? { order: 'slowest', minMs: p99 } : undefined
+      ),
+    [namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus, slowest, p99],
+    { skip: !name || !tracesUid || (slowest && (detail.loading || detail.stale)) }
   );
   const shape = useTrafficShape(
     { namespace, service, name, kind, fromMs, toMs, tracesUid, environment: envFilter },
@@ -267,18 +284,23 @@ function EndpointDetail() {
           title="Traces"
           icon="gf-traces"
           right={
-            <RadioButtonGroup<'' | 'error'>
-              size="sm"
-              value={traceStatus}
-              onChange={(v) => setTraceStatus(v === 'error' ? 'error' : '')}
-              options={[
-                { label: 'All', value: '' },
-                { label: 'Errors', value: 'error' },
-              ]}
-            />
+            <Stack direction="row" gap={1}>
+              <TraceViewToggle state={traceList} onChange={setTraceList} />
+              <RadioButtonGroup<'' | 'error'>
+                size="sm"
+                value={traceStatus}
+                onChange={(v) => setTraceStatus(v === 'error' ? 'error' : '')}
+                options={[
+                  { label: 'All', value: '' },
+                  { label: 'Errors', value: 'error' },
+                ]}
+              />
+            </Stack>
           }
         >
-          {traces.loading && !traces.data && <LoadingPlaceholder text="Sampling traces…" />}
+          {((traces.loading && !traces.data) || traces.stale) && (
+            <LoadingPlaceholder text={slowest ? 'Finding the slowest requests…' : 'Sampling traces…'} />
+          )}
           {traces.data && (
             <>
               <TraceScatter
@@ -287,7 +309,12 @@ function EndpointDetail() {
                 toMs={traces.data.to ?? toMs}
               />
               {traces.data.traces.length > 0 ? (
-                <RecentTraces rows={traces.data.traces} />
+                <RecentTraces
+                  rows={traces.data.traces}
+                  sort={traceList.sort}
+                  onSort={(sort) => setTraceList({ ...traceList, sort })}
+                  caption={traceListCaption(traces.data, traceList.view, fromMs)}
+                />
               ) : (
                 <p className={styles.empty}>{traces.data.note ?? 'No requests in the window.'}</p>
               )}

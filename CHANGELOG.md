@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Features
+
+* the trace lists on the Backend tab and the endpoint page sort by any column (date, endpoint,
+  duration, method, status, calls, error), from the mouse or the keyboard, and keep the sort in
+  the URL so Back returns to it. A Newest/Slowest switch next to All/Errors lists the slowest
+  requests in the window, not the slowest of the newest few: the search starts at the window's
+  p99, steps down to p95 and p90 when too few requests are that slow, and raises its bound until
+  one search returns them all. Over a long window both lists cover its last 24 hours, and the
+  list says so.
+
 ### Bug Fixes
 
 * profiles open on the runtime's own CPU profile again (Node's wall time, which names the

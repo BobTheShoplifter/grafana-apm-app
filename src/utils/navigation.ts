@@ -38,8 +38,8 @@ export function sanitizeParam(value: string): string {
   return idx >= 0 ? value.substring(0, idx) : value;
 }
 
-/** A table's view in the URL: `<table>Sort`, `<table>Dir`, `<table>Search`, `<table>Q`, `<table>Page`. */
-const TABLE_VIEW_PARAM = /^[a-z][A-Za-z0-9]*(Sort|Dir|Search|Q|Page)$/;
+/** A table's view in the URL: `<table>Sort`, `<table>Dir`, `<table>Search`, `<table>Q`, `<table>Page`, `<table>View`. */
+const TABLE_VIEW_PARAM = /^[a-z][A-Za-z0-9]*(Sort|Dir|Search|Q|Page|View)$/;
 
 /**
  * The service page's table views (each table's sort, direction, search and page), so a page

@@ -1669,6 +1669,26 @@ export interface EndpointTracesResponse {
   /** Set when the sample covers only this part of a long window. */
   from?: number;
   to?: number;
+  /** Set for a slowest-first list: the duration its last search kept requests above (0: none),
+   * and whether that search returned every such request (the rows are then the slowest in the
+   * window). */
+  slowest?: { overMs: number; complete: boolean };
+}
+
+/** Which requests a trace list shows: the newest, or the slowest in the window. With minMs (the
+ * window's p99, when the page knows it) the slowest search starts there. */
+export interface TraceListOrder {
+  order?: 'slowest';
+  minMs?: number;
+}
+
+function traceOrderParams(o?: TraceListOrder): Record<string, string> {
+  if (o?.order !== 'slowest') {
+    return {};
+  }
+  return o.minMs && o.minMs > 0
+    ? { order: 'slowest', minMs: String(Math.round(o.minMs * 1000) / 1000) }
+    : { order: 'slowest' };
 }
 
 function endpointParams(
@@ -1706,11 +1726,12 @@ export async function getEndpointTraces(
   from: number,
   to: number,
   tracesUid: string,
-  status?: 'error' | 'ok'
+  status?: 'error' | 'ok',
+  order?: TraceListOrder
 ): Promise<EndpointTracesResponse> {
   return fetchResource<EndpointTracesResponse>(
     `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/endpoint/traces`,
-    endpointParams(name, kind, from, to, tracesUid, status ? { status } : undefined)
+    endpointParams(name, kind, from, to, tracesUid, { ...(status ? { status } : {}), ...traceOrderParams(order) })
   );
 }
 
@@ -1816,10 +1837,11 @@ export async function getServiceOverviewTraces(
   from: number,
   to: number,
   tracesUid: string,
-  status?: 'error'
+  status?: 'error',
+  order?: TraceListOrder
 ): Promise<EndpointTracesResponse> {
   return fetchResource<EndpointTracesResponse>(
     `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/overview/traces`,
-    { ...timeParams(from, to), tracesUid, ...(status ? { status } : {}) }
+    { ...timeParams(from, to), tracesUid, ...(status ? { status } : {}), ...traceOrderParams(order) }
   );
 }

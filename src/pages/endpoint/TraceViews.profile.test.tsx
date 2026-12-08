@@ -30,13 +30,13 @@ describe('Profile on the request views', () => {
   });
 
   it('gives each request row a Profile action when profiles exist', () => {
-    render(<RecentTraces rows={[row]} />);
+    render(<RecentTraces rows={[row]} sort={{ key: 'date', dir: 'desc' }} onSort={() => {}} />);
     expect(screen.getByRole('button', { name: 'Profile abc123' })).toBeInTheDocument();
   });
 
   it('has no Profile column without profiles', () => {
     canProfile = false;
-    render(<RecentTraces rows={[row]} />);
+    render(<RecentTraces rows={[row]} sort={{ key: 'date', dir: 'desc' }} onSort={() => {}} />);
     expect(screen.queryByRole('button', { name: /profile/i })).not.toBeInTheDocument();
   });
 

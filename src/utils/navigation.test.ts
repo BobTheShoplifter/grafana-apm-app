@@ -110,9 +110,9 @@ describe('sanitizeParam', () => {
 });
 
 describe('tableViewParams', () => {
-  it("keeps each table's sort, direction, search and page, and nothing else", () => {
+  it("keeps each table's sort, direction, search, page and view, and nothing else", () => {
     const params = new URLSearchParams(
-      'seSort=p95Ms&seDir=asc&seQ=users&sePage=2&opsSearch=get&opsPage=1&tab=backend&from=now-1h&name=x&sort=rate'
+      'seSort=p95Ms&seDir=asc&seQ=users&sePage=2&opsSearch=get&opsPage=1&trView=slowest&trSort=calls&tab=backend&from=now-1h&name=x&sort=rate'
     );
     expect(tableViewParams(params)).toEqual({
       seSort: 'p95Ms',
@@ -121,6 +121,8 @@ describe('tableViewParams', () => {
       sePage: '2',
       opsSearch: 'get',
       opsPage: '1',
+      trView: 'slowest',
+      trSort: 'calls',
     });
   });
 });

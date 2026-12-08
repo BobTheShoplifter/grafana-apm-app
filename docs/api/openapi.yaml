@@ -163,7 +163,7 @@ paths:
   /services/{namespace}/{service}/endpoint/traces:
     get:
       tags: [experimental]
-      summary: Sampled request durations over the window, and the newest requests with their latency breakdown.
+      summary: Sampled request durations over the window, and the newest or slowest requests with their latency breakdown.
       description: >-
         For a window longer than 6 hours the sample covers its last 24 hours only (within
         trace retention); from and to (Unix ms) in the answer then say which part.
@@ -182,12 +182,27 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [error, ok] }
+        - name: order
+          in: query
+          description: >-
+            slowest lists the slowest requests in the window, slowest first, instead of the
+            newest. The answer's slowest field says the duration bound of the last search and
+            whether that search returned every request over it (the rows are then the
+            slowest in the window).
+          schema: { type: string, enum: [slowest] }
+        - name: minMs
+          in: query
+          description: >-
+            With order=slowest, the window's p99 in ms when the caller knows it: the search
+            starts there instead of asking Tempo. It steps down to the p95 and p90 when too
+            few requests are that slow.
+          schema: { type: number, exclusiveMinimum: 0 }
         - name: tracesUid
           in: query
           schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
       responses:
         "200":
-          description: Trace sample and recent requests.
+          description: Trace sample and the newest (or slowest) requests.
           content:
             application/json:
               schema: { type: object }
@@ -219,7 +234,7 @@ paths:
   /services/{namespace}/{service}/overview/traces:
     get:
       tags: [experimental]
-      summary: Sampled request durations and the newest requests of a service, with their latency breakdown.
+      summary: Sampled request durations and the newest or slowest requests of a service, with their latency breakdown.
       description: >-
         For a window longer than 6 hours the sample covers its last 24 hours only (within
         trace retention); from and to (Unix ms) in the answer then say which part.
@@ -231,12 +246,27 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [error, ok] }
+        - name: order
+          in: query
+          description: >-
+            slowest lists the slowest requests in the window, slowest first, instead of the
+            newest. The answer's slowest field says the duration bound of the last search and
+            whether that search returned every request over it (the rows are then the
+            slowest in the window).
+          schema: { type: string, enum: [slowest] }
+        - name: minMs
+          in: query
+          description: >-
+            With order=slowest, the window's p99 in ms when the caller knows it: the search
+            starts there instead of asking Tempo. It steps down to the p95 and p90 when too
+            few requests are that slow.
+          schema: { type: number, exclusiveMinimum: 0 }
         - name: tracesUid
           in: query
           schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
       responses:
         "200":
-          description: Trace sample and recent requests.
+          description: Trace sample and the newest (or slowest) requests.
           content:
             application/json:
               schema: { type: object }

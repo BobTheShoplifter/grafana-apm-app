@@ -1,8 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
-import { Badge, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
+import { Badge, Icon, RadioButtonGroup, useStyles2, useTheme2 } from '@grafana/ui';
 import { EndpointTracePoint, EndpointTraceRow } from '../../api/client';
+import { useUrlParams } from '../../utils/useUrlState';
+import {
+  defaultTraceSort,
+  nextTraceSort,
+  readTraceListState,
+  sortTraceRows,
+  TraceListState,
+  TraceSort,
+  TraceSortKey,
+  traceListStateParams,
+  TraceView,
+} from './traceSort';
 import { openTraceDrawer } from '../../components/TraceDrawer/traceLinks';
 import { ProfileRequestButton, TracePointMenu, useProfilingAvailable } from '../../components/Profiles/ProfileActions';
 import { formatMs } from './format';
@@ -178,33 +191,113 @@ export function BreakdownLegend({ colors }: { colors: Map<string, string> }) {
   );
 }
 
-/** The newest requests; click one to open its trace. */
-export function RecentTraces({ rows, showName }: { rows: EndpointTraceRow[]; showName?: boolean }) {
+/** A trace list's view and sort, kept in the URL under `<prefix>View`, `<prefix>Sort` and `<prefix>Dir`. */
+export function useTraceListState(prefix: string): [TraceListState, (next: TraceListState) => void] {
+  const [searchParams] = useSearchParams();
+  const setUrl = useUrlParams();
+  const state = useMemo(() => readTraceListState(searchParams, prefix), [searchParams, prefix]);
+  const setState = useCallback((next: TraceListState) => setUrl(traceListStateParams(prefix, next)), [setUrl, prefix]);
+  return [state, setState];
+}
+
+/** Newest or slowest requests; switching resets the sort to the view's own. */
+export function TraceViewToggle({
+  state,
+  onChange,
+}: {
+  state: TraceListState;
+  onChange: (next: TraceListState) => void;
+}) {
+  return (
+    <RadioButtonGroup<TraceView>
+      size="sm"
+      value={state.view}
+      onChange={(v) => onChange({ view: v, sort: defaultTraceSort(v) })}
+      options={[
+        { label: 'Newest', value: 'newest', description: 'The most recent requests' },
+        { label: 'Slowest', value: 'slowest', description: 'The slowest requests in the window' },
+      ]}
+    />
+  );
+}
+
+const SORT_COLUMNS: Record<TraceSortKey, string> = {
+  date: 'Date',
+  name: 'Endpoint',
+  duration: 'Duration',
+  method: 'Method',
+  status: 'Status',
+  calls: 'Calls',
+  error: 'Error',
+};
+
+function SortHeader({
+  column,
+  sort,
+  onSort,
+  className,
+}: {
+  column: TraceSortKey;
+  sort: TraceSort;
+  onSort: (key: TraceSortKey) => void;
+  className?: string;
+}) {
+  const styles = useStyles2(getStyles);
+  const active = sort.key === column;
+  return (
+    <th className={className} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className={styles.sortButton} onClick={() => onSort(column)}>
+        {SORT_COLUMNS[column]}
+        {active && <Icon name={sort.dir === 'asc' ? 'arrow-up' : 'arrow-down'} size="sm" />}
+      </button>
+    </th>
+  );
+}
+
+/** Requests, newest or slowest first, sortable by any column; click one to open its trace. */
+export function RecentTraces({
+  rows,
+  showName,
+  sort,
+  onSort,
+  caption,
+}: {
+  rows: EndpointTraceRow[];
+  showName?: boolean;
+  sort: TraceSort;
+  onSort: (next: TraceSort) => void;
+  caption?: string | null;
+}) {
   const styles = useStyles2(getStyles);
   const colors = useBreakdownColors(rows);
   const hasIp = rows.some((r) => r.clientIp);
   const hasMethod = rows.some((r) => r.method);
   const canProfile = useProfilingAvailable();
+  const sorted = useMemo(() => sortTraceRows(rows, sort), [rows, sort]);
+  const header = (column: TraceSortKey, className?: string) => (
+    <SortHeader column={column} sort={sort} onSort={(k) => onSort(nextTraceSort(sort, k))} className={className} />
+  );
   return (
     <>
+      {caption && <div className={styles.caption}>{caption}</div>}
       <BreakdownLegend colors={colors} />
       <table className={styles.table}>
         <thead>
           <tr>
-            <th>Date</th>
-            {showName && <th>Endpoint</th>}
-            <th className={styles.num}>Duration</th>
-            {hasMethod && <th>Method</th>}
-            <th>Status</th>
+            {header('date')}
+            {showName && header('name')}
+            {header('duration', styles.num)}
+            {hasMethod && header('method')}
+            {header('status')}
             <th className={styles.barCol}>Latency breakdown</th>
-            <th className={styles.num}>Calls</th>
-            <th>Error</th>
+            {header('calls', styles.num)}
+            {header('error')}
             {hasIp && <th>Client IP</th>}
             {canProfile && <th aria-label="Profile" />}
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {sorted.map((r) => (
             <tr
               key={`${r.traceId}-${r.spanId}`}
               className={styles.row}
@@ -333,6 +426,29 @@ const getStyles = (theme: GrafanaTheme2) => ({
     &:hover {
       background: ${theme.colors.action.hover};
     }
+  `,
+  sortButton: css`
+    display: inline-flex;
+    align-items: center;
+    gap: ${theme.spacing(0.5)};
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    &:hover {
+      color: ${theme.colors.text.primary};
+    }
+    &:focus-visible {
+      outline: 2px solid ${theme.colors.primary.main};
+      outline-offset: 2px;
+    }
+  `,
+  caption: css`
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    margin-bottom: ${theme.spacing(1)};
   `,
   num: css`
     text-align: right !important;

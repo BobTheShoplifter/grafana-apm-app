@@ -48,7 +48,7 @@ func (a *App) queryServiceOverview(ctx context.Context, headers http.Header, tra
 	return a.detail(ctx, src, t, detailScope{service: true}, from, to, logger)
 }
 
-// handleServiceOverviewTraces serves GET /services/{namespace}/{service}/overview/traces?from=&to=&tracesUid=&status=
+// handleServiceOverviewTraces serves GET /services/{namespace}/{service}/overview/traces?from=&to=&tracesUid=&status=&order=&minMs=
 func (a *App) handleServiceOverviewTraces(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
@@ -68,8 +68,9 @@ func (a *App) handleServiceOverviewTraces(w http.ResponseWriter, req *http.Reque
 	if status != "error" && status != "ok" {
 		status = ""
 	}
+	order := parseTraceOrder(req.URL.Query())
 	orgID := req.Header.Get("X-Grafana-Org-Id")
-	ck := cacheKey("serviceoverviewtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, status)
+	ck := cacheKey("serviceoverviewtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, status, order.key())
 	headers := req.Header
 	a.writeCached(w, ck, "querying service traces failed", func() (any, error) {
 		logger := log.DefaultLogger.With("handler", "service-overview-traces", "service", service)
@@ -79,6 +80,6 @@ func (a *App) handleServiceOverviewTraces(w http.ResponseWriter, req *http.Reque
 		}
 		tctx, cancel := context.WithTimeout(ctx, endpointTracesLimit)
 		defer cancel()
-		return a.traceList(tctx, api, a.serviceSelectors(namespace, service), status, from, to, logger), nil
+		return a.traceList(tctx, api, a.serviceSelectors(namespace, service), status, order, from, to, logger), nil
 	})
 }
