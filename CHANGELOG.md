@@ -19,6 +19,11 @@
   which shows only native work. This applies to the Profiling tab, code hotspots and the AI
   debugger's profile tool. A type you pick yourself still sticks.
 
+### Performance
+
+* the newest trace list runs its two Tempo searches (the requests, and their calls for the
+  latency breakdown) at once, so it waits for the slower one instead of both in turn.
+
 ## 0.33.0
 
 ### Features

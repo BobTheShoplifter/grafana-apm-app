@@ -232,15 +232,25 @@ const traceRowSelect = `span:name, span:kind, span:status, statusMessage, span.h
 // recentEndpointTraces lists the newest requests. One search returns each request's span and
 // its outbound calls together (&>> keeps both sides); a second, plain search covers requests
 // that made no calls. Both are newest-first, so a request missing from the first one made no
-// calls rather than being cut off.
+// calls rather than being cut off. The two run at once: the list waits for the slower one, not
+// for both in turn.
 func recentEndpointTraces(ctx context.Context, api *tempoAPI, s endpointSelectors, ep string, from, to time.Time) ([]EndpointTraceRow, error) {
-	plain, err := api.search(ctx, "{"+ep+"} | select("+traceRowSelect+") with (most_recent=true)", from, to, endpointTraceRows, 3)
+	var plain, withCalls []tempoTrace
+	var err error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		plain, err = api.search(ctx, "{"+ep+"} | select("+traceRowSelect+") with (most_recent=true)", from, to, endpointTraceRows, 3)
+	}()
+	go func() {
+		defer wg.Done()
+		// Without it the rows have no breakdown, so its failure is not the list's.
+		withCalls, _ = api.search(ctx, "{"+ep+"} &>> "+s.outbound("")+" | select("+traceRowSelect+") with (most_recent=true)", from, to, endpointTraceRows, endpointTraceSpans)
+	}()
+	wg.Wait()
 	if err != nil {
 		return nil, err
-	}
-	withCalls, err := api.search(ctx, "{"+ep+"} &>> "+s.outbound("")+" | select("+traceRowSelect+") with (most_recent=true)", from, to, endpointTraceRows, endpointTraceSpans)
-	if err != nil {
-		withCalls = nil
 	}
 	roots := make([]traceRoot, 0, len(plain))
 	for _, tr := range plain {
