@@ -124,6 +124,11 @@ func TestPreferredProfileTypeAndLabels(t *testing.T) {
 	if got := preferredProfileType(golang); got != "process_cpu:cpu:nanoseconds:cpu:nanoseconds" {
 		t.Errorf("go = %q", got)
 	}
+	// A Node service that an eBPF profiler also covers: its own wall profile names the code.
+	nodeWithEBPF := []string{"memory:inuse_space:bytes:inuse_space:bytes", "process_cpu:cpu:nanoseconds:cpu:nanoseconds", "wall:cpu:nanoseconds:wall:nanoseconds"}
+	if got := preferredProfileType(nodeWithEBPF); got != "wall:cpu:nanoseconds:wall:nanoseconds" {
+		t.Errorf("node with eBPF = %q", got)
+	}
 	if got := preferredProfileType([]string{"memory:inuse_space:bytes:space:bytes"}); got != "memory:inuse_space:bytes:space:bytes" {
 		t.Errorf("fallback = %q", got)
 	}

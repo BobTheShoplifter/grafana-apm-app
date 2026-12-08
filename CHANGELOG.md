@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+* profiles open on the runtime's own CPU profile again (Node's wall time, which names the
+  code), not on an eBPF profiler's `process_cpu`, which every service gets once one runs and
+  which shows only native work. This applies to the Profiling tab, code hotspots and the AI
+  debugger's profile tool. A type you pick yourself still sticks.
+
 ## 0.33.0
 
 ### Features

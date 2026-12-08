@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import { sanitizeLabelValue } from '../../utils/sanitize';
@@ -51,13 +51,21 @@ export function profileTypeLabel(id: string): string {
 }
 
 /**
- * Pick the entry to open on. CPU-ish profiles answer "what is this service doing" and are what
- * anyone opening a profile is looking for, whatever the runtime happens to call them -
- * `process_cpu` on Go, `wall` on Node. Anything else falls back to the first available, which
- * is still a profile the service HAS, rather than one it has never emitted.
+ * Pick the entry to open on: CPU time, whatever the runtime calls it. The runtime's own profiler
+ * comes first (`wall:cpu` on Node, `cpu` on JVM SDKs) because it names the code. `process_cpu` is
+ * Go's SDK profile but also what an eBPF profiler writes for every process; on a Node service
+ * that is the native-only view (GC, thread pool, kernel), offered by the native-work hint rather
+ * than opened by default. Anything else falls back to the first available.
  */
 export function preferredProfileType(ids: string[]): string {
-  return ids.find((id) => /^(process_cpu|cpu|wall):/.test(id)) ?? ids[0];
+  const order = [/^wall:cpu:/, /^cpu:/, /^process_cpu:cpu:/, /^(process_cpu|cpu|wall):/];
+  for (const re of order) {
+    const hit = ids.find((id) => re.test(id));
+    if (hit) {
+      return hit;
+    }
+  }
+  return ids[0];
 }
 
 /**
@@ -148,6 +156,12 @@ export function useProfileTypes(
   const [options, setOptions] = useState(FALLBACK_PROFILE_TYPES);
   const [value, setValue] = useState<string>(FALLBACK_PROFILE_TYPES[0].value);
   const [discovered, setDiscovered] = useState(false);
+  // Only a type the user chose survives discovery; the initial value is just the fallback.
+  const picked = useRef(false);
+  const pick = useCallback((v: string) => {
+    picked.current = true;
+    setValue(v);
+  }, []);
 
   useEffect(() => {
     if (!pyroscopeUid) {
@@ -179,9 +193,10 @@ export function useProfileTypes(
         }
         setOptions(ids.map((id) => ({ label: profileTypeLabel(id), value: id })));
         setDiscovered(true);
-        // Move the selection only when the current one is not among them, so a deliberate pick
-        // survives a time-range change that re-runs this.
-        setValue((current) => (ids.includes(current) ? current : preferredProfileType(ids)));
+        // A deliberate pick survives a time-range change that re-runs this. The fallback's first
+        // entry (process_cpu) does not: an eBPF profiler gives every service a process_cpu
+        // profile, and keeping it would open a Node service on its native-only view.
+        setValue((current) => (picked.current && ids.includes(current) ? current : preferredProfileType(ids)));
       })
       .catch(() => {
         // Keep the fallback list: a discovery failure should not empty the picker.
@@ -191,5 +206,5 @@ export function useProfileTypes(
     };
   }, [pyroscopeUid, selector, fromMs, toMs]);
 
-  return { options, value, setValue, discovered };
+  return { options, value, setValue: pick, discovered };
 }

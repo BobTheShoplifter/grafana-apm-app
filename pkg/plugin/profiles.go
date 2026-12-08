@@ -207,13 +207,17 @@ func validProfileType(s string) bool {
 	return len(s) <= 200 && profileTypePattern.MatchString(s)
 }
 
-// preferredProfileType picks the type to open on: CPU time, whatever the runtime calls it
-// (process_cpu on Go, wall:cpu on Node), then any CPU or wall profile, then the first.
+// preferredProfileType picks the type to open on: CPU time, whatever the runtime calls it.
+// The runtime's own profiler comes first (wall:cpu on Node, cpu on JVM SDKs): it names the code.
+// process_cpu is Go's SDK profile, but also what an eBPF profiler writes for every process, so
+// on a Node service it is the native-only view (GC, thread pool, kernel) and must not win
+// over wall:cpu; the native-work hint offers it instead. Then any CPU or wall profile, then
+// the first.
 func preferredProfileType(ids []string) string {
 	for _, want := range []func(string) bool{
-		func(id string) bool { return strings.HasPrefix(id, "process_cpu:cpu:") },
 		func(id string) bool { return strings.HasPrefix(id, "wall:cpu:") },
 		func(id string) bool { return strings.HasPrefix(id, "cpu:") },
+		func(id string) bool { return strings.HasPrefix(id, "process_cpu:cpu:") },
 		func(id string) bool {
 			return strings.HasPrefix(id, "process_cpu:") || strings.HasPrefix(id, "wall:")
 		},
