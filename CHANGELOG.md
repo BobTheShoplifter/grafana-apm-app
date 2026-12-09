@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.35.0
+
+### Performance
+
+* the Backend tab and the endpoint page read span metrics at every window from 5 minutes up, not
+  only past 6 hours, when the metrics store takes the `anchored` range modifier (Prometheus 3's
+  extended range selectors; Mimir enables them per tenant). `increase(...[step] anchored)` counts
+  exactly what each step holds, so the steps add up to the window's total, in steps down to a
+  minute (a minute up to an hour, 6 minutes over 6 hours, 30 over a day). The summary, endpoint
+  and deployment charts are drawn from the overview's span-metric timeline, so a short window no
+  longer sends about 15 TraceQL metrics queries, each reading every span in the window. Long
+  windows read anchored too. Without `anchored` nothing changes.
+* the change flags read deploys from span metrics for short windows too, instead of a TraceQL
+  query by version over the window and the day before it (12-13s on a busy service).
+* span-metric reads stop 30 seconds before now, where the metrics are complete; rates are over
+  the time counted.
+
+### Changes
+
+* short windows no longer draw the dashed "same time last week" lines on the summary charts
+  (long windows never had them); the week-over-week change above the charts stays.
+
 ## 0.34.2
 
 ### Bug Fixes
