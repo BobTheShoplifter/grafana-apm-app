@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.35.2
+
+### Performance
+
+* the change flags read only what can still change. The error types before the window are read
+  in whole settled hours and kept for the hour (Tempo puts metrics buckets on multiples of the
+  step, so the cut scan returns the same buckets as one scan); a version's refined deploy minute
+  is kept once the minutes searched have settled; and this window and last week's are read while
+  the deploys and error types are scanned, so only the deploy windows wait for the deploy.
+
 ## 0.35.1
 
 ### Bug Fixes
