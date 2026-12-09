@@ -277,8 +277,9 @@ paths:
       summary: Requests per pod (with outliers), the latency distribution, and the same window a week earlier.
       description: >
         Without name, every request the service answers; with name, one endpoint. Pods and the
-        distribution count every request span (TraceQL metrics); the week comparison reads span
-        metrics for both weeks. For a window longer than 6 hours the pods cover its last 24 hours
+        distribution count every request span (one TraceQL metrics range query, histogram by pod,
+        version and status); the week comparison reads span metrics for both weeks. For a window
+        longer than 6 hours the pods cover its last 24 hours
         of traces (`podsFrom`, `podsTo`), the distribution is left out (the overview's `latency`
         has it from span metrics), and the week comparison reads the overview's span-metric
         answers.
@@ -315,8 +316,10 @@ paths:
         deploys (a service.version first serving, or a new ReplicaSet when spans carry no version) and error types come
         from Tempo when tracesUid is given. A partial answer lists the missing comparisons in `incomplete` and is not
         cached. Last week is not compared when span metrics cover clearly less of its hours than of these
-        (`lastWeekPartial`, `lastWeekCoverage`). For a window longer than 6 hours deploys come from the versions in span
-        metrics, and new error types are looked for in its last 24 hours (`errorTypesWindow`).
+        (`lastWeekPartial`, `lastWeekCoverage`). New error types are those of the window not seen in the 6 hours before
+        it. Deploys come from the versions in span metrics for a window longer than 6 hours, and for any window when the
+        metrics store takes the `anchored` modifier. A window longer than 6 hours looks for new error types in its last
+        24 hours (`errorTypesWindow`), against the day before them.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -332,6 +335,44 @@ paths:
           content:
             application/json:
               schema: { type: object }
+
+  /services/{namespace}/{service}/last-week:
+    get:
+      tags: [experimental]
+      summary: A span-metric summary's window a week earlier, bucket for bucket, for its comparison lines.
+      description: >-
+        The page asks for it after the overview answered from span metrics, with that answer's window (its
+        timeline's first bucket start and last bucket end) and step, so each bucket of last week lines up with
+        one of this week's (`times` are this week's bucket starts). Requests (failed ones too) and errors per
+        second and p95 in ms; null where span metrics do not cover last week (`coverage` is the share of buckets
+        with data). A window longer than 6 hours reads the same span-metric batch as the change flags' week
+        comparison, so the two share one answer. A failed read (`failed`) is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - { $ref: "#/components/parameters/environment" }
+        - name: step
+          in: query
+          required: true
+          description: The overview's metricsStepMs, in seconds (a whole minute or hour step that divides a day).
+          schema: { type: integer, minimum: 60 }
+        - name: name
+          in: query
+          description: The endpoint's span name. Omit for the whole service.
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [server, consumer] }
+      responses:
+        "200":
+          description: Last week's requests, errors and p95 on this week's buckets.
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: The step is not a span-metric step, or the window is empty or too long for it.
 
   /services/{namespace}/{service}/deployments/compare:
     get:
