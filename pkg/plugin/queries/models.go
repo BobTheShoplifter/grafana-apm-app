@@ -151,6 +151,10 @@ type SpanMetricsCapability struct {
 	CallsMetric    string `json:"callsMetric,omitempty"`
 	DurationMetric string `json:"durationMetric,omitempty"`
 	DurationUnit   string `json:"durationUnit,omitempty"`
+	// Anchored is set when the metrics store takes the `anchored` range modifier (Prometheus
+	// 3's extended range selectors; Mimir enables them per tenant). increase() then counts
+	// exactly what each step holds, so span metrics answer for windows of any length.
+	Anchored bool `json:"anchored,omitempty"`
 }
 
 // ServiceGraphCapability describes detected service graph metrics.

@@ -133,10 +133,10 @@ type EndpointDetailResponse struct {
 	BucketMs int64 `json:"bucketMs"`
 
 	// Source is "traceql" (TraceQL metrics over every span in the window) or "spanmetrics"
-	// (span metrics, for windows longer than longRangeThreshold; see longrange.go).
+	// (span metrics, for the windows spanMetricsWindow allows; see longrange.go).
 	Source string `json:"source,omitempty"`
-	// MetricsStepMs is the span-metric bucket width: an hour, or a day for windows over three
-	// days.
+	// MetricsStepMs is the span-metric bucket width: a minute up to an hour's window, up to a
+	// day over 30 days (spanMetricsStep).
 	MetricsStepMs int64 `json:"metricsStepMs,omitempty"`
 	// TraceFrom and TraceTo (unix ms) are the part of a span-metric answer's window the traces
 	// cover: its end, within trace retention (traceOnlyWindow). TraceSections, which still come
@@ -324,9 +324,9 @@ type detailTarget struct {
 	endpoint, kind          string
 }
 
-// detail computes the service overview (scope.service) or the endpoint page: from TraceQL
-// metrics over the window, or for a window longer than longRangeThreshold from span metrics
-// (spanMetricsDetail), when the metrics store has them and the names fit into PromQL.
+// detail computes the service overview (scope.service) or the endpoint page: from span metrics
+// (spanMetricsDetail) when the metrics store has them for the window (spanMetricsWindow) and
+// the names fit into PromQL, else from TraceQL metrics over the window.
 func (a *App) detail(ctx context.Context, src detailSources, t detailTarget, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
 	name, kind := t.endpoint, t.kind
 	sel := a.endpointSelectors(t.namespace, t.service, t.endpoint, t.kind)
@@ -334,8 +334,8 @@ func (a *App) detail(ctx context.Context, src detailSources, t detailTarget, sco
 		name, kind = t.service, "service"
 		sel = a.serviceSelectors(t.namespace, t.service)
 	}
-	if isLongRange(from, to) && src.prom != nil && spanMetricTarget(t) {
-		if caps := a.cachedOrDetectCapabilities(ctx); spanMetricsDetected(caps) {
+	if src.prom != nil && spanMetricTarget(t) {
+		if caps := a.cachedOrDetectCapabilities(ctx); spanMetricsWindow(caps, from, to) {
 			return a.spanMetricsDetail(ctx, src, caps, t, sel, name, kind, scope, from, to, logger)
 		}
 	}

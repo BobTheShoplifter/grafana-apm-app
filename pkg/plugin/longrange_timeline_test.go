@@ -198,7 +198,8 @@ func TestDeploysFromSpanMetricVersions(t *testing.T) {
 }
 
 func TestLongWindowTrafficShape(t *testing.T) {
-	to := time.Now().Truncate(time.Second)
+	// A minute ago: span metrics stop spanMetricsLag before now (TestSpanMetricsEnd).
+	to := time.Now().Add(-time.Minute).Truncate(time.Second)
 	from := to.Add(-7 * 24 * time.Hour)
 	srv, _ := fakeSpanMetricsStore(t, serviceModel(from.Unix()), nil, 0)
 	a, src := longRangeApp(t, srv.URL)

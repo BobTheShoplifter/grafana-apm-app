@@ -14,9 +14,8 @@ import (
 )
 
 // The investigation's APM tools: the same exact numbers the service, endpoint and dependency
-// pages show, computed from every span with TraceQL metrics (from span metrics for windows
-// longer than longRangeThreshold, as on the pages), plus raw TraceQL metrics for anything
-// else. They answer in one call what would otherwise take many raw queries.
+// pages show, computed from every span with TraceQL metrics (from span metrics for the windows
+// spanMetricsWindow allows, as on the pages), plus raw TraceQL metrics for anything else. They answer in one call what would otherwise take many raw queries.
 
 const maxAPMRows = 15
 
@@ -24,7 +23,7 @@ func apmInvestigationTools() []investigationTool {
 	return []investigationTool{
 		{
 			name: "service_overview",
-			description: "Exact numbers for a service from every span (TraceQL metrics, not a sample): request rate, " +
+			description: "Exact numbers for a service from every request (span metrics or TraceQL metrics, not a sample): request rate, " +
 				"error rate, p50/p95/p99; its endpoints, busiest by total time, with error rates and p95; what it calls " +
 				"(databases, caches, HTTP hosts, queues) with calls per request, error rate, p95 and share of request " +
 				"time; its callers; deployed versions with first/last seen, error rate and p95; and error groups with " +
@@ -419,13 +418,26 @@ func writeStatusErrors(b *strings.Builder, r EndpointDetailResponse) {
 	b.WriteString("\n")
 }
 
-// writeSpanMetricsHeader opens a long-window answer: where its numbers come from, which parts
+// stepWords names a span-metric step: "per-minute", "5-minute", "hourly", "3-hourly", "daily".
+func stepWords(ms int64) string {
+	switch d := time.Duration(ms) * time.Millisecond; {
+	case d >= 24*time.Hour:
+		return "daily"
+	case d > time.Hour:
+		return fmt.Sprintf("%d-hourly", int(d/time.Hour))
+	case d == time.Hour || d <= 0:
+		return "hourly"
+	case d <= time.Minute:
+		return "per-minute"
+	default:
+		return fmt.Sprintf("%d-minute", int(d/time.Minute))
+	}
+}
+
+// writeSpanMetricsHeader opens a span-metric answer: where its numbers come from, which parts
 // cover only the end of the window, and what did not answer.
 func writeSpanMetricsHeader(b *strings.Builder, title string, r EndpointDetailResponse, start, end time.Time) {
-	step := "hourly"
-	if r.MetricsStepMs >= (24 * time.Hour).Milliseconds() {
-		step = "daily"
-	}
+	step := stepWords(r.MetricsStepMs)
 	fmt.Fprintf(b, "%s, %s to %s, from span metrics (every request, %s totals; p50/p95/p99 are interpolated in power-of-two latency buckets, as TraceQL's are).\n",
 		title, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), step)
 	if r.LatencyCapMs > 0 {

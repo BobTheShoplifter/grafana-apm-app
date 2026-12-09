@@ -12,7 +12,8 @@ import (
 // (all its server and consumer spans together), plus a table of its endpoints. Same queries
 // and payload as the endpoint page (endpointdetail.go), from every span in the window,
 // except the error groups: the Backend tab's errors section (errortracking.go) has its own.
-// Windows longer than longRangeThreshold read span metrics instead (longrange.go).
+// Windows spanMetricsWindow allows read span metrics instead (longrange.go): every window of
+// five minutes or more when the metrics store counts exactly per step.
 
 // handleServiceOverview serves GET /services/{namespace}/{service}/overview?from=&to=&tracesUid=&environment=
 func (a *App) handleServiceOverview(w http.ResponseWriter, req *http.Request) {

@@ -151,12 +151,12 @@ func (a *App) handleDeploymentCompare(w http.ResponseWriter, req *http.Request) 
 func (a *App) versionFirstSeen(ctx context.Context, src changeSources, namespace, service, env, version string, now time.Time) ([]versionPresence, time.Duration, error) {
 	t := detailTarget{namespace: namespace, service: service, env: env}
 	if src.spanMetrics(t) {
-		ps, err := a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, now.Add(-tracesReach), now, log.DefaultLogger)
+		sm, err := a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, now.Add(-tracesReach), now, log.DefaultLogger)
 		if err == nil {
-			labelStart := tracesCoverageStart(ps)
-			for _, p := range ps {
-				if p.Version == version && p.FirstMs > labelStart+time.Hour.Milliseconds() {
-					return ps, time.Hour, nil
+			labelStart := tracesCoverageStart(sm.presences)
+			for _, p := range sm.presences {
+				if p.Version == version && p.FirstMs > labelStart+sm.step.Milliseconds() {
+					return sm.presences, sm.step, nil
 				}
 			}
 		}

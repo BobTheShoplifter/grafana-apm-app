@@ -129,6 +129,20 @@ func (a *App) handleCapabilities(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, v.(queries.Capabilities))
 }
 
+// anchoredProbe matches no series (no span metric has the label), but the metrics store still
+// parses the `anchored` modifier: it answers when it takes it, and refuses the query (4xx)
+// when it does not.
+func anchoredProbe(callsMetric string) string {
+	return fmt.Sprintf(`sum(increase(%s{apm_probe="anchored"}[1m] anchored))`, callsMetric)
+}
+
+// detectAnchored says whether the metrics store takes the `anchored` range modifier. Any
+// failure reads as no: span metrics then keep to windows longer than longRangeThreshold.
+func (a *App) detectAnchored(ctx context.Context, callsMetric string) bool {
+	_, err := a.prom(ctx).InstantQuery(ctx, anchoredProbe(callsMetric), time.Now())
+	return err == nil
+}
+
 func (a *App) detectCapabilities(ctx context.Context, headers http.Header, serviceToken string) queries.Capabilities {
 	logger := log.DefaultLogger.With("handler", "capabilities")
 	caps := queries.Capabilities{}
@@ -198,8 +212,19 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		}
 	}()
 
-	// Service list + environment list
+	// Service list + environment list, and whether span metrics can be counted exactly per step
 	if caps.SpanMetrics.Detected {
+		calls := caps.SpanMetrics.CallsMetric
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok := a.detectAnchored(ctx, calls)
+			mu.Lock()
+			caps.SpanMetrics.Anchored = ok
+			mu.Unlock()
+			logger.Info("Span metrics anchored range selectors", "supported", ok)
+		}()
+
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

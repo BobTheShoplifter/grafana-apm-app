@@ -111,7 +111,9 @@ type weekStats struct {
 func (a *App) longWindowWeeks(ctx context.Context, prom promQuerier, caps queries.Capabilities, t detailTarget, serviceScope bool, from, to time.Time, logger log.Logger) (weekStats, bool) {
 	qs := a.requestsBatch(caps, t, serviceScope)
 	unit := caps.SpanMetrics.DurationUnit
-	curPlan, lastPlan := planSpanMetrics(from, to), planSpanMetrics(from.Add(-weekOffset), to.Add(-weekOffset))
+	anchored := caps.SpanMetrics.Anchored
+	to = spanMetricsEnd(from, to, time.Now())
+	curPlan, lastPlan := planSpanMetrics(from, to, anchored), planSpanMetrics(from.Add(-weekOffset), to.Add(-weekOffset), anchored)
 	var curD, lastD spanMetricsData
 	var curF, lastF []string
 	var wg sync.WaitGroup
@@ -178,22 +180,41 @@ func markPartialWeek(w *WeekOverWeek) {
 	}
 }
 
+// smPresences is what span metrics say about versions over a window: requests by version per
+// step (only versioned requests: before span metrics carried the version every request has
+// none, which is not a deploy), the step, and the start of the first step with any request,
+// versioned or not (unix ms, 0 for none): the traces begin no later, being where span metrics
+// come from.
+type smPresences struct {
+	presences []versionPresence
+	step      time.Duration
+	firstMs   int64
+}
+
 // spanMetricVersionPresences is versionTimeline from span metrics: requests by version per
-// hour, read with the overview's hourly labels batch (shared when the windows are the same).
-// Only versioned requests count: before span metrics carried the version every request has
-// none, which is not a deploy.
-func (a *App) spanMetricVersionPresences(ctx context.Context, prom promQuerier, caps queries.Capabilities, t detailTarget, from, to time.Time, logger log.Logger) ([]versionPresence, error) {
+// step (hourly over long windows), read with the overview's labels batch (shared when the
+// windows are the same).
+func (a *App) spanMetricVersionPresences(ctx context.Context, prom promQuerier, caps queries.Capabilities, t detailTarget, from, to time.Time, logger log.Logger) (smPresences, error) {
 	var qs []smQuery
 	for _, q := range a.spanMetricQueries(caps, t, true) {
 		if q.batch == "labels" {
 			qs = append(qs, q)
 		}
 	}
-	data, failed := runSpanMetricQueries(ctx, prom, qs, planSpanMetrics(from, to), logger)
+	plan := planSpanMetrics(from, spanMetricsEnd(from, to, time.Now()), caps.SpanMetrics.Anchored)
+	data, failed := runSpanMetricQueries(ctx, prom, qs, plan, logger)
 	if len(failed) > 0 {
-		return nil, errSpanMetrics
+		return smPresences{}, errSpanMetrics
 	}
-	return a.presencesFromSeries(data["smVersions"]), nil
+	out := smPresences{presences: a.presencesFromSeries(data["smVersions"]), step: labelsPlan(plan).step}
+	for _, s := range data["smVersions"] {
+		for _, p := range s.points {
+			if p.value > 0 && (out.firstMs == 0 || p.startMs < out.firstMs) {
+				out.firstMs = p.startMs
+			}
+		}
+	}
+	return out, nil
 }
 
 // presencesFromSeries folds requests by version and status into version presences, stamped
