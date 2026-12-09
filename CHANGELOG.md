@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.35.3
+
+### Performance
+
+* whenever the page reads span metrics, the change flags and the traffic shape compare the
+  window with last week from the overview's own span-metric plan, as long windows already did:
+  this week's answers are the overview's, last week's are step-aligned range queries the metrics
+  store caches. They were instant queries that read every latency bucket of every endpoint again
+  for each window (5.4s and 2.7s of a 3-hour Backend tab on a busy service). Counts are anchored
+  and exact instead of extrapolated.
+
+### Bug Fixes
+
+* a deploy whose first minute is the coarse bucket's start is kept like any other.
+
 ## 0.35.2
 
 ### Performance
