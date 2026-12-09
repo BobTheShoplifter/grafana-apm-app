@@ -181,8 +181,9 @@ type deployScan struct {
 
 // scanChanges reads the deploys over [from, to] and, with errorTypesFrom set, the error types
 // over [errorTypesFrom, to]. Deploys come from the versions on the traces, or with
-// fromSpanMetrics from the versions in span metrics (for a long window: TraceQL over days does
-// not answer in time), and from ReplicaSets when the spans carry no version.
+// fromSpanMetrics from the versions in span metrics (TraceQL by version over the day or more
+// the scan covers takes seconds to tens of seconds), and from ReplicaSets when the spans carry
+// no version.
 func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, service, env string, from, to, errorTypesFrom time.Time, fromSpanMetrics bool) deployScan {
 	scan := deployScan{step: changeStep(to.Sub(from), 288)}
 	versioned := false
@@ -191,16 +192,16 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 	defer cancel()
 	var wg sync.WaitGroup
 	var presences []versionPresence
+	var smp smPresences
 	var verErr, typesErr error
 	fromSpanMetrics = fromSpanMetrics && src.spanMetrics(detailTarget{namespace: namespace, service: service, env: env})
 	switch {
 	case fromSpanMetrics:
-		scan.step = time.Hour
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			t := detailTarget{namespace: namespace, service: service, env: env}
-			presences, verErr = a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, from, to, log.DefaultLogger)
+			smp, verErr = a.spanMetricVersionPresences(ctx, src.prom, src.caps, t, from, to, log.DefaultLogger)
 		}()
 	case src.tempo != nil:
 		wg.Add(1)
@@ -218,6 +219,9 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 		}()
 	}
 	wg.Wait()
+	if fromSpanMetrics && verErr == nil {
+		presences, scan.step = smp.presences, smp.step
+	}
 	switch {
 	case verErr != nil:
 		scan.failed = append(scan.failed, "deploys")
@@ -238,6 +242,10 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 		if oldest := time.Now().Add(-tracesReach).UnixMilli(); scan.coverage < oldest {
 			scan.coverage = oldest
 		}
+		// Nor before the first request in span metrics: the traces they come from start then.
+		if smp.firstMs > scan.coverage {
+			scan.coverage = smp.firstMs
+		}
 	}
 	if typesErr != nil {
 		scan.failed = append(scan.failed, "new error types")
@@ -252,7 +260,10 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 
 // serviceChanges computes the flags for [from, to]. A window over longRangeThreshold compares
 // span-metric answers the overview shares (longWindowWeeks) and checks new error types over its
-// last 24 hours only (the traces before it are needed to call a type new).
+// last 24 hours only (the traces before it are needed to call a type new). Deploys come from
+// span metrics for a long window, and for any window when the metrics store counts them
+// exactly per step (caps.SpanMetrics.Anchored); a short window's comparisons and error types
+// stay as they are.
 func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, service, env string, from, to time.Time) ServiceChangesResponse {
 	logger := log.DefaultLogger.With("handler", "anomalies", "service", service)
 	resp := ServiceChangesResponse{Flags: []ChangeFlag{}, Windows: []ChangeWindowSummary{}}
@@ -279,7 +290,8 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 		errScanFrom = errFrom.Add(-changeDeployLookback)
 		resp.ErrorTypesWindow = "the last 24 hours"
 	}
-	scan := a.scanChanges(ctx, src, namespace, service, env, to.Add(-lookback), to, errScanFrom, long)
+	deploysFromSpanMetrics := long || (src.caps.SpanMetrics.Anchored && src.spanMetrics(target))
+	scan := a.scanChanges(ctx, src, namespace, service, env, to.Add(-lookback), to, errScanFrom, deploysFromSpanMetrics)
 	resp.Incomplete = append(resp.Incomplete, scan.failed...)
 	if n := len(scan.deploys); n > 0 {
 		d := scan.deploys[n-1]

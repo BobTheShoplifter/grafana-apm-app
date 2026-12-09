@@ -101,7 +101,7 @@ func TestSpanMetricQuantileKnownValues(t *testing.T) {
 func TestPlanSpanMetrics(t *testing.T) {
 	to := time.Date(2026, 12, 7, 14, 42, 37, 0, time.UTC)
 
-	p := planSpanMetrics(to.Add(-12*time.Hour), to)
+	p := planSpanMetrics(to.Add(-12*time.Hour), to, false)
 	if p.step != time.Hour {
 		t.Fatalf("12h step = %v", p.step)
 	}
@@ -126,18 +126,86 @@ func TestPlanSpanMetrics(t *testing.T) {
 	}
 
 	// Longer windows: whole hours that divide a day, at most 60 points.
-	p = planSpanMetrics(to.Add(-14*24*time.Hour), to)
+	p = planSpanMetrics(to.Add(-14*24*time.Hour), to, false)
 	if p.step != 6*time.Hour || p.first.Unix()%21600 != 0 || p.last.Unix()%21600 != 0 || p.fullSteps() != 55 {
 		t.Errorf("14d plan = %+v (%d steps)", p, p.fullSteps())
 	}
 
 	// Aligned ends need no parts; a part under a minute is left out.
 	aligned := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
-	if p = planSpanMetrics(aligned.Add(-8*time.Hour), aligned); len(p.parts) != 0 || p.fullSteps() != 8 {
+	if p = planSpanMetrics(aligned.Add(-8*time.Hour), aligned, false); len(p.parts) != 0 || p.fullSteps() != 8 {
 		t.Errorf("aligned plan = %+v", p)
 	}
-	if p = planSpanMetrics(aligned.Add(-8*time.Hour), aligned.Add(30*time.Second)); len(p.parts) != 0 {
+	if p = planSpanMetrics(aligned.Add(-8*time.Hour), aligned.Add(30*time.Second), false); len(p.parts) != 0 {
 		t.Errorf("a 30s tail should be left out: %+v", p.parts)
+	}
+	if p.anchored {
+		t.Error("a plain plan is not anchored")
+	}
+}
+
+func TestPlanSpanMetricsAnchoredShortWindow(t *testing.T) {
+	to := time.Date(2026, 12, 7, 14, 42, 37, 0, time.UTC)
+	p := planSpanMetrics(to.Add(-time.Hour), to, true)
+	if !p.anchored || p.step != time.Minute {
+		t.Fatalf("1h anchored plan: step %v anchored %v", p.step, p.anchored)
+	}
+	// Points 13:44 .. 14:42 (each counts the minute before it); the 23s head and 37s tail are
+	// under a minute.
+	if !p.first.Equal(time.Date(2026, 12, 7, 13, 44, 0, 0, time.UTC)) || !p.last.Equal(time.Date(2026, 12, 7, 14, 42, 0, 0, time.UTC)) ||
+		p.fullSteps() != 59 || len(p.parts) != 0 {
+		t.Errorf("plan = %v .. %v, %d steps, parts %+v", p.first.UTC(), p.last.UTC(), p.fullSteps(), p.parts)
+	}
+	if got := p.coveredSeconds(); got != 59*60 {
+		t.Errorf("covered %v s, want the 59 whole minutes", got)
+	}
+	// Six hours: 6-minute steps, still on day boundaries.
+	if p = planSpanMetrics(to.Add(-6*time.Hour), to, true); p.step != 6*time.Minute || p.first.Unix()%360 != 0 {
+		t.Errorf("6h anchored plan = %+v", p)
+	}
+	// The labels batch reads the window's own steps when they are an hour or finer, whole
+	// hours otherwise.
+	if l := labelsPlan(planSpanMetrics(to.Add(-time.Hour), to, true)); l.step != time.Minute || !l.anchored {
+		t.Errorf("1h labels plan = %+v", l)
+	}
+	if l := labelsPlan(planSpanMetrics(to.Add(-7*24*time.Hour), to, true)); l.step != time.Hour || !l.anchored || l.fullSteps() < 160 {
+		t.Errorf("7d labels plan = %+v", l)
+	}
+}
+
+func TestSpanMetricsWindow(t *testing.T) {
+	to := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
+	plain := queries.Capabilities{SpanMetrics: queries.SpanMetricsCapability{Detected: true, CallsMetric: "calls", DurationMetric: "dur"}}
+	anchored := plain
+	anchored.SpanMetrics.Anchored = true
+	for _, c := range []struct {
+		caps   queries.Capabilities
+		window time.Duration
+		want   bool
+	}{
+		{plain, time.Hour, false},
+		{plain, 7 * time.Hour, true},
+		{anchored, time.Hour, true},
+		{anchored, 5 * time.Minute, true},
+		{anchored, 4 * time.Minute, false},
+		{queries.Capabilities{SpanMetrics: queries.SpanMetricsCapability{Anchored: true}}, time.Hour, false},
+	} {
+		if got := spanMetricsWindow(c.caps, to.Add(-c.window), to); got != c.want {
+			t.Errorf("anchored=%v %v: %v, want %v", c.caps.SpanMetrics.Anchored, c.window, got, c.want)
+		}
+	}
+}
+
+func TestSpanMetricsEnd(t *testing.T) {
+	now := time.Date(2026, 12, 7, 14, 0, 52, 0, time.UTC)
+	from := now.Add(-time.Hour)
+	// 30s before now, cut to whole 15 seconds.
+	if got := spanMetricsEnd(from, now, now); !got.Equal(time.Date(2026, 12, 7, 14, 0, 15, 0, time.UTC)) {
+		t.Errorf("end = %v", got)
+	}
+	// A window that ends earlier keeps its end.
+	if got := spanMetricsEnd(from, now.Add(-time.Minute), now); !got.Equal(now.Add(-time.Minute)) {
+		t.Errorf("past end = %v", got)
 	}
 }
 
@@ -152,24 +220,51 @@ func TestSpanMetricsStep(t *testing.T) {
 		{35 * 24 * time.Hour, 24 * time.Hour},
 		{90 * 24 * time.Hour, 24 * time.Hour},
 	} {
-		if got := spanMetricsStep(c.window); got != c.want {
+		if got := spanMetricsStep(c.window, false); got != c.want {
 			t.Errorf("%v: step %v, want %v", c.window, got, c.want)
 		}
-		if 24*time.Hour%spanMetricsStep(c.window) != 0 {
+		if 24*time.Hour%spanMetricsStep(c.window, false) != 0 {
 			t.Errorf("%v: a step must divide a day", c.window)
+		}
+	}
+	// Anchored: down to a minute, still dividing a day, at most 60 whole steps.
+	for _, c := range []struct{ window, want time.Duration }{
+		{5 * time.Minute, time.Minute},
+		{time.Hour, time.Minute},
+		{3 * time.Hour, 3 * time.Minute},
+		{6 * time.Hour, 6 * time.Minute},
+		{12 * time.Hour, 12 * time.Minute},
+		{24 * time.Hour, 30 * time.Minute},
+		{48 * time.Hour, time.Hour},
+		{7 * 24 * time.Hour, 3 * time.Hour},
+		{35 * 24 * time.Hour, 24 * time.Hour},
+	} {
+		got := spanMetricsStep(c.window, true)
+		if got != c.want {
+			t.Errorf("anchored %v: step %v, want %v", c.window, got, c.want)
+		}
+		if 24*time.Hour%got != 0 || (c.window/got > spanMetricsMaxPoints && got < 24*time.Hour) {
+			t.Errorf("anchored %v: step %v must divide a day and give at most %d steps", c.window, got, spanMetricsMaxPoints)
 		}
 	}
 }
 
 func TestSpanMetricExpressions(t *testing.T) {
 	q := smQuery{key: "smCalls", metric: "calls_total", filter: `service_name="api"`, by: []string{"span_name", "status_code"}}
-	if got, want := q.rangeExpr(time.Hour), `sum by (span_name, status_code) (increase(calls_total{service_name="api"}[3600s]))`; got != want {
+	if got, want := q.rangeExpr(time.Hour, false), `sum by (span_name, status_code) (increase(calls_total{service_name="api"}[3600s]))`; got != want {
 		t.Errorf("range = %s", got)
+	}
+	if got, want := q.rangeExpr(time.Minute, true), `sum by (span_name, status_code) (increase(calls_total{service_name="api"}[60s] anchored))`; got != want {
+		t.Errorf("anchored range = %s", got)
 	}
 	head := smPart{key: "head", end: time.Unix(1_800_000_000, 0), dur: 10 * time.Minute}
 	want := `label_replace(sum by (span_name, status_code) (increase(calls_total{service_name="api"}[600s] @ 1800000000)), "apm_part", "head", "", "")`
-	if got := q.partExpr(head); got != want {
+	if got := q.partExpr(head, false); got != want {
 		t.Errorf("part = %s\nwant   %s", got, want)
+	}
+	want = `label_replace(sum by (span_name, status_code) (increase(calls_total{service_name="api"}[600s] anchored @ 1800000000)), "apm_part", "head", "", "")`
+	if got := q.partExpr(head, true); got != want {
+		t.Errorf("anchored part = %s\nwant   %s", got, want)
 	}
 
 	time2 := smQuery{key: "smTime", batch: "requests", metric: "sum", filter: `service_name="api"`, by: []string{"span_name"}}
@@ -182,11 +277,11 @@ func TestSpanMetricExpressions(t *testing.T) {
 	b := batches[0]
 	wantRange := `label_replace(sum by (span_name, status_code) (increase(calls_total{service_name="api"}[3600s])), "apm_q", "smCalls", "", "")` +
 		` or label_replace(sum by (span_name) (increase(sum{service_name="api"}[3600s])), "apm_q", "smTime", "", "")`
-	if got := b.rangeExpr(time.Hour); got != wantRange {
+	if got := b.rangeExpr(time.Hour, false); got != wantRange {
 		t.Errorf("batch range = %s\nwant          %s", got, wantRange)
 	}
 	tail := smPart{key: "tail", end: time.Unix(1_800_040_000, 0), dur: time.Hour}
-	parts := b.partsExpr([]smPart{head, tail})
+	parts := b.partsExpr([]smPart{head, tail}, false)
 	if strings.Count(parts, " or ") != 3 || strings.Count(parts, `"apm_q", "smTime"`) != 2 || strings.Count(parts, `"apm_part", "tail"`) != 2 {
 		t.Errorf("batch parts = %s", parts)
 	}
@@ -339,8 +434,8 @@ func fakeLabels(kv ...string) map[string]string {
 }
 
 var (
-	fakeRangeLegRe = regexp.MustCompile(`sum by \(([^)]*)\) \(increase\(([a-z_]+)\{[^}]*\}\[\d+s\]\)\), "apm_q", "(\w+)"`)
-	fakePartLegRe  = regexp.MustCompile(`sum by \(([^)]*)\) \(increase\(([a-z_]+)\{[^}]*\}\[(\d+)s\] @ (\d+)\)\), "apm_part", "(\w+)", "", ""\), "apm_q", "(\w+)"`)
+	fakeRangeLegRe = regexp.MustCompile(`sum by \(([^)]*)\) \(increase\(([a-z_]+)\{[^}]*\}\[\d+s\](?: anchored)?\)\), "apm_q", "(\w+)"`)
+	fakePartLegRe  = regexp.MustCompile(`sum by \(([^)]*)\) \(increase\(([a-z_]+)\{[^}]*\}\[(\d+)s\](?: anchored)? @ (\d+)\)\), "apm_part", "(\w+)", "", ""\), "apm_q", "(\w+)"`)
 )
 
 type fakePromCall struct {
@@ -793,7 +888,8 @@ func tempoInstantJSON(series []tmSeries) string {
 }
 
 func TestEndpointFromSpanMetricsWithTraceWindow(t *testing.T) {
-	to := time.Now().Truncate(time.Second)
+	// A minute ago: span metrics stop spanMetricsLag before now (TestSpanMetricsEnd).
+	to := time.Now().Add(-time.Minute).Truncate(time.Second)
 	from := to.Add(-7 * 24 * time.Hour)
 	model := serviceModel(from.Unix())
 	srv, recorded := fakeSpanMetricsStore(t, model, nil, 0)

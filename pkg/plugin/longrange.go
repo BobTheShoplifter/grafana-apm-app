@@ -17,13 +17,19 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-// Long-range mode: the service overview and the endpoint page over windows longer than
-// longRangeThreshold. TraceQL metrics read every raw span in the window, which takes tens of
-// seconds over days and finds nothing past the trace retention, so these windows read the span
-// metrics Tempo's metrics-generator writes from every span instead: request counts and latency
-// histograms per hour or day, which the metrics store keeps longer and its query cache answers
-// from memory. They count every request too; only the percentiles become bucket estimates,
-// interpolated the way TraceQL interpolates its own buckets (log2Quantile).
+// Span-metric mode: the service overview and the endpoint page from the span metrics Tempo's
+// metrics-generator writes from every span, instead of TraceQL metrics, which read every raw
+// span in the window: seconds for an hour of a busy service, tens of seconds over days, and
+// nothing past the trace retention. Span metrics are request counts and latency histograms per
+// step, which the metrics store keeps longer and its query cache answers from memory. They
+// count every request too; only the percentiles become bucket estimates, interpolated the way
+// TraceQL interpolates its own buckets (log2Quantile).
+//
+// Which windows: every window of at least spanMetricsMinWindow when the metrics store takes the
+// `anchored` range modifier (caps.SpanMetrics.Anchored), in steps down to a minute; otherwise
+// only windows longer than longRangeThreshold, in whole hours. Plain increase() extrapolates at
+// each step's edges, which over minute steps miscounts sparse series badly; anchored increase()
+// counts exactly what each step holds, so the steps add up to the window's total.
 //
 // What span metrics cannot say needs the traces: error groups with their examples, the span
 // summary, which calls happen inside one endpoint's requests, who calls one endpoint, and the
@@ -39,8 +45,15 @@ import (
 // once; spanMetricsAnswers lets them share the answers.
 
 const (
-	// longRangeThreshold: longer windows read span metrics instead of TraceQL metrics.
+	// longRangeThreshold: longer windows read span metrics instead of TraceQL metrics even
+	// when the metrics store cannot count exactly per step, and their trace lists and pods are
+	// narrowed to the trace window.
 	longRangeThreshold = 6 * time.Hour
+	// spanMetricsMinWindow: shorter windows stay on TraceQL (a few minute steps say little).
+	spanMetricsMinWindow = 5 * time.Minute
+	// spanMetricsLag is how far behind now span metrics are complete: the metrics-generator
+	// writes every 15 seconds or so, and a step it has not written yet would read low.
+	spanMetricsLag = 30 * time.Second
 	// longRangeTraceWindow is how much of a long window the trace-only parts cover, from its end.
 	longRangeTraceWindow = 24 * time.Hour
 	// spanMetricsMaxPoints caps the whole steps of a window: the charts' points.
@@ -61,23 +74,47 @@ const (
 	spanMetricStatusRows = 20
 )
 
-// isLongRange says whether a window is read from span metrics.
+// isLongRange says whether a window is long: read from span metrics whatever the metrics
+// store, with the trace-only parts narrowed to its end (traceOnlyWindow, narrowTraceList).
 func isLongRange(from, to time.Time) bool { return to.Sub(from) > longRangeThreshold }
+
+// spanMetricsWindow says whether a window is read from span metrics, given what the metrics
+// store has: any window from spanMetricsMinWindow when it counts exactly per step, else long
+// windows only. The target's names must also fit into PromQL (spanMetricTarget).
+func spanMetricsWindow(caps queries.Capabilities, from, to time.Time) bool {
+	if !spanMetricsDetected(caps) {
+		return false
+	}
+	return isLongRange(from, to) || (caps.SpanMetrics.Anchored && to.Sub(from) >= spanMetricsMinWindow)
+}
 
 // spanMetricsSteps are the bucket widths a window can be read in: whole hours that divide a
 // day, so every step boundary is also on the query frontend's day boundaries.
 var spanMetricsSteps = []time.Duration{time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
 
-// spanMetricsStep is the bucket width for a window: the finest of spanMetricsSteps that gives
-// at most spanMetricsMaxPoints whole steps (hourly up to 60 hours, 3 hours over a week, 12 over
-// 30 days).
-func spanMetricsStep(window time.Duration) time.Duration {
-	for _, s := range spanMetricsSteps {
+// spanMetricsMinuteSteps are the finer widths an anchored read can use: whole minutes that
+// divide a day, for the same reason.
+var spanMetricsMinuteSteps = []time.Duration{
+	time.Minute, 2 * time.Minute, 3 * time.Minute, 4 * time.Minute, 5 * time.Minute, 6 * time.Minute,
+	10 * time.Minute, 12 * time.Minute, 15 * time.Minute, 20 * time.Minute, 30 * time.Minute,
+}
+
+// spanMetricsStep is the bucket width for a window: the finest step that gives at most
+// spanMetricsMaxPoints whole steps. Anchored reads go down to a minute (a minute up to an
+// hour, 6 minutes over 6 hours, 30 over a day); plain ones take whole hours only (hourly up to
+// 60 hours, 3 hours over a week, 12 over 30 days), since plain increase() over short steps
+// miscounts.
+func spanMetricsStep(window time.Duration, anchored bool) time.Duration {
+	steps := spanMetricsSteps
+	if anchored {
+		steps = append(append([]time.Duration(nil), spanMetricsMinuteSteps...), spanMetricsSteps...)
+	}
+	for _, s := range steps {
 		if window/s <= spanMetricsMaxPoints {
 			return s
 		}
 	}
-	return spanMetricsSteps[len(spanMetricsSteps)-1]
+	return steps[len(steps)-1]
 }
 
 // traceOnlyWindow is the part of a long window the trace-only sections cover: its last
@@ -118,15 +155,56 @@ type smPart struct {
 type smPlan struct {
 	from, to time.Time
 	step     time.Duration
+	// anchored reads every step with the `anchored` range modifier: exact counts.
+	anchored bool
 	// first and last are the range query's first and last points, on step boundaries; each
 	// point counts the step before it. Zero when no whole step fits in the window.
 	first, last time.Time
 	parts       []smPart
 }
 
-// planSpanMetrics cuts [from, to] into whole steps of the window's step (spanMetricsStep).
-func planSpanMetrics(from, to time.Time) smPlan {
-	return planSteps(from, to, spanMetricsStep(to.Sub(from)))
+// planSpanMetrics cuts [from, to] into whole steps of the window's step (spanMetricsStep),
+// read anchored when the metrics store takes it.
+func planSpanMetrics(from, to time.Time, anchored bool) smPlan {
+	p := planSteps(from, to, spanMetricsStep(to.Sub(from), anchored))
+	p.anchored = anchored
+	return p
+}
+
+// spanMetricsEnd is where a span-metric read of [from, to] stops: spanMetricsLag before now at
+// the latest, where the metrics are complete (the window's own end when that would leave
+// nothing). It is cut to whole 15 seconds, so the handlers of one page load stop at the same
+// time and share their answers (spanMetricsAnswers).
+func spanMetricsEnd(from, to, now time.Time) time.Time {
+	if end := now.Add(-spanMetricsLag).Truncate(15 * time.Second); to.After(end) && end.After(from) {
+		return end
+	}
+	return to
+}
+
+// labelsPlan is the plan an hourly batch reads (smQuery.hourly): the window's own when its
+// step is an hour or finer, else whole hours over the same window.
+func labelsPlan(p smPlan) smPlan {
+	if p.step <= time.Hour {
+		return p
+	}
+	h := planSteps(p.from, p.to, time.Hour)
+	h.anchored = p.anchored
+	return h
+}
+
+// coveredSeconds is how much of the window the plan reads: its whole steps and the partial
+// steps it keeps (one shorter than spanMetricsMinPart is left out). The window's length when
+// the plan reads nothing.
+func (p smPlan) coveredSeconds() float64 {
+	var ms int64
+	for _, b := range p.buckets() {
+		ms += b.endMs - b.startMs
+	}
+	if ms <= 0 {
+		return math.Max(1, p.to.Sub(p.from).Seconds())
+	}
+	return float64(ms) / 1000
 }
 
 // planSteps cuts [from, to] into whole steps on step boundaries (one range query) and the
@@ -169,20 +247,28 @@ type smQuery struct {
 	by     []string
 	// batch names the request the query is read in, with the other queries of that batch.
 	batch string
-	// hourly reads the query in hourly steps whatever the window's step: for the few series
-	// whose time matters to the hour (when a label starts, a version's first and last hour).
-	// Every query of a batch has the same hourly.
+	// hourly reads the query in hourly steps when the window's step is longer (labelsPlan):
+	// for the few series whose time matters to the hour (when a label starts, a version's
+	// first and last hour). Every query of a batch has the same hourly.
 	hourly bool
 }
 
-func (q smQuery) rangeExpr(step time.Duration) string {
-	return fmt.Sprintf(`sum by (%s) (increase(%s{%s}[%ds]))`, strings.Join(q.by, ", "), q.metric, q.filter, int64(step/time.Second))
+// rangeSel is a range selector of d, anchored (exact per step) when asked.
+func rangeSel(d time.Duration, anchored bool) string {
+	if anchored {
+		return fmt.Sprintf("[%ds] anchored", int64(d/time.Second))
+	}
+	return fmt.Sprintf("[%ds]", int64(d/time.Second))
+}
+
+func (q smQuery) rangeExpr(step time.Duration, anchored bool) string {
+	return fmt.Sprintf(`sum by (%s) (increase(%s{%s}%s))`, strings.Join(q.by, ", "), q.metric, q.filter, rangeSel(step, anchored))
 }
 
 // partExpr counts one partial step, evaluated at its end and tagged with spanPartLabel.
-func (q smQuery) partExpr(p smPart) string {
-	return tagSeries(fmt.Sprintf(`sum by (%s) (increase(%s{%s}[%ds] @ %d))`,
-		strings.Join(q.by, ", "), q.metric, q.filter, int64(p.dur/time.Second), p.end.Unix()), spanPartLabel, p.key)
+func (q smQuery) partExpr(p smPart, anchored bool) string {
+	return tagSeries(fmt.Sprintf(`sum by (%s) (increase(%s{%s}%s @ %d))`,
+		strings.Join(q.by, ", "), q.metric, q.filter, rangeSel(p.dur, anchored), p.end.Unix()), spanPartLabel, p.key)
 }
 
 func tagSeries(expr, label, value string) string {
@@ -201,20 +287,20 @@ type smBatch struct {
 // spanQueryLabel tags a batch's series with the key of the query they answer.
 const spanQueryLabel = "apm_q"
 
-func (b smBatch) rangeExpr(step time.Duration) string {
+func (b smBatch) rangeExpr(step time.Duration, anchored bool) string {
 	legs := make([]string, 0, len(b.queries))
 	for _, q := range b.queries {
-		legs = append(legs, tagSeries(q.rangeExpr(step), spanQueryLabel, q.key))
+		legs = append(legs, tagSeries(q.rangeExpr(step, anchored), spanQueryLabel, q.key))
 	}
 	return strings.Join(legs, " or ")
 }
 
 // partsExpr counts every partial step of every query in one instant query.
-func (b smBatch) partsExpr(parts []smPart) string {
+func (b smBatch) partsExpr(parts []smPart, anchored bool) string {
 	legs := make([]string, 0, len(b.queries)*len(parts))
 	for _, q := range b.queries {
 		for _, p := range parts {
-			legs = append(legs, tagSeries(q.partExpr(p), spanQueryLabel, q.key))
+			legs = append(legs, tagSeries(q.partExpr(p, anchored), spanQueryLabel, q.key))
 		}
 	}
 	return strings.Join(legs, " or ")
@@ -455,7 +541,7 @@ func daySplits(p smPlan) int64 {
 }
 
 // runSpanMetricQueries reads every batch: one range query over the plan's whole steps (or
-// hours, for an hourly batch) and one instant query for the partial steps, in parallel within
+// hours, for an hourly batch: labelsPlan) and one instant query for the partial steps, in parallel within
 // spanMetricsQueueBudget. failed holds the keys of the queries of the batches with a request
 // that did not answer (their series are dropped).
 func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, windowPlan smPlan, logger log.Logger) (spanMetricsData, []string) {
@@ -492,7 +578,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 			collected[key] = append(collected[key], series...)
 		}
 	}
-	hourly := planSteps(windowPlan.from, windowPlan.to, time.Hour)
+	hourly := labelsPlan(windowPlan)
 	for _, b := range batchQueries(qs) {
 		plan := windowPlan
 		if b.hourly {
@@ -501,7 +587,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 		if !plan.first.IsZero() {
 			wg.Add(1)
 			go run(b, daySplits(plan), func() (map[string][]smSeries, error) {
-				expr := b.rangeExpr(plan.step)
+				expr := b.rangeExpr(plan.step, plan.anchored)
 				key := shared("range", expr, plan.first.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String())
 				res, err := spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
@@ -517,7 +603,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 		if len(plan.parts) > 0 {
 			wg.Add(1)
 			go run(b, 1, func() (map[string][]smSeries, error) {
-				expr := b.partsExpr(plan.parts)
+				expr := b.partsExpr(plan.parts, plan.anchored)
 				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func() ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 						return prom.InstantQuery(ctx, expr, plan.to)
@@ -700,14 +786,14 @@ func (a *App) spanMetricQueries(caps queries.Capabilities, t detailTarget, servi
 	)
 }
 
-// spanMetricsDetail is requestDetail for a long window: the numbers from span metrics, the
-// trace-only sections from TraceQL over traceOnlyWindow.
+// spanMetricsDetail is requestDetail from span metrics (spanMetricsWindow): the numbers from
+// span metrics, the trace-only sections from TraceQL over traceOnlyWindow.
 func (a *App) spanMetricsDetail(ctx context.Context, src detailSources, caps queries.Capabilities, t detailTarget, sel endpointSelectors, name, kind string, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
 	now := time.Now()
 	if to.After(now) {
 		to = now
 	}
-	plan := planSpanMetrics(from, to)
+	plan := planSpanMetrics(from, spanMetricsEnd(from, to, now), caps.SpanMetrics.Anchored)
 	qs := a.spanMetricQueries(caps, t, scope.service)
 	tFrom, tTo, traceOK := traceOnlyWindow(from, to, now)
 	var traceQs []endpointQuery
@@ -883,10 +969,8 @@ func (a *App) assembleSpanMetricsDetail(name, kind string, d spanMetricsData, pl
 	resp.Mode = "traceql"
 	resp.Source = "spanmetrics"
 	resp.MetricsStepMs = plan.step.Milliseconds()
-	secs := plan.to.Sub(plan.from).Seconds()
-	if secs <= 0 {
-		secs = 1
-	}
+	// Rates are over the part of the window the counts cover.
+	secs := plan.coveredSeconds()
 	toSec := func(v float64) float64 { return toMs(v, unit) / 1000 }
 
 	// The requests, per endpoint and in all.
