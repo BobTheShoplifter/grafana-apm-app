@@ -67,7 +67,7 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 	var app App
 	app.otelCfg = otelconfig.Default()
 	app.respCache = newResponseCache()
-	app.healthClient = &http.Client{Timeout: 10 * time.Second}
+	app.healthClient = &http.Client{Timeout: 10 * time.Second, Transport: queries.LoopbackAware(nil)}
 
 	// Parse plugin settings from jsonData
 	if len(settings.JSONData) > 0 {
@@ -191,16 +191,33 @@ func (a *App) ingressHostnames(service string) []string {
 	return a.ingressByService[service]
 }
 
+// grafanaServesTLS says whether Grafana's own port answers TLS (server.protocol https or h2).
+// A variable so tests can stub it.
+var grafanaServesTLS = func(addr string) bool { return queries.ServesTLS(addr, 2*time.Second) }
+
 // resolveInternalGrafanaURL builds the localhost URL for internal API calls.
 // The plugin runs in the same process/pod as Grafana, so we always use localhost
 // to avoid going through external ingress/load balancers/OAuth2 proxies.
 // We preserve any sub-path from GF_APP_URL (for sub-path deployments).
+//
+// The scheme follows Grafana's: https when its port completes a TLS handshake. The app
+// instance is created on the first request, so Grafana is listening by then. Grafana's
+// `[plugin.nais-apm-app] internal_grafana_url` setting (GF_PLUGIN_INTERNAL_GRAFANA_URL)
+// overrides all of this.
 func resolveInternalGrafanaURL(logger log.Logger) string {
+	if u := strings.TrimRight(os.Getenv("GF_PLUGIN_INTERNAL_GRAFANA_URL"), "/"); u != "" {
+		logger.Info("Resolved internal Grafana URL", "internalURL", u, "source", "internal_grafana_url")
+		return u
+	}
 	port := os.Getenv("GF_SERVER_HTTP_PORT")
 	if port == "" {
 		port = "3000"
 	}
-	base := "http://localhost:" + port
+	scheme := "http"
+	if grafanaServesTLS("localhost:" + port) {
+		scheme = "https"
+	}
+	base := scheme + "://localhost:" + port
 
 	// Preserve sub-path from GF_APP_URL if present (e.g., /grafana)
 	if appURL := os.Getenv("GF_APP_URL"); appURL != "" {

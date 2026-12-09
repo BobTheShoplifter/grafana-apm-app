@@ -6,12 +6,10 @@ import (
 )
 
 // RedirectBlockingTransport rejects redirects before http.Client can parse a
-// secret-bearing Location header. A nil base uses http.DefaultTransport.
+// secret-bearing Location header. A nil base uses http.DefaultTransport. HTTPS requests
+// to loopback hosts (Grafana serving HTTPS) go through LoopbackAware.
 func RedirectBlockingTransport(base http.RoundTripper) http.RoundTripper {
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	return redirectBlockingTransport{base: base}
+	return redirectBlockingTransport{base: LoopbackAware(base)}
 }
 
 type redirectBlockingTransport struct {
