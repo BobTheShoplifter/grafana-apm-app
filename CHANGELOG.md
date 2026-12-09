@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.34.1
+
+### Bug Fixes
+
+* over a window longer than 6 hours, the endpoint page's call-time chart shows the endpoint's
+  own calls out (each one's share of its request time, from its traces over the part of the
+  window they cover), not every call the whole service makes. Span metrics cannot tell which
+  calls happen inside an endpoint's requests, so the chart listed hosts only another endpoint
+  or a background job calls.
+
 ## 0.34.0
 
 ### Features
