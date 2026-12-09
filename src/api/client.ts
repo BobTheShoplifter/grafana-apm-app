@@ -1836,6 +1836,45 @@ export async function getServiceOverview(
   );
 }
 
+/**
+ * A span-metric summary's window a week earlier, bucket for bucket (backend lastweek.go): the
+ * dashed "same time last week" lines. `times` are this week's bucket starts; null where span
+ * metrics do not cover last week.
+ */
+export interface LastWeekTimeline {
+  times: number[];
+  /** Every request (failed ones too) and the failed ones, per second. */
+  requests: Array<number | null>;
+  errors: Array<number | null>;
+  /** p95 in ms. */
+  p95: Array<number | null>;
+  /** Share (0..1) of the buckets with span metrics a week earlier. */
+  coverage: number;
+  failed?: boolean;
+  note?: string;
+}
+
+/**
+ * Last week for a span-metric answer: its timeline's window (first bucket start to last bucket
+ * end, ms) and step (metricsStepMs), so the buckets line up. With an endpoint, that endpoint's.
+ */
+export async function getLastWeek(
+  namespace: string,
+  service: string,
+  fromMs: number,
+  toMs: number,
+  stepMs: number,
+  environment?: string,
+  endpoint?: { name: string; kind: EndpointKind }
+): Promise<LastWeekTimeline> {
+  return fetchResource<LastWeekTimeline>(`/services/${nsParam(namespace)}/${encodeURIComponent(service)}/last-week`, {
+    ...timeParams(fromMs, toMs),
+    step: String(Math.round(stepMs / 1000)),
+    ...(environment ? { environment } : {}),
+    ...(endpoint ? { name: endpoint.name, kind: endpoint.kind } : {}),
+  });
+}
+
 export async function getServiceOverviewTraces(
   namespace: string,
   service: string,

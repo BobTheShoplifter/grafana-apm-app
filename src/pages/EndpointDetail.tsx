@@ -8,8 +8,10 @@ import {
   EndpointDetailResponse,
   EndpointKind,
   EndpointTracesResponse,
+  LastWeekTimeline,
   getEndpointDetail,
   getEndpointTraces,
+  getLastWeek,
 } from '../api/client';
 import { BackButton } from '../components/BackButton';
 import { HeaderTimeControls } from '../components/HeaderTimeControls';
@@ -21,14 +23,24 @@ import { sanitizeParam, tableViewParams, useAppNavigate } from '../utils/navigat
 import { useFetch } from '../utils/useFetch';
 import { useTimeRange } from '../utils/timeRange';
 import { DependencyMap } from './endpoint/DependencyMap';
-import { LoadWarnings, PageNote, Section, SectionLoading } from './endpoint/Section';
+import { Dimmed, LoadWarnings, PageNote, Section, SectionLoading, useFetchStatus } from './endpoint/Section';
 import { DownstreamTable, ErrorGroups, SpanSummary, StatusErrors, VersionsTable } from './endpoint/EndpointTables';
 import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from './endpoint/TraceViews';
 import { traceListCaption } from './endpoint/traceSort';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatLatency } from './endpoint/format';
-import { isLongRange, readsSpanMetrics, spanMetricsNote } from './endpoint/longRange';
-import { buildLongSummaryScene, buildLongVersionScene } from './endpoint/longRangeScene';
+import { readsSpanMetrics, spanMetricsNote, timelineEnd } from './endpoint/longRange';
+import {
+  LongRangeSceneInput,
+  buildLongSummaryScene,
+  buildLongVersionScene,
+  updateLongSummaryScene,
+  updateLongVersionScene,
+} from './endpoint/longRangeScene';
+import { useStableScene } from './endpoint/useStableScene';
+import { LoadWhenVisible } from '../components/LoadWhenVisible';
+import { useInView } from '../utils/useInView';
+import { useDelayedFlag, useSettled } from '../utils/useSettled';
 import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
@@ -77,6 +89,12 @@ function EndpointDetail() {
     [namespace, service, name, kind, fromMs, toMs, tracesUid, envFilter],
     { skip: !name || !tracesUid }
   );
+  // Code hotspots and the trace list wait until the endpoint's numbers have answered (10s at
+  // most) and are scrolled to: their Tempo and profile queries would compete with the top's.
+  const topSettled = useSettled(!!detail.data || !!detail.error || !name || !tracesUid);
+  const [tracesRef, tracesVisible] = useInView('400px', topSettled);
+  const detailStatus = useFetchStatus(detail);
+  const detailUpdating = useDelayedFlag(detail.stale);
   const [traceList, setTraceList] = useTraceListState('et');
   const slowest = traceList.view === 'slowest';
   // The slowest search starts at the window's p99 when the summary has it (every request's, so
@@ -96,7 +114,7 @@ function EndpointDetail() {
         slowest ? { order: 'slowest', minMs: p99 } : undefined
       ),
     [namespace, service, name, kind, fromMs, toMs, tracesUid, traceStatus, slowest, p99],
-    { skip: !name || !tracesUid || (slowest && (detail.loading || detail.stale)) }
+    { skip: !name || !tracesUid || !tracesVisible || (slowest && (detail.loading || detail.stale)) }
   );
   const shape = useTrafficShape(
     { namespace, service, name, kind, fromMs, toMs, tracesUid, environment: envFilter },
@@ -107,13 +125,21 @@ function EndpointDetail() {
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
   // When the endpoint's numbers come from span metrics (readsSpanMetrics) the charts are drawn
   // from its timeline, with no queries of their own; until it answers there are none. When it
-  // answers from TraceQL after all, they run their own TraceQL queries. Pods and the latency
-  // distribution follow long windows only.
-  const long = isLongRange(fromMs, toMs);
+  // answers from TraceQL after all, they run their own TraceQL queries. The latency
+  // distribution then comes from the same answer.
   const fromSpanMetrics = readsSpanMetrics(fromMs, toMs, caps, capsLoading);
   const dd = detail.data;
   const timeline = fromSpanMetrics && dd?.source === 'spanmetrics' ? dd.timeline : undefined;
-  const longInput = useMemo(
+  // Last week's lines, once the numbers have answered, over their window and step.
+  const stepMs = timeline ? dd?.metricsStepMs : undefined;
+  const windowEnd = timeline ? timelineEnd(timeline) : 0;
+  const lastWeek = useFetch<LastWeekTimeline>(
+    () => getLastWeek(namespace, service, fromMs, windowEnd, stepMs ?? 0, envFilter || undefined, { name, kind }),
+    [namespace, service, name, kind, fromMs, windowEnd, stepMs, envFilter],
+    { skip: !timeline || !stepMs || !name || detail.stale }
+  );
+  const lastWeekData = lastWeek.stale ? undefined : (lastWeek.data ?? undefined);
+  const longInput = useMemo<LongRangeSceneInput | undefined>(
     () =>
       timeline
         ? {
@@ -125,9 +151,23 @@ function EndpointDetail() {
             versionsFrom: dd?.versionsFrom,
             endpointPage: true,
             calls: { peers: dd?.downstreams ?? [], from: dd?.traceFrom, to: dd?.traceTo },
+            lastWeek: lastWeekData,
+            loading: detailUpdating,
           }
         : undefined,
-    [timeline, service, from, to, dd?.statusCodesFrom, dd?.versionsFrom, dd?.downstreams, dd?.traceFrom, dd?.traceTo]
+    [
+      timeline,
+      service,
+      from,
+      to,
+      dd?.statusCodesFrom,
+      dd?.versionsFrom,
+      dd?.downstreams,
+      dd?.traceFrom,
+      dd?.traceTo,
+      lastWeekData,
+      detailUpdating,
+    ]
   );
   const waitForDetail = fromSpanMetrics === undefined || (fromSpanMetrics && !dd);
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
@@ -140,29 +180,39 @@ function EndpointDetail() {
     }),
     [namespace, service, envFilter, kind, name]
   );
-  const summaryScene = useMemo(() => {
-    if (!tracesUid || !name || waitForDetail) {
-      return null;
-    }
-    if (longInput) {
-      return withExplain(buildLongSummaryScene(longInput), explain);
-    }
-    return week.ready
-      ? withExplain(
-          buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
-          explain
-        )
-      : null;
-  }, [sel, tracesUid, service, name, from, to, week, longInput, waitForDetail, windowMs, explain]);
-  const versionScene = useMemo(() => {
-    if (!tracesUid || !name || waitForDetail) {
-      return null;
-    }
-    return withExplain(
-      longInput ? buildLongVersionScene(longInput) : buildVersionScene({ sel, tracesUid, service, from, to }),
-      explain
-    );
-  }, [sel, tracesUid, service, name, from, to, longInput, waitForDetail, explain]);
+  // Span-metric scenes: built once per endpoint, every new answer put into them in place.
+  const longId = tracesUid && name ? `long|${namespace}|${service}|${kind}|${name}|${envFilter}` : null;
+  const longSummary = useStableScene(
+    longId,
+    longInput,
+    (i) => withExplain(buildLongSummaryScene(i), explain),
+    updateLongSummaryScene
+  );
+  const longVersions = useStableScene(
+    longId,
+    longInput,
+    (i) => withExplain(buildLongVersionScene(i), explain),
+    updateLongVersionScene
+  );
+  // TraceQL scenes (no span metrics): their own queries, so Grafana shows their loading.
+  const traceql = Boolean(tracesUid) && Boolean(name) && !waitForDetail && !longInput;
+  const shortSummary = useMemo(
+    () =>
+      traceql && week.ready
+        ? withExplain(
+            buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
+            explain
+          )
+        : null,
+    [sel, tracesUid, service, from, to, week, traceql, windowMs, explain]
+  );
+  const shortVersions = useMemo(
+    () => (traceql ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),
+    [sel, tracesUid, service, from, to, traceql, explain]
+  );
+  const summaryScene = longInput ? longSummary : shortSummary;
+  const versionScene = longInput ? longVersions : shortVersions;
+  const shapeStatus = useFetchStatus(shape);
 
   const serviceHref = `services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}`;
   // Back to the tab the endpoint was opened from (the page passes it along as `tab`).
@@ -226,35 +276,40 @@ function EndpointDetail() {
           </Alert>
         )}
         <LoadWarnings error={detail.error} hasData={!!d} incomplete={d?.incomplete} source={d?.source} />
-        <PageNote text={spanMetricsNote(d, fromMs)} />
+        <Dimmed when={detailStatus}>
+          <PageNote text={spanMetricsNote(d, fromMs)} />
+        </Dimmed>
 
-        <div className={styles.stats}>
-          {detail.loading && !d ? (
-            <LoadingPlaceholder text="Loading endpoint…" />
-          ) : d ? (
-            <>
-              <Stat label="Requests" value={formatRate(d.summary.rate)} />
-              <Stat label="Errors" value={formatErrorRate(d.summary.errorRate)} error={d.summary.errorRate > 0} />
-              <Stat label="p50" value={formatLatency(d.summary.p50Ms, d.latencyCapMs)} />
-              <Stat label="p95" value={formatLatency(d.summary.p95Ms, d.latencyCapMs)} />
-              <Stat label="p99" value={formatLatency(d.summary.p99Ms, d.latencyCapMs)} />
-              <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
-            </>
-          ) : null}
-        </div>
-        <WeekChange shape={shape.data} />
+        <Dimmed when={detailStatus}>
+          <div className={styles.stats}>
+            {detail.loading && !d ? (
+              <LoadingPlaceholder text="Loading endpoint…" />
+            ) : d ? (
+              <>
+                <Stat label="Requests" value={formatRate(d.summary.rate)} />
+                <Stat label="Errors" value={formatErrorRate(d.summary.errorRate)} error={d.summary.errorRate > 0} />
+                <Stat label="p50" value={formatLatency(d.summary.p50Ms, d.latencyCapMs)} />
+                <Stat label="p95" value={formatLatency(d.summary.p95Ms, d.latencyCapMs)} />
+                <Stat label="p99" value={formatLatency(d.summary.p99Ms, d.latencyCapMs)} />
+                <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
+              </>
+            ) : null}
+          </div>
+        </Dimmed>
+        <WeekChange shape={shape.data} status={shapeStatus} />
 
-        <Section title="Endpoint summary" icon="chart-line">
+        <Section title="Endpoint summary" icon="chart-line" status={detailStatus}>
           {summaryScene && <summaryScene.Component model={summaryScene} />}
         </Section>
 
         <TrafficShapeSections
           shape={shape}
-          latency={long ? dd?.latency : undefined}
-          latencyLoading={long && !dd && detail.loading}
+          latency={timeline ? dd?.latency : undefined}
+          latencyLoading={fromSpanMetrics === true && !dd && detail.loading}
+          latencyStatus={detailStatus}
         />
 
-        <Section title="Dependencies" icon="sitemap">
+        <Section title="Dependencies" icon="sitemap" status={detailStatus}>
           {!d && <SectionLoading loading={detail.loading} />}
           {d && (
             <>
@@ -274,14 +329,16 @@ function EndpointDetail() {
           )}
         </Section>
 
-        <CodeHotspots
-          namespace={namespace}
-          service={service}
-          fromMs={fromMs}
-          toMs={toMs}
-          environment={envFilter || undefined}
-          scope="endpoint"
-        />
+        <LoadWhenVisible ready={topSettled}>
+          <CodeHotspots
+            namespace={namespace}
+            service={service}
+            fromMs={fromMs}
+            toMs={toMs}
+            environment={envFilter || undefined}
+            scope="endpoint"
+          />
+        </LoadWhenVisible>
 
         <Section
           title="Traces"
@@ -301,6 +358,7 @@ function EndpointDetail() {
             </Stack>
           }
         >
+          <div ref={tracesRef} />
           {((traces.loading && !traces.data) || traces.stale) && (
             <LoadingPlaceholder text={slowest ? 'Finding the slowest requests…' : 'Sampling traces…'} />
           )}
@@ -325,7 +383,7 @@ function EndpointDetail() {
           )}
         </Section>
 
-        <Section title="Errors" icon="bug">
+        <Section title="Errors" icon="bug" status={detailStatus}>
           {d ? (
             <>
               <StatusErrors rows={d.errorsByStatus ?? []} since={d.statusCodesFrom} />
@@ -336,7 +394,7 @@ function EndpointDetail() {
           )}
         </Section>
 
-        <Section title="Deployments" icon="code-branch">
+        <Section title="Deployments" icon="code-branch" status={detailStatus}>
           {versionScene && <versionScene.Component model={versionScene} />}
           {d?.versionsFrom ? (
             <p className={styles.empty}>
@@ -353,7 +411,7 @@ function EndpointDetail() {
           )}
         </Section>
 
-        <Section title="Span summary" icon="list-ul">
+        <Section title="Span summary" icon="list-ul" status={detailStatus}>
           {d ? (
             <SpanSummary downstream={d.spansDownstream} upstream={d.spansUpstream} />
           ) : (

@@ -86,9 +86,18 @@ export function chartFrames(
   );
 }
 
-/** Panel data for frames over the timeline's window. */
-export function timelineData(t: SpanMetricsTimeline, series: DataFrame[]): PanelData {
-  return { series, state: LoadingState.Done, timeRange: timelineRange(t) };
+/**
+ * Panel data for frames over the timeline's window; `loading` while a new window's answer is on
+ * its way (the panels keep these frames and show their loading bar).
+ */
+export function timelineData(t: SpanMetricsTimeline, series: DataFrame[], loading = false): PanelData {
+  return { series, state: loading ? LoadingState.Loading : LoadingState.Done, timeRange: timelineRange(t) };
+}
+
+/** The end (ms) of a timeline's last bucket: where a span-metric answer's window stops. */
+export function timelineEnd(t: SpanMetricsTimeline): number {
+  const last = t.times.length - 1;
+  return last >= 0 ? t.times[last] + (t.seconds[last] ?? 0) * 1000 : 0;
 }
 
 const SECTION_NAMES: Record<string, string> = {

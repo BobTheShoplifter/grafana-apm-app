@@ -12,7 +12,7 @@ import {
 import { useFetch } from '../../utils/useFetch';
 import { LatencyHistogram } from './LatencyHistogram';
 import { PodsTable, outlierSummary } from './PodsTable';
-import { Section, SectionLoading } from './Section';
+import { Section, SectionLoading, SectionStatus, StatusLabel, useFetchStatus } from './Section';
 import { formatMs } from './format';
 
 type TrafficShapeFetch = ReturnType<typeof useFetch<TrafficShapeResponse>>;
@@ -66,7 +66,7 @@ export function weekChangeParts(week: WeekOverWeek | undefined): string[] {
 }
 
 /** One line under a page's numbers: the window against the same window a week earlier. */
-export function WeekChange({ shape }: { shape: TrafficShapeResponse | null }) {
+export function WeekChange({ shape, status }: { shape: TrafficShapeResponse | null; status?: SectionStatus }) {
   const styles = useStyles2(getStyles);
   const parts = weekChangeParts(shape?.week);
   if (parts.length === 0) {
@@ -74,10 +74,17 @@ export function WeekChange({ shape }: { shape: TrafficShapeResponse | null }) {
   }
   return (
     <div
-      className={styles.week}
+      className={status ? `${styles.week} ${styles.dim}` : styles.week}
       title="Both weeks from span metrics, so the p95 here can differ a little from the exact p95 above."
+      aria-busy={status === 'updating'}
     >
       <span className={styles.weekLabel}>Same time last week, from span metrics:</span> {parts.join(' · ')}
+      {status && (
+        <>
+          {' '}
+          <StatusLabel status={status} />
+        </>
+      )}
     </div>
   );
 }
@@ -91,12 +98,16 @@ export function TrafficShapeSections({
   shape,
   latency,
   latencyLoading,
+  latencyStatus,
 }: {
   shape: TrafficShapeFetch;
   latency?: LatencyDistribution;
   latencyLoading?: boolean;
+  /** The status of `latency` when it comes from the page's overview (useFetchStatus). */
+  latencyStatus?: SectionStatus;
 }) {
   const styles = useStyles2(getStyles);
+  const status = useFetchStatus(shape);
   const d = shape.data;
   const podsHours = d?.podsFrom && d.podsTo ? Math.round((d.podsTo - d.podsFrom) / 3600_000) : 0;
   const podsWindow = podsHours ? ` (last ${podsHours} h of traces)` : '';
@@ -123,7 +134,7 @@ export function TrafficShapeSections({
 
   return (
     <>
-      <Section title="Latency distribution" icon="graph-bar">
+      <Section title="Latency distribution" icon="graph-bar" status={latency ? latencyStatus : status}>
         {problems}
         {latency ? (
           <LatencyHistogram distribution={latency} fromSpanMetrics />
@@ -143,6 +154,7 @@ export function TrafficShapeSections({
       <Section
         title={`Pods${podsWindow}`}
         icon="cube"
+        status={status}
         right={summary ? <span className={styles.flag}>{summary}</span> : undefined}
       >
         {d ? d.mode === 'traceql' && <PodsTable pods={d.pods} /> : loading}
@@ -160,6 +172,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-size: ${theme.typography.bodySmall.fontSize};
     font-variant-numeric: tabular-nums;
     padding: ${theme.spacing(0, 0.5, 1)};
+  `,
+  dim: css`
+    opacity: 0.6;
   `,
   weekLabel: css`
     color: ${theme.colors.text.primary};

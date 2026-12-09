@@ -1,5 +1,14 @@
-import { SceneDataNode, SceneQueryRunner, sceneGraph } from '@grafana/scenes';
-import { Capabilities, EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
+import { LoadingState } from '@grafana/data';
+import {
+  EmbeddedScene,
+  SceneDataNode,
+  SceneFlexLayout,
+  SceneQueryRunner,
+  SceneTimeRange,
+  VizPanel,
+  sceneGraph,
+} from '@grafana/scenes';
+import { Capabilities, EndpointDetailResponse, LastWeekTimeline, SpanMetricsTimeline } from '../../api/client';
 import {
   LONG_RANGE_MS,
   SPAN_METRICS_MIN_MS,
@@ -16,7 +25,11 @@ import {
   buildLongVersionScene,
   callShareFrames,
   endpointCallFrames,
+  lastWeekFrames,
   sinceNote,
+  updateLongSummaryScene,
+  updateLongTopEndpointsScene,
+  updateLongVersionScene,
 } from './longRangeScene';
 import { formatLatency } from './format';
 
@@ -184,5 +197,71 @@ describe('spanMetricsNote', () => {
     expect(formatLatency(4100, 4100)).toBe('≥ 4.10s');
     expect(formatLatency(12.5, 4100)).toBe('12.5ms');
     expect(formatLatency(4100)).toBe('4.10s');
+  });
+});
+
+describe('span-metric scenes across answers', () => {
+  const nodes = (scene: Parameters<typeof sceneGraph.findAllObjects>[0]) =>
+    sceneGraph.findAllObjects(scene, (o) => o instanceof SceneDataNode) as SceneDataNode[];
+  const input = { timeline, service: 'api', from: 'now-1h', to: 'now', subject: 'the service' };
+
+  it('keeps the scene and its panels, with the loading bar while the next answer is on its way', () => {
+    const scene = buildLongSummaryScene(input);
+    const before = nodes(scene);
+    const range = scene.state.$timeRange as SceneTimeRange;
+
+    // A new window asked for: the previous frames stay, marked loading, on the previous range.
+    expect(updateLongSummaryScene(scene, { ...input, from: 'now-3h', loading: true })).toBe(true);
+    nodes(scene).forEach((n, i) => expect(n).toBe(before[i]));
+    expect(before.every((n) => n.state.data.state === LoadingState.Loading)).toBe(true);
+    expect(range.state.from).toBe('now-1h');
+
+    // Its answer: new frames in the same panels, done, on the new range.
+    updateLongSummaryScene(scene, { ...input, from: 'now-3h', timeline: { ...timeline, requests: [5, 5, 5, 5] } });
+    nodes(scene).forEach((n, i) => expect(n).toBe(before[i]));
+    expect(before[0].state.data.series[0].fields[1].values).toEqual([5, 5, 5, 5]);
+    expect(before.every((n) => n.state.data.state === LoadingState.Done)).toBe(true);
+    expect(range.state.from).toBe('now-3h');
+  });
+
+  it('updates the titles that depend on the answer, and refuses other scenes', () => {
+    const scene = buildLongVersionScene({ ...input, versionsFrom: H });
+    const titles = () =>
+      (sceneGraph.findAllObjects(scene, (o) => o instanceof VizPanel) as VizPanel[]).map((p) => p.state.title);
+    expect(titles().every((t) => t.includes('(since'))).toBe(true);
+    updateLongVersionScene(scene, input);
+    expect(titles().some((t) => t.includes('(since'))).toBe(false);
+    expect(updateLongTopEndpointsScene(buildLongTopEndpointsScene(input), input)).toBe(true);
+    expect(updateLongSummaryScene(new EmbeddedScene({ body: new SceneFlexLayout({ children: [] }) }), input)).toBe(
+      false
+    );
+  });
+
+  it("draws last week on this week's buckets, and nothing for another window's", () => {
+    const lw: LastWeekTimeline = {
+      times: timeline.times,
+      requests: [1, 2, 3, 4],
+      errors: [0, 0.5, 0, 0],
+      p95: [100, null, 120, 130],
+      coverage: 1,
+    };
+    const f = lastWeekFrames(timeline, lw);
+    expect(f.requests.map((x) => x.name)).toEqual(['Requests last week', 'Errors last week']);
+    expect(f.requests[0].fields[1].values).toEqual([1, 2, 3, 4]);
+    const p95 = f.latency[0].fields[1].values as Array<number | null>;
+    expect(p95[1]).toBeNull();
+    expect(p95[2]).toBeCloseTo(0.12);
+    expect(lastWeekFrames(timeline, { ...lw, times: lw.times.map((t) => t + 1) }).requests).toEqual([]);
+    expect(lastWeekFrames(timeline, { ...lw, coverage: 0 }).requests).toEqual([]);
+    expect(lastWeekFrames(timeline, { ...lw, failed: true }).latency).toEqual([]);
+
+    // Arriving after the scene was built, through the same update.
+    const scene = buildLongSummaryScene(input);
+    const names = () => nodes(scene).flatMap((n) => n.state.data.series.map((s) => s.name));
+    expect(names()).not.toContain('Requests last week');
+    updateLongSummaryScene(scene, { ...input, lastWeek: lw });
+    expect(names()).toEqual(
+      expect.arrayContaining(['Requests last week', 'Errors last week', 'p95 last week, span metrics'])
+    );
   });
 });

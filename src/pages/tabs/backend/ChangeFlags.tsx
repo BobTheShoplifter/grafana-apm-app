@@ -6,6 +6,7 @@ import { EndpointKind } from '../../../api/client';
 import { ChangeFlag, ServiceChangesResponse, getServiceChanges } from '../../../api/changes';
 import { useFetch } from '../../../utils/useFetch';
 import { timeAgo } from '../../endpoint/format';
+import { Dimmed, SectionStatus, StatusLabel, useFetchStatus } from '../../endpoint/Section';
 import { deployName, deployTime, scrollToBackendSection } from './changeLinks';
 
 interface Props {
@@ -41,11 +42,13 @@ export function ChangeFlags({
     () => getServiceChanges(namespace, service, fromMs, toMs, tracesUid || undefined, environment || undefined),
     [namespace, service, fromMs, toMs, tracesUid, environment]
   );
+  const status = useFetchStatus(changes);
   return (
     <ChangeFlagsView
       data={changes.data}
       loading={changes.loading}
       error={changes.error}
+      status={status}
       onOpenEndpoint={onOpenEndpoint}
       onCompare={onCompare}
     />
@@ -56,12 +59,15 @@ export function ChangeFlagsView({
   data,
   loading,
   error,
+  status,
   onOpenEndpoint,
   onCompare,
 }: {
   data: ServiceChangesResponse | null;
   loading: boolean;
   error: string | null;
+  /** Set while the flags are a previous window's (useFetchStatus): dimmed, and said. */
+  status?: SectionStatus;
   onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
   onCompare: (version: string) => void;
 }) {
@@ -85,7 +91,7 @@ export function ChangeFlagsView({
   if (data.flags.length === 0 && compared.length === 0 && missing.length === 0 && notes.length === 0) {
     return null;
   }
-  return (
+  const bar = (
     <div className={styles.bar} aria-label="What changed">
       {data.flags.length > 0 ? (
         data.flags.map((f, i) => {
@@ -129,6 +135,15 @@ export function ChangeFlagsView({
           {n}
         </span>
       ))}
+    </div>
+  );
+  if (!status) {
+    return bar;
+  }
+  return (
+    <div aria-busy={status === 'updating'}>
+      <StatusLabel status={status} />
+      <Dimmed when={status}>{bar}</Dimmed>
     </div>
   );
 }

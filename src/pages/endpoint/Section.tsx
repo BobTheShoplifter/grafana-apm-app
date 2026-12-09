@@ -1,7 +1,27 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Alert, Icon, IconButton, LoadingPlaceholder, useStyles2 } from '@grafana/ui';
+import { Alert, Icon, IconButton, LoadingPlaceholder, Spinner, useStyles2 } from '@grafana/ui';
+import { useDelayedFlag } from '../../utils/useSettled';
+
+/**
+ * Whether what a section shows is the current window's: `updating` while a new window's
+ * answer is on its way (the previous one still on screen), `outdated` when it did not come.
+ */
+export type SectionStatus = 'updating' | 'outdated' | undefined;
+
+/**
+ * The status of what a fetch (useFetch) has on screen: `updating` while it refetches for a new
+ * window (shown only past 150ms, so a quick answer does not flash), `outdated` when that refetch
+ * failed and the previous numbers stay.
+ */
+export function useFetchStatus(f: { stale: boolean; error: string | null; data: unknown }): SectionStatus {
+  const updating = useDelayedFlag(f.stale);
+  if (updating) {
+    return 'updating';
+  }
+  return f.error && f.data ? 'outdated' : undefined;
+}
 
 /** A collapsible page section with a title row, like the sections of an APM service page. */
 export function Section({
@@ -10,6 +30,7 @@ export function Section({
   right,
   defaultOpen = true,
   id,
+  status,
   children,
 }: {
   title: string;
@@ -18,12 +39,14 @@ export function Section({
   defaultOpen?: boolean;
   /** DOM id, for links that scroll to the section. */
   id?: string;
+  /** Set while the section shows a previous window's numbers: dimmed, and said in the title row. */
+  status?: SectionStatus;
   children: React.ReactNode;
 }) {
   const styles = useStyles2(getStyles);
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <section className={styles.section} id={id}>
+    <section className={styles.section} id={id} aria-busy={status === 'updating'}>
       <div className={styles.head}>
         <IconButton
           name={open ? 'angle-down' : 'angle-right'}
@@ -32,11 +55,38 @@ export function Section({
         />
         <Icon name={icon} className={styles.icon} />
         <h3 className={styles.title}>{title}</h3>
+        <StatusLabel status={status} />
         <div className={styles.right}>{right}</div>
       </div>
-      {open && <div className={styles.body}>{children}</div>}
+      {open && <div className={status ? styles.dimmed : styles.body}>{children}</div>}
     </section>
   );
+}
+
+/** "Updating…" with a spinner, or "Not updated", next to a title. */
+export function StatusLabel({ status }: { status?: SectionStatus }) {
+  const styles = useStyles2(getStyles);
+  if (status === 'updating') {
+    return (
+      <span className={styles.status} role="status">
+        <Spinner inline size="sm" /> Updating…
+      </span>
+    );
+  }
+  if (status === 'outdated') {
+    return (
+      <span className={styles.status} role="status">
+        Not updated: showing the previous numbers
+      </span>
+    );
+  }
+  return null;
+}
+
+/** Dims what it wraps while it shows a previous window's numbers (a part of a section). */
+export function Dimmed({ when, children }: { when?: SectionStatus | boolean; children: React.ReactNode }) {
+  const styles = useStyles2(getStyles);
+  return <div className={when ? styles.dimmedPart : undefined}>{children}</div>;
 }
 
 /**
@@ -110,6 +160,22 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   body: css`
     padding: ${theme.spacing(1.5)};
+  `,
+  dimmed: css`
+    padding: ${theme.spacing(1.5)};
+    opacity: 0.5;
+    transition: opacity 150ms;
+  `,
+  dimmedPart: css`
+    opacity: 0.5;
+    transition: opacity 150ms;
+  `,
+  status: css`
+    display: inline-flex;
+    align-items: center;
+    gap: ${theme.spacing(0.5)};
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
   `,
   note: css`
     color: ${theme.colors.text.secondary};

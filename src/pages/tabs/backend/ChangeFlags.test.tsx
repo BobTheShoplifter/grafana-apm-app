@@ -147,3 +147,18 @@ describe('changeNotes', () => {
     expect(screen.getByText(/span metrics cover only 8% of those hours/)).toBeInTheDocument();
   });
 });
+
+describe('ChangeFlagsView while a new window loads', () => {
+  it('marks the previous flags as updating, and as not updated when the refetch failed', () => {
+    const data = { ...base, flags: [flag({})] };
+    const { rerender } = render(
+      <ChangeFlagsView data={data} loading={false} error={null} status="updating" onCompare={jest.fn()} />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Updating…');
+    expect(screen.getByText(flagTitle(flag({})))).toBeInTheDocument();
+    rerender(<ChangeFlagsView data={data} loading={false} error="down" status="outdated" onCompare={jest.fn()} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Not updated');
+    rerender(<ChangeFlagsView data={data} loading={false} error={null} onCompare={jest.fn()} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+});

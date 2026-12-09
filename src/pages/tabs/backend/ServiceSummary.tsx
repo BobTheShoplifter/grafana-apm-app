@@ -6,6 +6,8 @@ import {
   EndpointDetailResponse,
   EndpointKind,
   EndpointTracesResponse,
+  LastWeekTimeline,
+  getLastWeek,
   getServiceOverview,
   getServiceOverviewTraces,
 } from '../../../api/client';
@@ -16,7 +18,7 @@ import { useFetch } from '../../../utils/useFetch';
 import { useTimeRange } from '../../../utils/timeRange';
 import { DependencyMap } from '../../endpoint/DependencyMap';
 import { DownstreamTable, StatusErrors, VersionsTable } from '../../endpoint/EndpointTables';
-import { LoadWarnings, PageNote, Section, SectionLoading } from '../../endpoint/Section';
+import { Dimmed, LoadWarnings, PageNote, Section, SectionLoading, useFetchStatus } from '../../endpoint/Section';
 import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from '../../endpoint/TraceViews';
 import { traceListCaption } from '../../endpoint/traceSort';
 import {
@@ -26,13 +28,19 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatLatency } from '../../endpoint/format';
-import { isLongRange, readsSpanMetrics, spanMetricsNote } from '../../endpoint/longRange';
+import { readsSpanMetrics, spanMetricsNote, timelineEnd } from '../../endpoint/longRange';
 import { useCapabilities } from '../../../utils/capabilities';
 import {
+  LongRangeSceneInput,
   buildLongSummaryScene,
   buildLongTopEndpointsScene,
   buildLongVersionScene,
+  updateLongSummaryScene,
+  updateLongTopEndpointsScene,
+  updateLongVersionScene,
 } from '../../endpoint/longRangeScene';
+import { useStableScene } from '../../endpoint/useStableScene';
+import { useDelayedFlag, useSettled } from '../../../utils/useSettled';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from '../../endpoint/TrafficShape';
 import { useWeekComparison } from '../../endpoint/weekComparison';
 import { useDeployMarkers } from '../../endpoint/deployMarkers';
@@ -68,8 +76,6 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   const ds = usePluginDatasources(environment || undefined);
   const tracesUid = ds.tracesUid ?? '';
   const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
-  // The trace list sits low on the page: sample traces only once someone scrolls to it.
-  const [tracesRef, tracesVisible] = useInView();
   const updateParams = useUrlParams();
   const openCompare = (version: string) => updateParams({ [DEPLOY_COMPARE_PARAM]: version });
 
@@ -78,6 +84,15 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     [namespace, service, fromMs, toMs, tracesUid, environment],
     { skip: !tracesUid }
   );
+  // What lies below the top (the trace list, code hotspots, database queries, error tracking)
+  // waits until the overview has answered, or 10s at most: until then the page is short and
+  // all of it would count as visible, and its Tempo queries would compete with the top's.
+  const topSettled = useSettled(!!overview.data || !!overview.error || !tracesUid);
+  // The trace list sits low on the page: sample traces only once someone scrolls to it.
+  const [tracesRef, tracesVisible] = useInView('400px', topSettled);
+  // While a new window's overview is on its way the previous one stays on screen, marked.
+  const overviewStatus = useFetchStatus(overview);
+  const overviewUpdating = useDelayedFlag(overview.stale);
   const [traceList, setTraceList] = useTraceListState('tr');
   const slowest = traceList.view === 'slowest';
   // The slowest search starts at the window's p99 when the overview has it (every request's, so
@@ -109,14 +124,24 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
   // When the overview comes from span metrics (readsSpanMetrics: long windows, and any window
   // when the metrics store counts exactly per step) the charts are drawn from its timeline,
   // with no queries of their own; until it answers there are none. When it answers from
-  // TraceQL after all, they run their own TraceQL queries. Pods and the latency distribution
-  // follow long windows only (the traffic shape narrows those to the traces' last day).
+  // TraceQL after all, they run their own TraceQL queries. The latency distribution then comes
+  // from the overview too (the traffic shape's is from the traces, and narrowed on long windows).
   const { caps, loading: capsLoading } = useCapabilities();
-  const long = isLongRange(fromMs, toMs);
   const fromSpanMetrics = readsSpanMetrics(fromMs, toMs, caps, capsLoading);
   const od = overview.data;
   const timeline = fromSpanMetrics && od?.source === 'spanmetrics' ? od.timeline : undefined;
-  const longInput = useMemo(
+  // Last week's lines, asked for once the overview has answered (never before it, so it never
+  // slows it), with the overview's own window and step so the buckets line up.
+  const stepMs = timeline ? od?.metricsStepMs : undefined;
+  const windowEnd = timeline ? timelineEnd(timeline) : 0;
+  const lastWeek = useFetch<LastWeekTimeline>(
+    () => getLastWeek(namespace, service, fromMs, windowEnd, stepMs ?? 0, environment),
+    [namespace, service, fromMs, windowEnd, stepMs, environment],
+    { skip: !timeline || !stepMs || overview.stale }
+  );
+  // Another window's lines never go on these charts (they would be drawn as this one's).
+  const lastWeekData = lastWeek.stale ? undefined : (lastWeek.data ?? undefined);
+  const longInput = useMemo<LongRangeSceneInput | undefined>(
     () =>
       timeline
         ? {
@@ -127,9 +152,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
             subject: 'the service',
             statusCodesFrom: od?.statusCodesFrom,
             versionsFrom: od?.versionsFrom,
+            lastWeek: lastWeekData,
+            loading: overviewUpdating,
           }
         : undefined,
-    [timeline, service, from, to, od?.statusCodesFrom, od?.versionsFrom]
+    [timeline, service, from, to, od?.statusCodesFrom, od?.versionsFrom, lastWeekData, overviewUpdating]
   );
   const waitForOverview = fromSpanMetrics === undefined || (fromSpanMetrics && !od);
   const explain = useMemo(
@@ -137,30 +164,47 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     [namespace, service, environment]
   );
   const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
-  const summaryScene = useMemo(() => {
-    if (!tracesUid || waitForOverview) {
-      return null;
-    }
-    if (longInput) {
-      return withExplain(mark(buildLongSummaryScene(longInput)), explain);
-    }
-    return week.ready ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain) : null;
-  }, [input, longInput, waitForOverview, tracesUid, week, explain, mark]);
-  const topScene = useMemo(() => {
-    if (!tracesUid || waitForOverview) {
-      return null;
-    }
-    return withExplain(
-      mark(longInput ? buildLongTopEndpointsScene(longInput) : buildTopEndpointsScene(input)),
-      explain
-    );
-  }, [input, longInput, waitForOverview, tracesUid, explain, mark]);
-  const versionScene = useMemo(() => {
-    if (!tracesUid || waitForOverview) {
-      return null;
-    }
-    return withExplain(mark(longInput ? buildLongVersionScene(longInput) : buildVersionScene(input)), explain);
-  }, [input, longInput, waitForOverview, tracesUid, explain, mark]);
+  // Span-metric scenes: built once per page, every new answer put into them in place.
+  const longId = tracesUid ? `long|${namespace}|${service}|${environment ?? ''}` : null;
+  const longSummary = useStableScene(
+    longId,
+    longInput,
+    (i) => withExplain(mark(buildLongSummaryScene(i)), explain),
+    updateLongSummaryScene
+  );
+  const longTop = useStableScene(
+    longId,
+    longInput,
+    (i) => withExplain(mark(buildLongTopEndpointsScene(i)), explain),
+    updateLongTopEndpointsScene
+  );
+  const longVersions = useStableScene(
+    longId,
+    longInput,
+    (i) => withExplain(mark(buildLongVersionScene(i)), explain),
+    updateLongVersionScene
+  );
+  // TraceQL scenes (no span metrics): their own queries, so Grafana shows their loading.
+  const traceql = Boolean(tracesUid) && !waitForOverview && !longInput;
+  const shortSummary = useMemo(
+    () =>
+      traceql && week.ready
+        ? withExplain(mark(buildSummaryScene({ ...input, comparison: week.comparison })), explain)
+        : null,
+    [input, traceql, week, explain, mark]
+  );
+  const shortTop = useMemo(
+    () => (traceql ? withExplain(mark(buildTopEndpointsScene(input)), explain) : null),
+    [input, traceql, explain, mark]
+  );
+  const shortVersions = useMemo(
+    () => (traceql ? withExplain(mark(buildVersionScene(input)), explain) : null),
+    [input, traceql, explain, mark]
+  );
+  const summaryScene = longInput ? longSummary : shortSummary;
+  const topScene = longInput ? longTop : shortTop;
+  const versionScene = longInput ? longVersions : shortVersions;
+  const shapeStatus = useFetchStatus(shape);
 
   const openService = (svc: string) => appNavigate(`services/_/${encodeURIComponent(svc)}`);
   const openDependency = (address: string) =>
@@ -202,9 +246,11 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         </Alert>
       )}
       <LoadWarnings error={overview.error} hasData={!!d} incomplete={d?.incomplete} source={d?.source} />
-      <PageNote text={spanMetricsNote(d, fromMs)} />
+      <Dimmed when={overviewStatus}>
+        <PageNote text={spanMetricsNote(d, fromMs)} />
+      </Dimmed>
 
-      <Section title="Service summary" icon="chart-line" id={backendSectionId.summary}>
+      <Section title="Service summary" icon="chart-line" id={backendSectionId.summary} status={overviewStatus}>
         {d && d.mode === 'traceql' && (
           <div className={styles.stats}>
             <Stat label="Requests" value={formatRate(d.summary.rate)} />
@@ -215,22 +261,23 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
             <Stat label="Total in window" value={Math.round(d.summary.requests).toLocaleString()} />
           </div>
         )}
-        <WeekChange shape={shape.data} />
+        <WeekChange shape={shape.data} status={overviewStatus ? undefined : shapeStatus} />
         {summaryScene && <summaryScene.Component model={summaryScene} />}
       </Section>
 
       <TrafficShapeSections
         shape={shape}
-        latency={long ? od?.latency : undefined}
-        latencyLoading={long && !od && overview.loading}
+        latency={timeline ? od?.latency : undefined}
+        latencyLoading={fromSpanMetrics === true && !od && overview.loading}
+        latencyStatus={overviewStatus}
       />
 
-      <Section title="Endpoints" icon="list-ul" id={backendSectionId.endpoints}>
+      <Section title="Endpoints" icon="list-ul" id={backendSectionId.endpoints} status={overviewStatus}>
         {topScene && <topScene.Component model={topScene} />}
         {d ? <ServiceEndpointsTable rows={d.endpoints ?? []} onOpen={onOpenEndpoint} /> : loading}
       </Section>
 
-      <Section title="Deployments" icon="code-branch" id={backendSectionId.deployments}>
+      <Section title="Deployments" icon="code-branch" id={backendSectionId.deployments} status={overviewStatus}>
         {versionScene && <versionScene.Component model={versionScene} />}
         {d?.versionsFrom ? (
           <p className={styles.empty}>
@@ -248,7 +295,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         )}
       </Section>
 
-      <Section title="Dependencies" icon="sitemap">
+      <Section title="Dependencies" icon="sitemap" status={overviewStatus}>
         {d ? (
           <>
             <DependencyMap
@@ -270,12 +317,13 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         )}
       </Section>
 
-      {/* Sections below load when scrolled to, so their queries do not compete with the ones above. */}
-      <LoadWhenVisible>
+      {/* Sections below load once the top has answered and they are scrolled to, so their queries
+          do not compete with the ones above. */}
+      <LoadWhenVisible ready={topSettled}>
         <CodeHotspots namespace={namespace} service={service} fromMs={fromMs} toMs={toMs} environment={environment} />
       </LoadWhenVisible>
       <Section title="Slowest database queries" icon="database" right={<AllQueriesLink />}>
-        <LoadWhenVisible>
+        <LoadWhenVisible ready={topSettled}>
           <SlowQueries namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
         </LoadWhenVisible>
       </Section>
@@ -327,8 +375,10 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
       </Section>
 
       <Section title="Errors" icon="bug" id={backendSectionId.errors}>
-        <StatusErrors rows={d?.errorsByStatus ?? []} since={d?.statusCodesFrom} />
-        <LoadWhenVisible>
+        <Dimmed when={overviewStatus}>
+          <StatusErrors rows={d?.errorsByStatus ?? []} since={d?.statusCodesFrom} />
+        </Dimmed>
+        <LoadWhenVisible ready={topSettled}>
           <ErrorTracking namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
         </LoadWhenVisible>
       </Section>
