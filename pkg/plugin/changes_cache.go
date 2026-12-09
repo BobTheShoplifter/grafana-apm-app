@@ -223,8 +223,8 @@ func cachedDeployTime(ctx context.Context, api *tempoAPI, sel endpointSelectors,
 	if t, ok := deployTimeAnswers.get(key); ok && !t.Before(at.Add(-step)) && !t.After(at.Add(step)) {
 		return t
 	}
-	t := refineDeployTime(ctx, api, sel, version, at, step)
-	if !t.Equal(at) && at.Add(step).Before(time.Now().Add(-changeSettled)) {
+	t, found := findDeployMinute(ctx, api, sel, version, at, step)
+	if found && at.Add(step).Before(time.Now().Add(-changeSettled)) {
 		deployTimeAnswers.set(key, t, deployTimeKeep)
 	}
 	return t

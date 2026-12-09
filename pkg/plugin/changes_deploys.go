@@ -185,13 +185,21 @@ func deploysFromPresences(ps []versionPresence, step time.Duration) []DeployEven
 // refineDeployTime finds the minute a version first served, near a coarse bucket stamp. It
 // returns at unchanged when the query fails or finds nothing.
 func refineDeployTime(ctx context.Context, api *tempoAPI, sel endpointSelectors, version string, at time.Time, step time.Duration) time.Time {
+	t, _ := findDeployMinute(ctx, api, sel, version, at, step)
+	return t
+}
+
+// findDeployMinute is refineDeployTime, also saying whether the traces answered with the
+// version's first minute (found) or at is returned because they did not (or step needs no
+// refining).
+func findDeployMinute(ctx context.Context, api *tempoAPI, sel endpointSelectors, version string, at time.Time, step time.Duration) (time.Time, bool) {
 	if step <= time.Minute {
-		return at
+		return at, false
 	}
 	q := "{" + sel.ep + " && resource.service.version=" + traceQLQuote(version) + "} | count_over_time()"
 	series, err := api.metricsRange(ctx, q, at.Add(-step), at.Add(step), time.Minute)
 	if err != nil {
-		return at
+		return at, false
 	}
 	var first int64
 	for _, s := range series {
@@ -202,9 +210,9 @@ func refineDeployTime(ctx context.Context, api *tempoAPI, sel endpointSelectors,
 		}
 	}
 	if first == 0 {
-		return at
+		return at, false
 	}
-	return time.UnixMilli(first)
+	return time.UnixMilli(first), true
 }
 
 // promRegexLiteral escapes s for a regex inside a PromQL double-quoted string.

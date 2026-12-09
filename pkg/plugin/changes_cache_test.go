@@ -92,7 +92,8 @@ func TestErrorTypesRangeMatchesOneScan(t *testing.T) {
 }
 
 func TestCachedDeployTimeKeepsSettledAnswers(t *testing.T) {
-	deploy := time.Now().Add(-5 * time.Hour).Truncate(time.Minute).Add(7 * time.Minute)
+	// Off the coarse step's boundary, whatever the clock says (a deploy on it is below).
+	deploy := time.Now().Add(-5 * time.Hour).Truncate(time.Hour).Add(7 * time.Minute)
 	var calls atomic.Int32
 	api, _ := fakeTempo(t, func(q string, start, end time.Time, step time.Duration) []tmSeries {
 		calls.Add(1)
@@ -115,13 +116,23 @@ func TestCachedDeployTimeKeepsSettledAnswers(t *testing.T) {
 	if !again.Equal(deploy) || calls.Load() != 1 {
 		t.Fatalf("second call: %v after %d queries, want %v after 1", again, calls.Load(), deploy)
 	}
+	// A deploy exactly on the coarse bucket's start is found and kept too.
+	onBoundary := time.Now().Add(-8 * time.Hour).Truncate(time.Hour)
+	deploy = onBoundary
+	if got := cachedDeployTime(context.Background(), api, sel, "v4", onBoundary, 30*time.Minute); !got.Equal(onBoundary) {
+		t.Fatalf("deploy on the boundary refined to %v, want %v", got, onBoundary)
+	}
+	cachedDeployTime(context.Background(), api, sel, "v4", onBoundary, 30*time.Minute)
+	if calls.Load() != 2 {
+		t.Fatalf("deploy on the boundary: %d queries in all, want 2 (kept)", calls.Load())
+	}
 	// A recent deploy (its search window not settled) is not kept.
 	recent := time.Now().Add(-10 * time.Minute).Truncate(time.Minute)
 	deploy = recent
 	cachedDeployTime(context.Background(), api, sel, "v3", recent.Truncate(time.Hour), time.Hour)
 	cachedDeployTime(context.Background(), api, sel, "v3", recent.Truncate(time.Hour), time.Hour)
-	if calls.Load() != 3 {
-		t.Fatalf("recent deploy: %d queries in all, want 3 (not kept)", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("recent deploy: %d queries in all, want 4 (not kept)", calls.Load())
 	}
 }
 
