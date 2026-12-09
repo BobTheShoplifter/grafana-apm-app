@@ -246,6 +246,8 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 	from := to.Add(-time.Hour)
 	deployAt := to.Add(-30 * time.Minute)
 	traceStart := to.Add(-20 * time.Hour)
+	var startMu sync.Mutex
+	var errorTypesStart time.Time
 
 	tempo, tempoQueries := fakeTempo(t, func(q string, start, end time.Time, step time.Duration) []tmSeries {
 		switch {
@@ -268,6 +270,9 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 			// The refinement: the first minute the version served.
 			return []tmSeries{{Points: []tmPoint{{deployAt.UnixMilli(), 3}, {deployAt.Add(time.Minute).UnixMilli(), 40}}}}
 		case strings.Contains(q, "status=error"):
+			startMu.Lock()
+			errorTypesStart = start
+			startMu.Unlock()
 			return []tmSeries{{Labels: map[string]string{"event.exception.type": "TimeoutError"}, Points: []tmPoint{{deployAt.Add(5 * time.Minute).UnixMilli(), 25}}}}
 		}
 		t.Errorf("unexpected Tempo query %q", q)
@@ -326,6 +331,18 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 	titles := flagTitles(resp.Flags)
 	if strings.Join(titles, "|") != "Errors up since 1.1.0|New error type: TimeoutError" {
 		t.Errorf("flags = %q", titles)
+	}
+	// New error types: the window against the six hours before it, not the day the deploys
+	// are looked for in (Tempo may start the range a step earlier).
+	startMu.Lock()
+	defer startMu.Unlock()
+	if d := from.Add(-changeNewErrorHistory).Sub(errorTypesStart); d < 0 || d > 5*time.Minute {
+		t.Errorf("error types scanned from %v, want %v", errorTypesStart, from.Add(-changeNewErrorHistory))
+	}
+	for _, f := range resp.Flags {
+		if f.Kind == "new_error" && !strings.Contains(f.Detail, "none in the 6 hours before it") {
+			t.Errorf("new error detail = %q", f.Detail)
+		}
 	}
 	if len(resp.Windows) != 4 || resp.Windows[0].Key != "current" || resp.Windows[0].Requests != 6_000 {
 		t.Errorf("windows = %+v", resp.Windows)

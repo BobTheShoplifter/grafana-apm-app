@@ -228,6 +228,10 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 	case fromSpanMetrics || src.tempo != nil:
 		if !fromSpanMetrics {
 			scan.coverage = tracesCoverageStart(presences)
+			// The error types are known from their own scan on, whatever the deploys cover.
+			if !errorTypesFrom.IsZero() && scan.coverage > 0 && scan.coverage < errorTypesFrom.UnixMilli() {
+				scan.coverage = errorTypesFrom.UnixMilli()
+			}
 		}
 		scan.deploys = deploysFromPresences(presences, scan.step)
 		versioned = hasVersions(presences)
@@ -278,13 +282,15 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 	target := detailTarget{namespace: namespace, service: service, env: env}
 	long := isLongRange(from, to) && src.spanMetrics(target)
 
-	// Deploys over the window and the day before it; error types over the window (the last
-	// 24 hours of a long one) and the day before it.
+	// Deploys over the window and the day before it. Error types over the window and the
+	// changeNewErrorHistory before it, the least that tells a new type (a short window's scan
+	// is then hours of error spans, not a day); a long window checks its last 24 hours against
+	// the day before them.
 	lookback := window + changeDeployLookback
 	if lookback > tracesReach {
 		lookback = tracesReach
 	}
-	errFrom, errScanFrom := from, to.Add(-lookback)
+	errFrom, errScanFrom := from, from.Add(-changeNewErrorHistory)
 	if long {
 		errFrom = to.Add(-longRangeTraceWindow)
 		errScanFrom = errFrom.Add(-changeDeployLookback)
