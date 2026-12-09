@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.34.2
+
+### Bug Fixes
+
+* the backend works when Grafana serves HTTPS itself (`server.protocol` https or h2). It called
+  Grafana on `http://localhost` regardless, so every page said Tempo did not answer. It now uses
+  https when Grafana's port speaks TLS, without verifying the certificate on loopback only;
+  `[plugin.nais-apm-app] internal_grafana_url` sets the address explicitly.
+
 ## 0.34.1
 
 ### Bug Fixes
