@@ -151,8 +151,6 @@ func TestMarkPodOutliers(t *testing.T) {
 	})
 }
 
-func tm(labels map[string]string, v float64) tmSeries { return tmSeries{Labels: labels, Value: v} }
-
 // histSeries is one pod's histogram range answer, all of it in the step at 0 with status unset.
 func histSeries(pod string, buckets ...LatencyBucket) []tmSeries {
 	var out []tmSeries

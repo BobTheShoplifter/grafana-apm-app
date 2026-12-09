@@ -215,7 +215,7 @@ func errorTypesRange(ctx context.Context, api *tempoAPI, query string, from, to 
 	), nil
 }
 
-// cachedDeployTime is refineDeployTime, keeping each version's answer once the minutes it
+// cachedDeployTime is findDeployMinute, keeping each version's answer once the minutes it
 // searched have settled: a version's first minute never changes. A kept minute is used when it
 // falls in the search window of a later call (the coarse bucket around the same deploy).
 func cachedDeployTime(ctx context.Context, api *tempoAPI, sel endpointSelectors, version string, at time.Time, step time.Duration) time.Time {

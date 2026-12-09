@@ -182,15 +182,8 @@ func deploysFromPresences(ps []versionPresence, step time.Duration) []DeployEven
 	return out
 }
 
-// refineDeployTime finds the minute a version first served, near a coarse bucket stamp. It
-// returns at unchanged when the query fails or finds nothing.
-func refineDeployTime(ctx context.Context, api *tempoAPI, sel endpointSelectors, version string, at time.Time, step time.Duration) time.Time {
-	t, _ := findDeployMinute(ctx, api, sel, version, at, step)
-	return t
-}
-
-// findDeployMinute is refineDeployTime, also saying whether the traces answered with the
-// version's first minute (found) or at is returned because they did not (or step needs no
+// findDeployMinute finds the minute a version first served, near a coarse bucket stamp. found
+// is false, and at is returned, when the query fails or finds nothing (or the step needs no
 // refining).
 func findDeployMinute(ctx context.Context, api *tempoAPI, sel endpointSelectors, version string, at time.Time, step time.Duration) (time.Time, bool) {
 	if step <= time.Minute {
