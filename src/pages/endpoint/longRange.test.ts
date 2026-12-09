@@ -6,6 +6,7 @@ import {
   buildLongTopEndpointsScene,
   buildLongVersionScene,
   callShareFrames,
+  endpointCallFrames,
   sinceNote,
 } from './longRangeScene';
 import { formatLatency } from './format';
@@ -49,6 +50,44 @@ describe('long windows', () => {
     const out = callShareFrames(timeline);
     expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['mysql · db1', 'api.example.com']);
     expect(out[0].fields[1].values).toEqual([75, 75, 75, 75]);
+  });
+
+  it("draws an endpoint's own calls out, largest share first, as percentages", () => {
+    const peer = (name: string, timeShare: number) =>
+      ({
+        key: name,
+        name,
+        type: 'database',
+        calls: 1,
+        rate: 1,
+        errorRate: 0,
+        p95Ms: 1,
+        perRequest: 1,
+        timeShare,
+      }) as const;
+    const [f] = endpointCallFrames([peer('redis', 0.05), peer('mysql · db1', 0.4), peer('idle', 0)]);
+    expect(f.fields.map((x) => x.config.displayName)).toEqual(['mysql · db1', 'redis']);
+    expect(f.fields.map((x) => x.values[0])).toEqual([40, 5]);
+    expect(endpointCallFrames([])).toEqual([]);
+    const many = Array.from({ length: 15 }, (_, i) => peer(`h${i}`, (i + 1) / 100));
+    expect(endpointCallFrames(many)[0].fields).toHaveLength(10);
+  });
+
+  it("shows the endpoint's own calls on its page, not the service's span metrics", () => {
+    const input = {
+      timeline,
+      service: 'api',
+      from: 'now-2d',
+      to: 'now',
+      endpointPage: true,
+      calls: { peers: [], from: 30 * H, to: 54 * H },
+    };
+    const titles = sceneGraph
+      .findAllObjects(buildLongSummaryScene(input), () => true)
+      .map((o) => (o.state as { title?: string }).title)
+      .filter(Boolean);
+    expect(titles.some((x) => x!.startsWith('Share of its time in calls out'))).toBe(true);
+    expect(titles).not.toContain('Share of call time (incl. background jobs)');
   });
 
   it('draws the charts from the timeline, with no queries', () => {

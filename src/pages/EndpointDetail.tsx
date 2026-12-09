@@ -122,9 +122,10 @@ function EndpointDetail() {
             statusCodesFrom: dd?.statusCodesFrom,
             versionsFrom: dd?.versionsFrom,
             endpointPage: true,
+            calls: { peers: dd?.downstreams ?? [], from: dd?.traceFrom, to: dd?.traceTo },
           }
         : undefined,
-    [timeline, service, from, to, dd?.statusCodesFrom, dd?.versionsFrom]
+    [timeline, service, from, to, dd?.statusCodesFrom, dd?.versionsFrom, dd?.downstreams, dd?.traceFrom, dd?.traceTo]
   );
   const waitForDetail = long && !dd;
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
