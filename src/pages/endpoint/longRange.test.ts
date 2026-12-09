@@ -1,6 +1,15 @@
 import { SceneDataNode, SceneQueryRunner, sceneGraph } from '@grafana/scenes';
-import { EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
-import { LONG_RANGE_MS, chartFrames, isLongRange, partOfWindow, spanMetricsNote, stepName } from './longRange';
+import { Capabilities, EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
+import {
+  LONG_RANGE_MS,
+  SPAN_METRICS_MIN_MS,
+  chartFrames,
+  isLongRange,
+  partOfWindow,
+  readsSpanMetrics,
+  spanMetricsNote,
+  stepName,
+} from './longRange';
 import {
   buildLongSummaryScene,
   buildLongTopEndpointsScene,
@@ -37,6 +46,19 @@ describe('long windows', () => {
   it('starts past 6 hours', () => {
     expect(isLongRange(0, LONG_RANGE_MS)).toBe(false);
     expect(isLongRange(0, LONG_RANGE_MS + 1000)).toBe(true);
+  });
+
+  it('reads span metrics for any window when the store counts exactly per step', () => {
+    const caps = (anchored: boolean) => ({ spanMetrics: { detected: true, anchored } }) as unknown as Capabilities;
+    // Long windows always; short ones only with anchored counts, from five minutes.
+    expect(readsSpanMetrics(0, LONG_RANGE_MS + 1000, null, true)).toBe(true);
+    expect(readsSpanMetrics(0, H, caps(false), false)).toBe(false);
+    expect(readsSpanMetrics(0, H, caps(true), false)).toBe(true);
+    expect(readsSpanMetrics(0, SPAN_METRICS_MIN_MS, caps(true), false)).toBe(true);
+    expect(readsSpanMetrics(0, SPAN_METRICS_MIN_MS - 1000, caps(true), false)).toBe(false);
+    expect(readsSpanMetrics(0, H, null, false)).toBe(false);
+    // Not known until the capabilities load.
+    expect(readsSpanMetrics(0, H, null, true)).toBeUndefined();
   });
 
   it('turns chart series into frames, gaps kept, values scaled', () => {
@@ -146,6 +168,14 @@ describe('spanMetricsNote', () => {
 
   it('names steps and parts of a window', () => {
     expect([stepName(H), stepName(3 * H), stepName(24 * H)]).toEqual(['hourly', '3-hourly', 'daily']);
+    expect([stepName(60_000), stepName(6 * 60_000), stepName(30 * 60_000)]).toEqual([
+      'per-minute',
+      '6-minute',
+      '30-minute',
+    ]);
+    expect(spanMetricsNote({ ...base, metricsStepMs: 60_000, traceFrom: to - H, traceTo: to }, to - H)).toBe(
+      'From span metrics (every request, per-minute totals).'
+    );
     expect(partOfWindow(to - day, to, to - 7 * day)).toBe('last 24 h');
     expect(partOfWindow(to - day, to, to - day)).toBeNull();
   });
