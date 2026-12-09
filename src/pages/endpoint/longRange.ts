@@ -1,19 +1,47 @@
 import { DataFrame, FieldType, LoadingState, PanelData, dateTime } from '@grafana/data';
-import { ChartSeries, EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
+import { Capabilities, ChartSeries, EndpointDetailResponse, SpanMetricsTimeline } from '../../api/client';
 
 /**
- * Long windows. TraceQL metrics read every raw span in the window: tens of seconds for a day
- * or more, and nothing past Tempo's trace retention. Over windows longer than LONG_RANGE_MS the
- * backend reads span metrics instead (the counts and latency histograms Tempo's
- * metrics-generator writes from every span; pkg/plugin/longrange.go) and returns the charts'
- * series with the tables (`timeline`), so the charts send no queries of their own.
+ * Span-metric windows. TraceQL metrics read every raw span in the window: seconds for an hour
+ * of a busy service, tens of seconds for a day or more, and nothing past Tempo's trace
+ * retention. The backend reads span metrics instead (the counts and latency histograms Tempo's
+ * metrics-generator writes from every span; pkg/plugin/longrange.go) for the windows
+ * readsSpanMetrics allows, and returns the charts' series with the tables (`timeline`), so the
+ * charts send no queries of their own.
  */
 
-/** Windows longer than this read span metrics (longRangeThreshold in the backend). */
+/** Windows longer than this are long: read from span metrics whatever the metrics store, with
+ * the pods and trace lists narrowed to their end (longRangeThreshold in the backend). */
 export const LONG_RANGE_MS = 6 * 3600_000;
+
+/** With exact span-metric counts, windows from this long on read span metrics
+ * (spanMetricsMinWindow in the backend). */
+export const SPAN_METRICS_MIN_MS = 5 * 60_000;
 
 export function isLongRange(fromMs: number, toMs: number): boolean {
   return toMs - fromMs > LONG_RANGE_MS;
+}
+
+/**
+ * Whether the backend answers a window from span metrics (spanMetricsWindow in the backend):
+ * long windows, and any window from SPAN_METRICS_MIN_MS when the metrics store counts exactly
+ * per step (`anchored`). Undefined while the capabilities load: a page then waits rather than
+ * start TraceQL charts it may not need.
+ */
+export function readsSpanMetrics(
+  fromMs: number,
+  toMs: number,
+  caps: Capabilities | null,
+  loading: boolean
+): boolean | undefined {
+  if (isLongRange(fromMs, toMs)) {
+    return true;
+  }
+  if (loading) {
+    return undefined;
+  }
+  const sm = caps?.spanMetrics;
+  return Boolean(sm?.detected && sm.anchored && toMs - fromMs >= SPAN_METRICS_MIN_MS);
 }
 
 /** The window a timeline covers, for its panels' data. */
@@ -82,9 +110,14 @@ function hours(ms: number): string {
   return h >= 1 ? `${Math.round(h)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`;
 }
 
-/** "hourly", "3-hourly", "daily": the resolution of a span-metric answer. */
+/** "per-minute", "5-minute", "hourly", "3-hourly", "daily": the resolution of a span-metric answer. */
 export function stepName(stepMs?: number): string {
-  const h = Math.round((stepMs ?? 3600_000) / 3600_000);
+  const ms = stepMs ?? 3600_000;
+  if (ms < 3600_000) {
+    const m = Math.max(1, Math.round(ms / 60_000));
+    return m === 1 ? 'per-minute' : `${m}-minute`;
+  }
+  const h = Math.round(ms / 3600_000);
   if (h >= 24) {
     return 'daily';
   }

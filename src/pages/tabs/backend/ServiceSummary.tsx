@@ -26,7 +26,8 @@ import {
   serviceSelectors,
 } from '../../endpoint/endpointScene';
 import { formatLatency } from '../../endpoint/format';
-import { isLongRange, spanMetricsNote } from '../../endpoint/longRange';
+import { isLongRange, readsSpanMetrics, spanMetricsNote } from '../../endpoint/longRange';
+import { useCapabilities } from '../../../utils/capabilities';
 import {
   buildLongSummaryScene,
   buildLongTopEndpointsScene,
@@ -105,12 +106,16 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     () => ({ sel, tracesUid, service, from, to, subject: 'the service', windowMs }),
     [sel, tracesUid, service, from, to, windowMs]
   );
-  // Over a long window the charts are drawn from the overview's span-metric timeline, with no
-  // queries of their own; until it answers there are none. Without span metrics they stay on
-  // TraceQL.
+  // When the overview comes from span metrics (readsSpanMetrics: long windows, and any window
+  // when the metrics store counts exactly per step) the charts are drawn from its timeline,
+  // with no queries of their own; until it answers there are none. When it answers from
+  // TraceQL after all, they run their own TraceQL queries. Pods and the latency distribution
+  // follow long windows only (the traffic shape narrows those to the traces' last day).
+  const { caps, loading: capsLoading } = useCapabilities();
   const long = isLongRange(fromMs, toMs);
+  const fromSpanMetrics = readsSpanMetrics(fromMs, toMs, caps, capsLoading);
   const od = overview.data;
-  const timeline = long && od?.source === 'spanmetrics' ? od.timeline : undefined;
+  const timeline = fromSpanMetrics && od?.source === 'spanmetrics' ? od.timeline : undefined;
   const longInput = useMemo(
     () =>
       timeline
@@ -126,7 +131,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         : undefined,
     [timeline, service, from, to, od?.statusCodesFrom, od?.versionsFrom]
   );
-  const waitForOverview = long && !od;
+  const waitForOverview = fromSpanMetrics === undefined || (fromSpanMetrics && !od);
   const explain = useMemo(
     () => ({ namespace, service, environment, page: `service "${service}"` }),
     [namespace, service, environment]

@@ -27,7 +27,7 @@ import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from '
 import { traceListCaption } from './endpoint/traceSort';
 import { buildSummaryScene, buildVersionScene, endpointSelectors } from './endpoint/endpointScene';
 import { formatLatency } from './endpoint/format';
-import { isLongRange, spanMetricsNote } from './endpoint/longRange';
+import { isLongRange, readsSpanMetrics, spanMetricsNote } from './endpoint/longRange';
 import { buildLongSummaryScene, buildLongVersionScene } from './endpoint/longRangeScene';
 import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
@@ -68,7 +68,7 @@ function EndpointDetail() {
   const { from, to, fromMs, toMs } = useTimeRange();
   const ds = usePluginDatasources(envFilter || undefined);
   const labelOverrides = usePluginLabelOverrides();
-  const { caps } = useCapabilities();
+  const { caps, loading: capsLoading } = useCapabilities();
   const tracesUid = ds.tracesUid ?? '';
   const [traceStatus, setTraceStatus] = useState<'' | 'error'>('');
 
@@ -105,12 +105,14 @@ function EndpointDetail() {
   const week = useWeekComparison({ namespace, service, environment: envFilter, name, kind });
 
   const sel = useMemo(() => endpointSelectors(namespace, service, name, kind), [namespace, service, name, kind]);
-  // Over a long window the charts are drawn from the endpoint's span-metric timeline, with no
-  // queries of their own; until it answers there are none. Without span metrics they stay on
-  // TraceQL.
+  // When the endpoint's numbers come from span metrics (readsSpanMetrics) the charts are drawn
+  // from its timeline, with no queries of their own; until it answers there are none. When it
+  // answers from TraceQL after all, they run their own TraceQL queries. Pods and the latency
+  // distribution follow long windows only.
   const long = isLongRange(fromMs, toMs);
+  const fromSpanMetrics = readsSpanMetrics(fromMs, toMs, caps, capsLoading);
   const dd = detail.data;
-  const timeline = long && dd?.source === 'spanmetrics' ? dd.timeline : undefined;
+  const timeline = fromSpanMetrics && dd?.source === 'spanmetrics' ? dd.timeline : undefined;
   const longInput = useMemo(
     () =>
       timeline
@@ -127,7 +129,7 @@ function EndpointDetail() {
         : undefined,
     [timeline, service, from, to, dd?.statusCodesFrom, dd?.versionsFrom, dd?.downstreams, dd?.traceFrom, dd?.traceTo]
   );
-  const waitForDetail = long && !dd;
+  const waitForDetail = fromSpanMetrics === undefined || (fromSpanMetrics && !dd);
   const windowMs = Math.round((toMs - fromMs) / 60_000) * 60_000;
   const explain = useMemo(
     () => ({

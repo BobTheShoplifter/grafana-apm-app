@@ -12,6 +12,11 @@ export interface SpanMetricsCapability {
   callsMetric?: string;
   durationMetric?: string;
   durationUnit?: string;
+  /**
+   * The metrics store takes the `anchored` range modifier: span metrics count exactly per
+   * step, so the backend reads them for windows of any length (longRange.ts).
+   */
+  anchored?: boolean;
 }
 
 export interface ServiceGraphCapability {
@@ -1590,9 +1595,9 @@ export interface EndpointDetailResponse {
   /** Sections whose queries Tempo did not answer: their numbers read 0 but are unknown. */
   incomplete?: string[];
   bucketMs: number;
-  /** TraceQL metrics over the window, or span metrics for windows over 6 hours. */
+  /** TraceQL metrics over the window, or span metrics (readsSpanMetrics in longRange.ts). */
   source?: 'traceql' | 'spanmetrics';
-  /** Span metrics: the bucket width (an hour, or a day over three days). */
+  /** Span metrics: the bucket width (a minute over an hour, up to a day over a month). */
   metricsStepMs?: number;
   /** Span metrics: the sections still read from the traces, over traceFrom..traceTo only. */
   traceSections?: string[];
