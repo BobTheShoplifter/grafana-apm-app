@@ -28,6 +28,8 @@ import (
 const (
 	podAttr     = "resource.k8s.pod.name"
 	versionAttr = "resource.service.version"
+	// statusAttr splits the pods' histogram by span status: its "error" part are the errors.
+	statusAttr = "status"
 
 	maxTrafficPods = 100
 
@@ -255,6 +257,10 @@ func (a *App) queryTrafficShape(ctx context.Context, api *tempoAPI, prom promQue
 		res := runEndpointQueries(ctx, api, qs, podsFrom, podsTo, step, logger)
 		if len(res.failed) == len(qs) {
 			resp = emptyTrafficShape("Tempo did not answer the TraceQL metrics queries")
+			// Named, so the failure is not kept in the response cache.
+			for _, key := range res.failed {
+				resp.Incomplete = append(resp.Incomplete, trafficSections[key])
+			}
 		} else {
 			resp = assembleTrafficShape(res.series, res.failed, podsFrom, podsTo, step)
 		}
@@ -276,23 +282,21 @@ func (a *App) queryTrafficShape(ctx context.Context, api *tempoAPI, prom promQue
 	return resp
 }
 
+// trafficQueries is one range query that reads every request span of the window once: its
+// duration bucket per pod, version and status, per step. Summed over the steps, that is each
+// pod's histogram (the buckets Tempo's own quantiles use) and its errors (status error);
+// summed over the buckets, each pod's requests per step (its version, first and last request
+// and sparkline). A pod runs one version, so the version adds no series.
 func trafficQueries(s endpointSelectors) []endpointQuery {
 	r := "{" + s.ep + "}"
-	by := " by (" + podAttr + ")"
 	return []endpointQuery{
-		// Per pod and, summed, for all of them: counts and the same quantiles Tempo computes.
-		{key: "podHist", query: r + " | histogram_over_time(span:duration)" + by, instant: true},
-		{key: "podErrors", query: "{" + s.ep + " && status=error} | count_over_time()" + by, instant: true},
-		// Bucketed, for each pod's version, first and last request and sparkline.
-		{key: "podSeen", query: r + " | count_over_time() by (" + podAttr + ", " + versionAttr + ")"},
+		{key: "podHist", query: r + " | histogram_over_time(span:duration) by (" + podAttr + ", " + versionAttr + ", " + statusAttr + ")"},
 	}
 }
 
 // trafficSections names the part of the answer each query feeds.
 var trafficSections = map[string]string{
-	"podHist":   "pods and latency distribution",
-	"podErrors": "pod errors",
-	"podSeen":   "pod lifetimes",
+	"podHist": "pods and latency distribution",
 }
 
 // assembleTrafficShape turns the query results into the payload. Pure, for tests.
@@ -310,27 +314,19 @@ func assembleTrafficShape(r map[string][]tmSeries, failed []string, from, to tim
 		resp.Note = "Tempo did not answer for: " + strings.Join(resp.Incomplete, ", ")
 	}
 
-	// Histogram buckets per pod, and for all pods together.
+	// Histogram buckets per pod and for all pods together, errors per pod, and requests per
+	// pod and version per step, all from the one histogram.
+	hists, errsBy, steps := podHistograms(r["podHist"])
 	perPod := map[string][]LatencyBucket{}
 	all := map[float64]float64{}
-	for _, s := range r["podHist"] {
-		le, err := strconv.ParseFloat(s.Labels["__bucket"], 64)
-		v := finite(s.Value)
-		if err != nil || le <= 0 || v <= 0 {
-			continue
+	for pod, h := range hists {
+		for ms, v := range h {
+			perPod[pod] = append(perPod[pod], LatencyBucket{LeMs: ms, Count: v})
+			all[ms] += v
 		}
-		ms := le * 1000
-		pod := s.Labels[podAttr]
-		perPod[pod] = append(perPod[pod], LatencyBucket{LeMs: ms, Count: v})
-		all[ms] += v
 	}
 	resp.Latency = latencyDistribution(all)
-
-	errsBy := map[string]float64{}
-	for _, s := range r["podErrors"] {
-		errsBy[s.Labels[podAttr]] += finite(s.Value)
-	}
-	seen := podLifetimes(r["podSeen"])
+	seen := podLifetimes(steps)
 	secs := to.Sub(from).Seconds()
 	if secs <= 0 {
 		secs = 1
@@ -372,6 +368,53 @@ func assembleTrafficShape(r map[string][]tmSeries, failed []string, from, to tim
 	}
 	resp.Pods = pods
 	return resp
+}
+
+// podHistograms reads the pods' histogram range answer: each pod's bucket counts over the
+// window (bucket bound in ms), its errors, and its requests per step as one series per pod and
+// version (podLifetimes reads those). Pure.
+func podHistograms(series []tmSeries) (hists map[string]map[float64]float64, errs map[string]float64, steps []tmSeries) {
+	hists, errs = map[string]map[float64]float64{}, map[string]float64{}
+	type podVersion struct{ pod, version string }
+	perStep := map[podVersion]map[int64]float64{}
+	var order []podVersion
+	for _, s := range series {
+		le, err := strconv.ParseFloat(s.Labels["__bucket"], 64)
+		if err != nil || le <= 0 {
+			continue
+		}
+		ms := le * 1000
+		pod := s.Labels[podAttr]
+		key := podVersion{pod, s.Labels[versionAttr]}
+		failed := s.Labels[statusAttr] == "error"
+		for _, p := range s.Points {
+			v := finite(p.Value)
+			if v <= 0 {
+				continue
+			}
+			if hists[pod] == nil {
+				hists[pod] = map[float64]float64{}
+			}
+			hists[pod][ms] += v
+			if failed {
+				errs[pod] += v
+			}
+			if perStep[key] == nil {
+				perStep[key] = map[int64]float64{}
+				order = append(order, key)
+			}
+			perStep[key][p.TimeMs] += v
+		}
+	}
+	for _, key := range order {
+		s := tmSeries{Labels: map[string]string{podAttr: key.pod, versionAttr: key.version}}
+		for t, v := range perStep[key] {
+			s.Points = append(s.Points, tmPoint{TimeMs: t, Value: v})
+		}
+		sortPoints(s.Points)
+		steps = append(steps, s)
+	}
+	return hists, errs, steps
 }
 
 type podLife struct {

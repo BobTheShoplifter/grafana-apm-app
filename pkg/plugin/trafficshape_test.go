@@ -153,34 +153,44 @@ func TestMarkPodOutliers(t *testing.T) {
 
 func tm(labels map[string]string, v float64) tmSeries { return tmSeries{Labels: labels, Value: v} }
 
+// histSeries is one pod's histogram range answer, all of it in the step at 0 with status unset.
 func histSeries(pod string, buckets ...LatencyBucket) []tmSeries {
 	var out []tmSeries
 	for _, b := range buckets {
-		out = append(out, tm(map[string]string{podAttr: pod, "__bucket": strconv.FormatFloat(b.LeMs/1000, 'f', -1, 64)}, b.Count))
+		out = append(out, histStep(pod, "", "unset", b, 0))
 	}
 	return out
+}
+
+// histStep is one bucket of a pod's histogram in one step.
+func histStep(pod, version, status string, b LatencyBucket, atMs int64) tmSeries {
+	return tmSeries{
+		Labels: map[string]string{podAttr: pod, versionAttr: version, statusAttr: status, "__bucket": strconv.FormatFloat(b.LeMs/1000, 'f', -1, 64)},
+		Points: []tmPoint{{TimeMs: atMs, Value: b.Count}},
+	}
 }
 
 func TestAssembleTrafficShape(t *testing.T) {
 	from := time.UnixMilli(0)
 	to := from.Add(time.Hour)
 	step := time.Minute
-	var hist []tmSeries
-	// Two healthy pods and one slow pod that started half-way through the window.
-	hist = append(hist, histSeries("api-1", LatencyBucket{8.388608, 900}, LatencyBucket{16.777216, 100})...)
-	hist = append(hist, histSeries("api-2", LatencyBucket{8.388608, 880}, LatencyBucket{16.777216, 120})...)
-	hist = append(hist, histSeries("api-3", LatencyBucket{8.388608, 100}, LatencyBucket{67.108864, 200})...)
-	seen := []tmSeries{
-		{Labels: map[string]string{podAttr: "api-1", versionAttr: "1.0"}, Points: []tmPoint{{0, 500}, {59 * 60000, 500}}},
-		{Labels: map[string]string{podAttr: "api-2", versionAttr: "1.0"}, Points: []tmPoint{{0, 600}, {30 * 60000, 400}}},
-		{Labels: map[string]string{podAttr: "api-3", versionAttr: "1.1"}, Points: []tmPoint{{30 * 60000, 100}, {59 * 60000, 200}}},
+	m := int64(60000)
+	// Two healthy pods and one slow pod that started half-way through the window, each bucket
+	// split over the steps (and statuses) the way Tempo's range answer comes.
+	hist := []tmSeries{
+		histStep("api-1", "1.0", "unset", LatencyBucket{8.388608, 450}, 0),
+		histStep("api-1", "1.0", "unset", LatencyBucket{8.388608, 450}, 59*m),
+		histStep("api-1", "1.0", "unset", LatencyBucket{16.777216, 50}, 0),
+		histStep("api-1", "1.0", "unset", LatencyBucket{16.777216, 50}, 59*m),
+		histStep("api-2", "1.0", "unset", LatencyBucket{8.388608, 500}, 0),
+		histStep("api-2", "1.0", "ok", LatencyBucket{8.388608, 380}, 30*m),
+		histStep("api-2", "1.0", "unset", LatencyBucket{16.777216, 100}, 0),
+		histStep("api-2", "1.0", "unset", LatencyBucket{16.777216, 20}, 30*m),
+		histStep("api-3", "1.1", "unset", LatencyBucket{8.388608, 100}, 30*m),
+		histStep("api-3", "1.1", "unset", LatencyBucket{67.108864, 170}, 59*m),
+		histStep("api-3", "1.1", "error", LatencyBucket{67.108864, 30}, 59*m),
 	}
-	r := map[string][]tmSeries{
-		"podHist":   hist,
-		"podErrors": {tm(map[string]string{podAttr: "api-3"}, 30)},
-		"podSeen":   seen,
-	}
-	resp := assembleTrafficShape(r, nil, from, to, step)
+	resp := assembleTrafficShape(map[string][]tmSeries{"podHist": hist}, nil, from, to, step)
 	if resp.Mode != "traceql" || len(resp.Incomplete) != 0 || resp.BucketMs != 60000 {
 		t.Fatalf("resp = %+v", resp)
 	}
@@ -216,13 +226,18 @@ func TestAssembleTrafficShape(t *testing.T) {
 
 func TestAssembleTrafficShapeWithGaps(t *testing.T) {
 	from := time.Unix(0, 0)
+	// Spans without a pod name: one pod "", seen in one step.
 	r := map[string][]tmSeries{"podHist": histSeries("", LatencyBucket{2.097152, 5})}
-	resp := assembleTrafficShape(r, []string{"podSeen", "podErrors"}, from, from.Add(time.Hour), time.Minute)
-	if strings.Join(resp.Incomplete, "|") != "pod errors|pod lifetimes" || !resp.uncacheable() {
-		t.Errorf("incomplete = %v", resp.Incomplete)
-	}
-	if len(resp.Pods) != 1 || resp.Pods[0].Pod != "" || !near(resp.Pods[0].Rate, 5.0/3600, 1e-9) {
+	resp := assembleTrafficShape(r, nil, from, from.Add(time.Hour), time.Minute)
+	if len(resp.Pods) != 1 || resp.Pods[0].Pod != "" || !near(resp.Pods[0].Rate, 5.0/60, 1e-9) {
 		t.Errorf("pods = %+v", resp.Pods)
+	}
+	if resp.uncacheable() {
+		t.Error("a complete answer is cacheable")
+	}
+	failed := assembleTrafficShape(map[string][]tmSeries{}, []string{"podHist"}, from, from.Add(time.Hour), time.Minute)
+	if strings.Join(failed.Incomplete, "|") != "pods and latency distribution" || !failed.uncacheable() {
+		t.Errorf("incomplete = %v", failed.Incomplete)
 	}
 	if !strings.Contains(formatTrafficShape(resp), "no pod name") {
 		t.Error("spans without a pod name must say so")
@@ -388,17 +403,20 @@ func tsFakeTempo(t *testing.T, fail string) *httptest.Server {
 		case fail != "" && strings.Contains(q, fail):
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
-		case strings.Contains(q, "histogram_over_time"):
+		case strings.Contains(q, "histogram_over_time") && strings.Contains(q, "by (resource.k8s.pod.name, resource.service.version, status)"):
+			sample := func(v float64) []any { return []any{map[string]any{"timestampMs": "0", "value": v}} }
 			for _, pod := range []string{"web-a", "web-b"} {
-				series = append(series, map[string]any{"labels": []any{label(podAttr, pod), dbl("__bucket", 0.016777216)}, "value": 150})
-			}
-		case strings.Contains(q, "status=error"):
-			series = append(series, map[string]any{"labels": []any{label(podAttr, "web-b")}, "value": 3})
-		case strings.Contains(q, "count_over_time"):
-			for _, pod := range []string{"web-a", "web-b"} {
+				ok := 150.0
+				if pod == "web-b" {
+					ok = 147
+					series = append(series, map[string]any{
+						"labels":  []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "error"), dbl("__bucket", 0.016777216)},
+						"samples": sample(3),
+					})
+				}
 				series = append(series, map[string]any{
-					"labels":  []any{label(podAttr, pod), label(versionAttr, "v2")},
-					"samples": []any{map[string]any{"timestampMs": "0", "value": 150}},
+					"labels":  []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "unset"), dbl("__bucket", 0.016777216)},
+					"samples": sample(ok),
 				})
 			}
 		}
@@ -421,6 +439,15 @@ func TestQueryTrafficShape(t *testing.T) {
 	resp := a.queryTrafficShape(context.Background(), api, prom, caps, scope, from, to, log.DefaultLogger)
 	if resp.Mode != "traceql" || len(resp.Pods) != 2 || resp.Latency.Total != 300 || resp.Pods[0].Version != "v2" {
 		t.Fatalf("resp = %+v", resp)
+	}
+	var webB TrafficPod
+	for _, p := range resp.Pods {
+		if p.Pod == "web-b" {
+			webB = p
+		}
+	}
+	if webB.Requests != 150 || webB.Errors != 3 || len(webB.Buckets) != 1 {
+		t.Errorf("web-b = %+v", webB)
 	}
 	if resp.Week == nil || resp.Week.ThisWeek.Requests != 300 || resp.Week.LastWeek.Requests != 150 || resp.Week.Partial || len(prom.queries) != 2 {
 		t.Errorf("week = %+v, queries %v", resp.Week, prom.queries)
