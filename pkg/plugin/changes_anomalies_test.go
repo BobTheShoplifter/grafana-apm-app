@@ -271,7 +271,9 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 			return []tmSeries{{Points: []tmPoint{{deployAt.UnixMilli(), 3}, {deployAt.Add(time.Minute).UnixMilli(), 40}}}}
 		case strings.Contains(q, "status=error"):
 			startMu.Lock()
-			errorTypesStart = start
+			if errorTypesStart.IsZero() || start.Before(errorTypesStart) {
+				errorTypesStart = start
+			}
 			startMu.Unlock()
 			return []tmSeries{{Labels: map[string]string{"event.exception.type": "TimeoutError"}, Points: []tmPoint{{deployAt.Add(5 * time.Minute).UnixMilli(), 25}}}}
 		}
@@ -307,23 +309,29 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 	}
 	resp := app.serviceChanges(t.Context(), src, "shop", "checkout", "", from, to)
 
-	// Requests and latency for every window, and how much of each week span metrics cover.
-	if len(*promQueries) != 3 {
-		t.Errorf("metrics store queries = %d, want 3 (requests, latency, week coverage)", len(*promQueries))
+	// Requests and latency for this week and last week (read while the deploys are scanned),
+	// the same for the deploy windows, and how much of each week span metrics cover.
+	if len(*promQueries) != 5 {
+		t.Errorf("metrics store queries = %d, want 5 (requests and latency twice, week coverage)", len(*promQueries))
 	}
-	if len(*tempoQueries) != 3 {
-		t.Errorf("Tempo queries = %d, want 3 (versions, error types, deploy minute): %q", len(*tempoQueries), *tempoQueries)
+	// Versions, the error types cut into the settled hours and the rest, the deploy minute.
+	if len(*tempoQueries) != 4 {
+		t.Errorf("Tempo queries = %d, want 4 (versions, error types in two parts, deploy minute): %q", len(*tempoQueries), *tempoQueries)
 	}
 	if resp.Deploy == nil || resp.Deploy.Version != "1.1.0" || resp.Deploy.Previous != "1.0.0" || resp.Deploy.At != deployAt.UnixMilli() {
 		t.Fatalf("deploy = %+v", resp.Deploy)
 	}
+	deployQueries := 0
 	for _, q := range *promQueries {
-		if strings.Contains(q, `"apm_week"`) {
-			continue
+		if strings.Contains(q, fmt.Sprintf("[3600s] @ %d", deployAt.Unix())) && strings.Contains(q, fmt.Sprintf("[1800s] @ %d", to.Unix())) {
+			deployQueries++
+			if strings.Contains(q, `"current"`) || strings.Contains(q, `"last_week"`) {
+				t.Errorf("a deploy-window query also reads the weeks: %s", q)
+			}
 		}
-		if !strings.Contains(q, fmt.Sprintf("[3600s] @ %d", deployAt.Unix())) || !strings.Contains(q, fmt.Sprintf("[1800s] @ %d", to.Unix())) {
-			t.Errorf("query lacks the deploy windows: %s", q)
-		}
+	}
+	if deployQueries != 2 {
+		t.Errorf("%d queries read the deploy windows, want 2 (requests, latency): %q", deployQueries, *promQueries)
 	}
 	if !resp.LastWeekChecked || !resp.DeployChecked || !resp.ErrorTypesChecked || len(resp.Incomplete) != 0 {
 		t.Errorf("checked = %+v", resp)
@@ -333,11 +341,12 @@ func TestServiceChangesEndToEnd(t *testing.T) {
 		t.Errorf("flags = %q", titles)
 	}
 	// New error types: the window against the six hours before it, not the day the deploys
-	// are looked for in (Tempo may start the range a step earlier).
+	// are looked for in. The settled hours are read in whole hours (and kept), so the scan
+	// starts at the hour the six hours begin in; buckets before them are dropped.
 	startMu.Lock()
 	defer startMu.Unlock()
-	if d := from.Add(-changeNewErrorHistory).Sub(errorTypesStart); d < 0 || d > 5*time.Minute {
-		t.Errorf("error types scanned from %v, want %v", errorTypesStart, from.Add(-changeNewErrorHistory))
+	if want := from.Add(-changeNewErrorHistory).Truncate(time.Hour); !errorTypesStart.Equal(want) {
+		t.Errorf("error types scanned from %v, want %v", errorTypesStart, want)
 	}
 	for _, f := range resp.Flags {
 		if f.Kind == "new_error" && !strings.Contains(f.Detail, "none in the 6 hours before it") {

@@ -215,7 +215,7 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 		go func() {
 			defer wg.Done()
 			q := "{" + sel.svc + " && status=error} | count_over_time() by (event.exception.type)"
-			scan.errorTypes, typesErr = src.tempo.metricsRange(tctx, q, errorTypesFrom, to, changeStep(to.Sub(errorTypesFrom), 288))
+			scan.errorTypes, typesErr = errorTypesRange(tctx, src.tempo, q, errorTypesFrom, to, changeStep(to.Sub(errorTypesFrom), 288))
 		}()
 	}
 	wg.Wait()
@@ -237,7 +237,7 @@ func (a *App) scanChanges(ctx context.Context, src changeSources, namespace, ser
 		versioned = hasVersions(presences)
 		if n := len(scan.deploys); n > 0 && src.tempo != nil {
 			latest := &scan.deploys[n-1]
-			latest.At = refineDeployTime(tctx, src.tempo, sel, latest.Version, time.UnixMilli(latest.At), scan.step).UnixMilli()
+			latest.At = cachedDeployTime(tctx, src.tempo, sel, latest.Version, time.UnixMilli(latest.At), scan.step).UnixMilli()
 		}
 	}
 	if fromSpanMetrics && typesErr == nil && scan.errorTypes != nil {
@@ -296,6 +296,20 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 		errScanFrom = errFrom.Add(-changeDeployLookback)
 		resp.ErrorTypesWindow = "the last 24 hours"
 	}
+	// This window and the same window last week do not depend on the deploy: read them while
+	// the deploys and error types are scanned. Only the deploy windows wait for the scan.
+	current := spanWindow{key: "current", end: to, dur: window}
+	lastWeek := spanWindow{key: "last_week", end: to.Add(-weekOffset), dur: window}
+	var stats map[string]*spanWindowStats
+	var coverage []float64
+	var weekFailed []string
+	var weeks sync.WaitGroup
+	weeks.Add(1)
+	go func() {
+		defer weeks.Done()
+		stats, coverage, weekFailed = a.changeWindowStats(ctx, src, target, long, current, lastWeek, nil, logger)
+	}()
+
 	deploysFromSpanMetrics := long || (src.caps.SpanMetrics.Anchored && src.spanMetrics(target))
 	scan := a.scanChanges(ctx, src, namespace, service, env, to.Add(-lookback), to, errScanFrom, deploysFromSpanMetrics)
 	resp.Incomplete = append(resp.Incomplete, scan.failed...)
@@ -305,8 +319,6 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 	}
 
 	// The deploy comparison: the hour before the deploy against the time since it.
-	current := spanWindow{key: "current", end: to, dur: window}
-	lastWeek := spanWindow{key: "last_week", end: to.Add(-weekOffset), dur: window}
 	var deployWindows []spanWindow
 	postKey := ""
 	if d := resp.Deploy; d != nil {
@@ -324,8 +336,17 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 			}
 		}
 	}
-	stats, coverage, failed := a.changeWindowStats(ctx, src, target, long, current, lastWeek, deployWindows, logger)
-	resp.Incomplete = append(resp.Incomplete, failed...)
+	var deployRes spanWindowResult
+	if len(deployWindows) > 0 {
+		deployRes = a.querySpanWindows(ctx, src.prom, src.caps, a.spanRequestFilter(namespace, service, env), deployWindows)
+	}
+	weeks.Wait()
+	for _, w := range deployWindows {
+		if st := deployRes.get(w.key); st != nil {
+			stats[w.key] = st
+		}
+	}
+	resp.Incomplete = appendMissing(resp.Incomplete, append(weekFailed, deployRes.failed...)...)
 	if len(resp.Incomplete) > 0 {
 		logger.Warn("change comparisons failed", "parts", resp.Incomplete)
 	}
@@ -811,4 +832,21 @@ func fmtHours(d time.Duration) string {
 		return "hour"
 	}
 	return fmt.Sprintf("%d hours", h)
+}
+
+// appendMissing appends the names not already in list, in order. Pure.
+func appendMissing(list []string, names ...string) []string {
+	for _, n := range names {
+		seen := false
+		for _, have := range list {
+			if have == n {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			list = append(list, n)
+		}
+	}
+	return list
 }
