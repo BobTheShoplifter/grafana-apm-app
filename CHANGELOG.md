@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.35.1
+
+### Bug Fixes
+
+* changing the time range on a span-metric page no longer shows the previous window's numbers as
+  if they were current, and the charts no longer flicker: the scenes stay mounted and take each
+  new answer in place. While the new window loads, the charts keep their old data under
+  Grafana's loading bar, and the summary numbers and the tables, pods, latency distribution and
+  change flags are dimmed with "Updating…" in the section header ("Not updated" if the refresh
+  failed). An answer within 150 ms shows no loading state at all.
+* the span-metric charts show the deploy markers again.
+
+### Performance
+
+* the sections lower on the Backend tab and the endpoint page (code hotspots, slowest database
+  queries, error tracking, the trace list) start their queries only once the overview has
+  answered (or after 10 seconds) and they are scrolled into view. They used to start with the
+  top of the page, because the page is short until its charts draw.
+* the change flags look for new error types over the window and the 6 hours before it, instead
+  of the day before it; a long window still compares its last day with the day before.
+* the pods section reads one TraceQL range query (a histogram by pod, version and status)
+  instead of three.
+* the latency distribution comes from the overview's span metrics whenever the page reads span
+  metrics.
+
+### Features
+
+* the span-metric summary charts draw the same time last week again (dashed requests and errors
+  lines, a dashed p95 line), from a separate request sent after the overview has answered
+  (`GET /services/{namespace}/{service}/last-week`), bucket for bucket with this week's.
+
 ## 0.35.0
 
 ### Performance
