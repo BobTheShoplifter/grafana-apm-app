@@ -236,13 +236,16 @@ type promQuerier interface {
 func (a *App) queryTrafficShape(ctx context.Context, api *tempoAPI, prom promQuerier, caps queries.Capabilities, scope trafficScope, from, to time.Time, logger log.Logger) TrafficShapeResponse {
 	t := detailTarget{namespace: scope.namespace, service: scope.service, env: scope.env, endpoint: scope.endpoint, kind: scope.kind}
 	long := isLongRange(from, to) && prom != nil && spanMetricsDetected(caps) && spanMetricTarget(t)
+	// The week comparison reads the overview's span-metric plan whenever the page does (its
+	// answers are shared with the overview and the change flags), not only over long windows.
+	weeksFromPlan := long || (prom != nil && spanMetricTarget(t) && spanMetricsWindow(caps, from, to))
 	var week *WeekOverWeek
 	var wg sync.WaitGroup
 	if prom != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if long {
+			if weeksFromPlan {
 				week = a.longWeekOverWeek(ctx, prom, caps, scope, from, to, logger)
 				return
 			}

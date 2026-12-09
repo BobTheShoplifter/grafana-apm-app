@@ -141,3 +141,52 @@ func TestShortWindowDeploysFromAnchoredSpanMetrics(t *testing.T) {
 		t.Errorf("error types window %q: a short window keeps its own", resp.ErrorTypesWindow)
 	}
 }
+
+// With exact counts, a short window's change flags and traffic shape compare the weeks from the
+// overview's span-metric plan (shared with the overview, last week step-aligned and cacheable),
+// not from instant queries that read every bucket of every endpoint for each window again.
+func TestShortWindowWeeksFromThePlan(t *testing.T) {
+	to := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+	from := to.Add(-time.Hour)
+	srv, recorded := fakeSpanMetricsStore(t, serviceModel(0), nil, 0)
+	a, src := anchoredApp(t, srv.URL)
+	tempo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"series":[]}`))
+	}))
+	t.Cleanup(tempo.Close)
+	api := &tempoAPI{base: tempo.URL, client: tempo.Client()}
+
+	changes := changeSources{prom: srcProm(src), caps: anchoredCaps(), tempo: api}
+	resp := a.serviceChanges(context.Background(), changes, "", "api", "", from, to)
+	if !resp.LastWeekChecked {
+		t.Errorf("last week not compared (incomplete %v)", resp.Incomplete)
+	}
+	shape := a.queryTrafficShape(context.Background(), api, srcProm(src), anchoredCaps(), trafficScope{service: "api"}, from, to, log.DefaultLogger)
+	if shape.Week == nil || shape.Week.Failed || shape.Week.Source != "span metrics" {
+		t.Errorf("traffic shape week = %+v", shape.Week)
+	}
+
+	weekOffsetSecs := int64(weekOffset / time.Second)
+	var thisWeek, lastWeek bool
+	for _, c := range recorded() {
+		if strings.Contains(c.query, `"apm_window"`) || strings.Contains(c.query, "offset 7d") {
+			t.Errorf("instant window query: %s", c.query)
+		}
+		if c.path != "/api/v1/query_range" || !strings.Contains(c.query, `"smLatency"`) {
+			continue
+		}
+		if !strings.Contains(c.query, "anchored") || c.step != 60 {
+			t.Errorf("requests batch not anchored per minute: step %d: %s", c.step, c.query)
+		}
+		// A range query's first point counts the first whole step after the window's start.
+		switch {
+		case c.start >= from.Unix() && c.start <= from.Unix()+120:
+			thisWeek = true
+		case c.start >= from.Unix()-weekOffsetSecs && c.start <= from.Unix()-weekOffsetSecs+120:
+			lastWeek = true
+		}
+	}
+	if !thisWeek || !lastWeek {
+		t.Errorf("requests batch read this week %v, last week %v", thisWeek, lastWeek)
+	}
+}

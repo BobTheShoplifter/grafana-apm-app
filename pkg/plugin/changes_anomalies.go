@@ -298,6 +298,11 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 	}
 	// This window and the same window last week do not depend on the deploy: read them while
 	// the deploys and error types are scanned. Only the deploy windows wait for the scan.
+	// Whenever the page reads span metrics, they come from the overview's own plan (its
+	// answers for this week are shared, last week's are step-aligned and cached by the metrics
+	// store) instead of an instant query per window that reads every bucket of every endpoint
+	// again: 5s on a 3-hour window of a busy service while the page loads.
+	weeksFromPlan := long || (src.caps.SpanMetrics.Anchored && src.spanMetrics(target) && window >= spanMetricsMinWindow)
 	current := spanWindow{key: "current", end: to, dur: window}
 	lastWeek := spanWindow{key: "last_week", end: to.Add(-weekOffset), dur: window}
 	var stats map[string]*spanWindowStats
@@ -307,7 +312,7 @@ func (a *App) serviceChanges(ctx context.Context, src changeSources, namespace, 
 	weeks.Add(1)
 	go func() {
 		defer weeks.Done()
-		stats, coverage, weekFailed = a.changeWindowStats(ctx, src, target, long, current, lastWeek, nil, logger)
+		stats, coverage, weekFailed = a.changeWindowStats(ctx, src, target, weeksFromPlan, current, lastWeek, nil, logger)
 	}()
 
 	deploysFromSpanMetrics := long || (src.caps.SpanMetrics.Anchored && src.spanMetrics(target))
