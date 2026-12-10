@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 /** Tiny external store for the countdown value. */
 function createCountdownStore(initialDelayMs: number | null) {
@@ -34,9 +34,6 @@ function createCountdownStore(initialDelayMs: number | null) {
         notify();
       }
     },
-    destroy() {
-      listeners.clear();
-    },
   };
 }
 
@@ -52,8 +49,13 @@ export function useInterval(callback: () => void, delayMs: number | null): { sec
   // Subscribe to the external store for countdown display
   const secondsUntilRefresh = useSyncExternalStore(store.subscribe, store.getSnapshot);
 
-  // Keep callback ref fresh without triggering effect re-runs
-  const callbackRef = useMemo(() => ({ current: callback }), [callback]);
+  // Keep the callback fresh without re-running the timer effect: pages pass a new callback on
+  // every render, and a re-run restarted the interval (the refresh drifted) and, through the old
+  // cleanup's store teardown, dropped the countdown's subscription for good (it froze).
+  const callbackRef = useRef(callback);
+  useEffect(() => {
+    callbackRef.current = callback;
+  });
 
   useEffect(() => {
     if (delayMs === null || delayMs <= 0) {
@@ -95,9 +97,8 @@ export function useInterval(callback: () => void, delayMs: number | null): { sec
       clearInterval(mainTimer);
       clearInterval(countdownTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      store.destroy();
     };
-  }, [delayMs, store, callbackRef]);
+  }, [delayMs, store]);
 
   return { secondsUntilRefresh };
 }
