@@ -55,8 +55,8 @@ describe('TopQueriesSection', () => {
 
     await waitFor(() => expect(screen.getByText('select x from t where id in (?)')).toBeInTheDocument());
     expect(screen.getByText('GET')).toBeInTheDocument();
-    expect(screen.getByText('oracle')).toBeInTheDocument();
-    expect(screen.getByText('redis')).toBeInTheDocument();
+    expect(screen.getByText('Oracle')).toBeInTheDocument();
+    expect(screen.getByText('Redis')).toBeInTheDocument();
     // The statement's TraceQL search opens in Explore; a row without one has no link.
     const links = screen.getAllByRole('link', { name: 'Traces that ran this query' });
     expect(links).toHaveLength(1);

@@ -5,7 +5,7 @@ import { css } from '@emotion/css';
 import { EndpointSummary } from '../../../api/client';
 import { formatDuration, formatRate, formatErrorRate } from '../../../utils/format';
 import { SortHeader, useTableSort, getTableStyles } from '../../../components/SortableTable';
-import { DepTypeIcon } from '../../../components/DepTypeIcon';
+import { DepTypeIcon, formatDepType } from '../../../components/DepTypeIcon';
 
 type SortField = 'dbSystem' | 'spanName' | 'rate' | 'errorRate' | 'p50Duration' | 'p95Duration' | 'p99Duration';
 
@@ -65,7 +65,7 @@ export function QueryOperationsTable({ operations, durationUnit, onViewTraces }:
                 {op.dbSystem ? (
                   <span className={styles.systemCell}>
                     <DepTypeIcon type={op.dbSystem} size={18} />
-                    <span>{op.dbSystem}</span>
+                    <span>{formatDepType(op.dbSystem)}</span>
                   </span>
                 ) : (
                   '—'
@@ -95,7 +95,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     gap: ${theme.spacing(1)};
     color: ${theme.colors.text.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
-    text-transform: capitalize;
   `,
 });
 

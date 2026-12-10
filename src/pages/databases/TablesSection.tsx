@@ -3,7 +3,7 @@ import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { useStyles2 } from '@grafana/ui';
 import { DBTablesResponse } from '../../api/databases';
-import { getTableStyles } from '../../components/SortableTable';
+import { getTableStyles, SortHeader, useTableSort } from '../../components/SortableTable';
 import { formatMs } from '../endpoint/format';
 import { formatCount } from '../queues/queueModel';
 import { formatShare } from './dbModel';
@@ -13,8 +13,15 @@ import { formatShare } from './dbModel';
  * did not use in the window, listed only over a day or more and only for indexes that existed
  * the whole window.
  */
+type TableSortField = 'name' | 'waitSeconds' | 'share' | 'fetch' | 'insert' | 'update' | 'delete';
+
 export function TablesSection({ data, windowLabel }: { data: DBTablesResponse; windowLabel: string }) {
   const styles = useStyles2(getStyles);
+  const { sortField, sortDir, toggleSort, comparator } = useTableSort<TableSortField>('waitSeconds', 'desc', 'tbl');
+  const rows = data.tables.map((t) => ({ ...t, name: `${t.schema}.${t.table}` })).sort(comparator);
+  const header = (field: TableSortField, label: string) => (
+    <SortHeader field={field} label={label} sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
+  );
   return (
     <div className={styles.container}>
       <div>
@@ -31,18 +38,18 @@ export function TablesSection({ data, windowLabel }: { data: DBTablesResponse; w
             </colgroup>
             <thead>
               <tr>
-                <th>Table</th>
-                <th>I/O wait</th>
-                <th>Share</th>
-                <th>Fetches</th>
-                <th>Inserts</th>
-                <th>Updates</th>
-                <th>Deletes</th>
+                {header('name', 'Table')}
+                {header('waitSeconds', 'I/O wait')}
+                {header('share', 'Share')}
+                {header('fetch', 'Fetches')}
+                {header('insert', 'Inserts')}
+                {header('update', 'Updates')}
+                {header('delete', 'Deletes')}
               </tr>
             </thead>
             <tbody>
-              {data.tables.map((t) => (
-                <tr key={`${t.schema}.${t.table}`}>
+              {rows.map((t) => (
+                <tr key={t.name}>
                   <td className={styles.mono} title={`${t.schema}.${t.table}`}>
                     {t.schema}.{t.table}
                   </td>

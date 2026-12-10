@@ -35,7 +35,7 @@ describe('QueryOperationsTable', () => {
 
     expect(screen.getByText('SELECT users')).toBeInTheDocument();
     expect(screen.getByText('INSERT orders')).toBeInTheDocument();
-    expect(screen.getAllByText('postgresql')).toHaveLength(2);
+    expect(screen.getAllByText('PostgreSQL')).toHaveLength(2);
   });
 
   it('sorts by rate descending by default', () => {

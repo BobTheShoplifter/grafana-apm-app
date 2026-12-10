@@ -31,6 +31,7 @@ export function StatementDrawer({
   digest,
   listed,
   services,
+  servicesState,
   servicesWindow,
   tracesUid,
   fromMs,
@@ -45,6 +46,8 @@ export function StatementDrawer({
   /** The row from the Top statements table, shown until the drawer's own answer comes. */
   listed?: DBStatementRow;
   services: DBStatementService[];
+  /** Whether the services were matched yet: an empty list means "none" only once they are. */
+  servicesState: StatementServicesState;
   /** The hour (unix ms) the services were read over. */
   servicesWindow?: { from: number; to: number };
   tracesUid: string;
@@ -138,10 +141,7 @@ export function StatementDrawer({
         )}
         <h4 className={styles.heading}>Services that run it</h4>
         {services.length === 0 ? (
-          <p className={styles.muted}>
-            No service is matched to this digest with certainty: none of the tied services&apos; statements fits it, or
-            more than one digest fits theirs.
-          </p>
+          <NoServices state={servicesState} />
         ) : (
           <>
             <table className={styles.table}>
@@ -193,6 +193,36 @@ export function StatementDrawer({
       </div>
     </Drawer>
   );
+}
+
+export type StatementServicesState = 'loading' | 'no-traces' | 'failed' | 'ready';
+
+/** Why no service is listed: not matched yet, no traces to match from, or none fits. */
+function NoServices({ state }: { state: StatementServicesState }) {
+  const styles = useStyles2(getStyles);
+  switch (state) {
+    case 'loading':
+      return (
+        <p className={styles.muted}>
+          <Spinner inline size="xs" /> Matching the services that run it from their traces…
+        </p>
+      );
+    case 'no-traces':
+      return (
+        <p className={styles.muted}>
+          No traces datasource: the services that run a statement are matched from their traces.
+        </p>
+      );
+    case 'failed':
+      return <p className={styles.muted}>Could not match the services that run it: their traces did not load.</p>;
+    default:
+      return (
+        <p className={styles.muted}>
+          No service is matched to this digest with certainty: none of the tied services&apos; statements fits it, or
+          more than one digest fits theirs.
+        </p>
+      );
+  }
 }
 
 /** A service's latest runs of the statement; each opens its trace in the drawer on the statement's span. */

@@ -6,7 +6,7 @@ import { DatabaseServersResponse, getTopQueries, MySQLStatementStats, TopQuery }
 import { useFetch } from '../../../utils/useFetch';
 import { DataState } from '../../../components/DataState';
 import { SortHeader, useTableSort, getTableStyles } from '../../../components/SortableTable';
-import { DepTypeIcon } from '../../../components/DepTypeIcon';
+import { DepTypeIcon, formatDepType } from '../../../components/DepTypeIcon';
 import { formatDuration } from '../../../utils/format';
 import { formatMs } from '../../endpoint/format';
 import { LoadWarnings } from '../../endpoint/Section';
@@ -225,7 +225,7 @@ function QueryRow({
       <td>
         <span className={styles.systemCell}>
           <DepTypeIcon type={query.dbSystem} size={16} />
-          <span>{query.dbSystem}</span>
+          <span>{formatDepType(query.dbSystem)}</span>
         </span>
       </td>
       <td className={styles.numCell}>{query.count.toLocaleString()}</td>
@@ -371,7 +371,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     gap: ${theme.spacing(0.75)};
     color: ${theme.colors.text.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
-    text-transform: capitalize;
   `,
   linkCell: css`
     text-align: center;

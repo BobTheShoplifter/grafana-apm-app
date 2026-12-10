@@ -205,7 +205,7 @@ describe('DatabaseTab', () => {
     renderTab();
 
     expect(await screen.findByText('SELECT users')).toBeInTheDocument();
-    expect(screen.getByText('PostgreSQL')).toBeInTheDocument();
+    expect(screen.getAllByText('PostgreSQL').length).toBeGreaterThan(0);
     expect(screen.getByText('Query operations')).toBeInTheDocument();
     expect(screen.getByText('Connection Pool Health')).toBeInTheDocument();
     expect(screen.getByText('HikariPool-1')).toBeInTheDocument();

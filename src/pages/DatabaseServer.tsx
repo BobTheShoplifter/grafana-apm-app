@@ -31,11 +31,11 @@ import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
 import { BackButton } from '../components/BackButton';
 import { HeaderTimeControls } from '../components/HeaderTimeControls';
 import { DepTypeIcon } from '../components/DepTypeIcon';
-import { getTableStyles } from '../components/SortableTable';
+import { getTableStyles, SortHeader, useTableSort } from '../components/SortableTable';
 import { LoadWarnings, PageNote, Section, useFetchStatus } from './endpoint/Section';
 import { formatMs } from './endpoint/format';
 import { useStableScene } from './endpoint/useStableScene';
-import { formatCount, formatPerSecond } from './queues/queueModel';
+import { formatAge, formatCount, formatPerSecond } from './queues/queueModel';
 import { statValue } from './tabs/database/DatabaseServersSection';
 import { DBStatePills, Stat } from './databases/DbParts';
 import { buildDbScene, DbSceneInput, sceneKey, updateDbScene } from './databases/dbScene';
@@ -225,7 +225,7 @@ function DatabaseServer() {
                 <div ref={stmtRef} />
                 <p className={styles.muted}>
                   Every client&apos;s statements, from performance_schema digests (the busiest the exporter reports).
-                  Examined/row is rows examined per row returned; Tmp on disk counts temporary tables written to disk.
+                  Examined / row is rows examined per row returned; Tmp on disk counts temporary tables written to disk.
                 </p>
                 {statements.loading && !statements.data && <StatementsLoading />}
                 {statements.data && (
@@ -302,7 +302,7 @@ function DatabaseServer() {
                         <td className={styles.mono}>{k.db}</td>
                         <td className={styles.numCell}>{formatCount(k.keys)}</td>
                         <td className={styles.numCell}>{formatCount(k.expiring)}</td>
-                        <td className={styles.numCell}>{k.avgTtlSec ? formatMs(k.avgTtlSec * 1000) : '–'}</td>
+                        <td className={styles.numCell}>{k.avgTtlSec ? formatAge(k.avgTtlSec) : '–'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -386,6 +386,9 @@ function DatabaseServer() {
           digest={stmtParam.digest}
           listed={listedStatement}
           services={byDigest.get(`${stmtParam.schema}\u0000${stmtParam.digest}`) ?? []}
+          servicesState={
+            !tracesUid ? 'no-traces' : stmtServices.data ? 'ready' : stmtServices.error ? 'failed' : 'loading'
+          }
           servicesWindow={
             stmtServices.data?.tieFrom && stmtServices.data.tieTo
               ? { from: stmtServices.data.tieFrom, to: stmtServices.data.tieTo }
@@ -416,6 +419,8 @@ function headerStats(row: DBServerRow): ServerStat[] {
   return row.stats.filter((s) => !HEADER_KEYS.has(s.key)).slice(0, 4);
 }
 
+type UserSortField = 'service' | 'environment' | 'rate' | 'errorShare' | 'p95Ms';
+
 /** The services tied to the server with their calls to it (span metrics). */
 function UsersTable({
   users,
@@ -429,6 +434,20 @@ function UsersTable({
   onOpen: (s: DBServiceCall) => void;
 }) {
   const styles = useStyles2(getStyles);
+  const { sortField, sortDir, toggleSort, comparator } = useTableSort<UserSortField>('rate', 'desc', 'users');
+  const rows = users
+    .map((u) => ({
+      u,
+      service: u.service,
+      environment: u.environment ?? '',
+      rate: u.rate,
+      errorShare: u.calls > 0 ? u.errors / u.calls : 0,
+      p95Ms: u.p95Ms ?? 0,
+    }))
+    .sort(comparator);
+  const header = (field: UserSortField, label: string) => (
+    <SortHeader field={field} label={label} sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
+  );
   if (pending) {
     return <LoadingPlaceholder text="Finding the services that use this server…" />;
   }
@@ -445,15 +464,15 @@ function UsersTable({
       <table className={styles.table} data-testid="db-users">
         <thead>
           <tr>
-            <th>Service</th>
-            <th>Environment</th>
-            <th>Calls</th>
-            <th>Errors</th>
-            <th>p95</th>
+            {header('service', 'Service')}
+            {header('environment', 'Environment')}
+            {header('rate', 'Calls')}
+            {header('errorShare', 'Errors')}
+            {header('p95Ms', 'p95')}
           </tr>
         </thead>
         <tbody>
-          {users.map((u) => (
+          {rows.map(({ u }) => (
             <tr
               key={`${u.service}|${u.namespace ?? ''}|${u.environment ?? ''}`}
               className={styles.clickableRow}

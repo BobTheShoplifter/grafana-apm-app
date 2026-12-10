@@ -97,7 +97,7 @@ export function TopStatements({
             {header('timeShare', 'Time')}
             {header('calls', 'Calls')}
             {header('avgLatencyMs', 'Avg')}
-            {header('rowsExaminedPerReturned', 'Examined/row')}
+            {header('rowsExaminedPerReturned', 'Examined / row')}
             {header('noIndexShare', 'No index')}
             {header('tmpDiskTables', 'Tmp on disk')}
             {header('lockTimeMsPerCall', 'Lock/call')}

@@ -138,7 +138,8 @@ function Databases() {
               placeholder="Environment"
             />
           )}
-          {kinds.length > 1 && (
+          {/* Also while a filter is on, so one that matches nothing here can still be cleared. */}
+          {(kinds.length > 1 || !!kindFilter) && (
             <span className={styles.pills}>
               <FilterPill label="All kinds" selected={!kindFilter} onClick={() => setUrl({ dbKind: null })} />
               {kinds.map(([k, n]) => (
