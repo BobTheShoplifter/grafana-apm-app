@@ -1139,7 +1139,10 @@ export interface NodeJSRuntime {
   eventLoopMean: number;
   eventLoopUtil: number;
   heapUsed: number;
+  /** The heap V8 has committed so far (it keeps this just above what is in use): not the limit. */
   heapTotal: number;
+  /** V8's heap size limit: what the heap can grow to. 0 or absent when the exporter lacks the series. */
+  heapLimit?: number;
   externalMem: number;
   rss: number;
   gcRate: number;

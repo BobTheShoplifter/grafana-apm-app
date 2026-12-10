@@ -1,5 +1,5 @@
 import React from 'react';
-import { useStyles2, useTheme2, LoadingPlaceholder, Alert, Icon, Badge } from '@grafana/ui';
+import { useStyles2, useTheme2, LoadingPlaceholder, Alert, Icon, Badge, Tooltip } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import {
@@ -201,10 +201,23 @@ function JVMCard({ jvm }: { jvm: JVMRuntime }) {
   );
 }
 
+/** Heap used above this share of V8's heap limit reads as a warning. */
+const HEAP_WARN_PCT = 80;
+
+/** What the committed heap (nodejs_heap_size_total_bytes) is, for its tooltip. */
+const COMMITTED_HEAP_HELP =
+  'The heap V8 has reserved so far. V8 keeps it just above what is in use and grows it as needed, up to the heap limit.';
+
 function NodeJSCard({ nodejs }: { nodejs: NodeJSRuntime }) {
   const styles = useStyles2(getStyles);
 
-  const heapPct = nodejs.heapTotal > 0 ? (nodejs.heapUsed / nodejs.heapTotal) * 100 : 0;
+  // The heap is measured against V8's heap limit. The committed heap (heapTotal) tracks use
+  // closely, so used / committed reads 85-90% on every healthy app; without a limit series
+  // there is no bar, only the numbers.
+  const heapLimit = nodejs.heapLimit ?? 0;
+  const heapPct = heapLimit > 0 ? (nodejs.heapUsed / heapLimit) * 100 : 0;
+  const committedPct = heapLimit > 0 ? (nodejs.heapTotal / heapLimit) * 100 : 0;
+  const heapWarn = heapPct > HEAP_WARN_PCT;
   const elUtilPct = nodejs.eventLoopUtil * 100;
   const fdPct = nodejs.maxFds > 0 ? (nodejs.openFds / nodejs.maxFds) * 100 : 0;
 
@@ -256,12 +269,32 @@ function NodeJSCard({ nodejs }: { nodejs: NodeJSRuntime }) {
         <div className={styles.metricGroup}>
           <h5 className={styles.groupTitle}>Memory</h5>
           <div className={styles.metricRow}>
-            <span className={styles.metricLabel}>Heap Used</span>
-            <span className={styles.metricValue}>{formatBytes(nodejs.heapUsed)}</span>
+            <span className={styles.metricLabel}>Heap used</span>
+            <span className={heapWarn ? styles.warnValue : styles.metricValue}>{formatBytes(nodejs.heapUsed)}</span>
           </div>
-          <UtilizationBar value={heapPct} />
+          {heapLimit > 0 && (
+            <>
+              <UtilizationBar
+                value={heapPct}
+                reserved={committedPct}
+                warnAt={HEAP_WARN_PCT}
+                title={`Heap used: ${formatPct(heapPct)} of the heap limit (committed: ${formatPct(committedPct)})`}
+              />
+              <div className={styles.metricRow}>
+                <span className={styles.metricLabel}>Heap limit</span>
+                <span className={styles.metricValue}>{formatBytes(heapLimit)}</span>
+              </div>
+            </>
+          )}
           <div className={styles.metricRow}>
-            <span className={styles.metricLabel}>Heap Total</span>
+            <span className={styles.metricLabelWithHelp}>
+              Committed
+              <Tooltip content={COMMITTED_HEAP_HELP}>
+                <span className={styles.helpIcon} aria-label={COMMITTED_HEAP_HELP}>
+                  <Icon name="info-circle" size="sm" />
+                </span>
+              </Tooltip>
+            </span>
             <span className={styles.metricValue}>{formatBytes(nodejs.heapTotal)}</span>
           </div>
           <div className={styles.metricRow}>
@@ -722,11 +755,23 @@ function formatPct(v: number): string {
   return v < 1 ? `${v.toFixed(1)}%` : `${v.toFixed(0)}%`;
 }
 
-function UtilizationBar({ value, inline }: { value: number; inline?: boolean }) {
+interface UtilizationBarProps {
+  /** Percentage filled. */
+  value: number;
+  inline?: boolean;
+  /** A second, lighter fill behind the value (e.g. the heap committed against its limit), as a percentage. */
+  reserved?: number;
+  /** Warning colour above this percentage (default 70); error above max(90, warnAt). */
+  warnAt?: number;
+  title?: string;
+}
+
+function UtilizationBar({ value, inline, reserved, warnAt = 70, title }: UtilizationBarProps) {
   const styles = useStyles2(getStyles);
   const theme = useTheme2();
+  const errorAt = Math.max(90, warnAt);
   const fillColor =
-    value > 90 ? theme.colors.error.main : value > 70 ? theme.colors.warning.main : theme.colors.success.main;
+    value > errorAt ? theme.colors.error.main : value > warnAt ? theme.colors.warning.main : theme.colors.success.main;
 
   if (inline) {
     return (
@@ -743,8 +788,15 @@ function UtilizationBar({ value, inline }: { value: number; inline?: boolean }) 
   }
 
   return (
-    <div className={styles.utilBar}>
+    <div className={styles.utilBar} title={title} data-testid="utilization-bar">
       <div className={styles.utilBarBg}>
+        {reserved !== undefined && reserved > 0 && (
+          <div
+            className={styles.utilBarReserved}
+            style={{ width: `${Math.min(reserved, 100)}%` }}
+            data-testid="utilization-bar-reserved"
+          />
+        )}
         <div className={styles.utilBarFill} style={{ width: `${Math.min(value, 100)}%`, backgroundColor: fillColor }} />
       </div>
       <span className={styles.utilLabel}>{formatPct(value)}</span>
@@ -862,6 +914,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     color: ${theme.colors.text.secondary};
     font-size: ${theme.typography.body.fontSize};
   `,
+  helpIcon: css`
+    display: inline-flex;
+    cursor: help;
+  `,
+  metricLabelWithHelp: css`
+    display: inline-flex;
+    align-items: center;
+    gap: ${theme.spacing(0.5)};
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.body.fontSize};
+  `,
   metricValue: css`
     font-weight: ${theme.typography.fontWeightMedium};
     font-variant-numeric: tabular-nums;
@@ -944,6 +1007,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
     justify-content: flex-end;
   `,
   utilBarBg: css`
+    position: relative;
     flex: 1;
     height: 6px;
     background: ${theme.colors.background.secondary};
@@ -952,9 +1016,18 @@ const getStyles = (theme: GrafanaTheme2) => ({
     min-width: 60px;
   `,
   utilBarFill: css`
+    position: relative;
     height: 100%;
     border-radius: 3px;
     transition: width 0.3s ease;
+  `,
+  utilBarReserved: css`
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    border-radius: 3px;
+    background: ${theme.colors.border.medium};
   `,
   utilLabel: css`
     font-size: ${theme.typography.bodySmall.fontSize};

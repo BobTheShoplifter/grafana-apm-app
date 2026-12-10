@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -262,5 +263,68 @@ func TestDBPoolMaxUsesSumAcrossPods(t *testing.T) {
 		if !strings.HasPrefix(q, "sum by") {
 			t.Errorf("%s must sum per-pod capacity, got %q", name, q)
 		}
+	}
+}
+
+// TestQueryNodeJSRuntimeHeapLimit: the Node.js card measures heap used against V8's heap size
+// limit, not against the heap V8 has committed so far (which it keeps just above use, so every
+// healthy app read 85-90% "full"). An exporter without the limit series leaves it 0.
+func TestQueryNodeJSRuntimeHeapLimit(t *testing.T) {
+	cfg := otelconfig.Default()
+	n := cfg.Runtime.NodeJS
+	val := func(v string) []queries.PromResult {
+		return []queries.PromResult{{Metric: map[string]string{}, Value: queries.NewPromValue(0, v)}}
+	}
+	mib := func(m int) string { return strconv.Itoa(m << 20) }
+
+	t.Run("with a limit series", func(t *testing.T) {
+		srv := dbPoolMockServer(t, map[string][]queries.PromResult{
+			n.HeapUsed:  val(mib(56)),
+			n.HeapTotal: val(mib(64)),
+			n.HeapLimit: val(mib(2240)),
+		})
+		app := &App{otelCfg: cfg}
+		got := app.queryNodeJSRuntime(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `app="x"`, time.Now(), log.NewNullLogger())
+		if got.HeapUsed != 56<<20 || got.HeapTotal != 64<<20 || got.HeapLimit != 2240<<20 {
+			t.Errorf("heap used/total/limit = %v/%v/%v, want 56/64/2240 MiB", got.HeapUsed, got.HeapTotal, got.HeapLimit)
+		}
+		b, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"heapLimit":2348810240`) {
+			t.Errorf("heapLimit missing from the JSON: %s", b)
+		}
+	})
+
+	t.Run("without a limit series", func(t *testing.T) {
+		srv := dbPoolMockServer(t, map[string][]queries.PromResult{
+			n.HeapUsed:  val(mib(56)),
+			n.HeapTotal: val(mib(64)),
+		})
+		app := &App{otelCfg: cfg}
+		got := app.queryNodeJSRuntime(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `app="x"`, time.Now(), log.NewNullLogger())
+		if got.HeapLimit != 0 || got.HeapTotal != 64<<20 {
+			t.Errorf("heap limit/total = %v/%v, want 0 and 64 MiB", got.HeapLimit, got.HeapTotal)
+		}
+	})
+}
+
+// TestNodeJSHeapLimitQuery: the limit is read from the configured metric with the service's filter.
+func TestNodeJSHeapLimitQuery(t *testing.T) {
+	cfg := otelconfig.Default()
+	srv, seen := queryCapturingPromServer(t, nil)
+	defer srv.Close()
+	app := &App{otelCfg: cfg}
+	app.queryNodeJSRuntime(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `app="x", namespace="y"`, time.Now(), log.NewNullLogger())
+	want := `avg(avg_over_time(nodejs_heap_size_limit_bytes{app="x", namespace="y"}[5m]))`
+	found := false
+	for _, q := range *seen {
+		if q == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no heap limit query %q among %v", want, *seen)
 	}
 }

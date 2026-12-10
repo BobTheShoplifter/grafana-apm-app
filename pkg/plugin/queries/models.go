@@ -386,7 +386,8 @@ type NodeJSRuntime struct {
 	EventLoopMean  float64          `json:"eventLoopMean"`  // seconds, avg across pods
 	EventLoopUtil  float64          `json:"eventLoopUtil"`  // 0-1, utilization ratio
 	HeapUsed       float64          `json:"heapUsed"`       // bytes, avg across pods
-	HeapTotal      float64          `json:"heapTotal"`      // bytes, avg across pods
+	HeapTotal      float64          `json:"heapTotal"`      // bytes, avg across pods: committed by V8 so far, not the limit
+	HeapLimit      float64          `json:"heapLimit"`      // bytes, avg across pods: V8's heap size limit; 0 when not exported
 	ExternalMem    float64          `json:"externalMem"`    // bytes, avg across pods
 	RSS            float64          `json:"rss"`            // bytes, avg across pods
 	GCRate         float64          `json:"gcRate"`         // GC runs/sec, sum across pods

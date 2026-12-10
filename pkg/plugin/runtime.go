@@ -432,6 +432,9 @@ func (a *App) queryNodeJSRuntime(
 		// Heap
 		{"heapUsed", fmt.Sprintf(`avg(avg_over_time(%s{%s}%s))`, rt.HeapUsed, svcFilter, lookback)},
 		{"heapTotal", fmt.Sprintf(`avg(avg_over_time(%s{%s}%s))`, rt.HeapTotal, svcFilter, lookback)},
+		// V8's heap size limit (--max-old-space-size or its default): what the heap can grow to.
+		// The total above is only what V8 has committed so far, which it keeps just above use.
+		{"heapLimit", fmt.Sprintf(`avg(avg_over_time(%s{%s}%s))`, rt.HeapLimit, svcFilter, lookback)},
 		{"externalMem", fmt.Sprintf(`avg(avg_over_time(%s{%s}%s))`, rt.ExternalMem, svcFilter, lookback)},
 		{"rss", fmt.Sprintf(`avg(avg_over_time(%s{%s}%s))`, rt.RSS, svcFilter, lookback)},
 		// GC rate
@@ -485,6 +488,7 @@ func (a *App) queryNodeJSRuntime(
 	assignFirst("elUtil", &node.EventLoopUtil, 4)
 	assignFirst("heapUsed", &node.HeapUsed, 0)
 	assignFirst("heapTotal", &node.HeapTotal, 0)
+	assignFirst("heapLimit", &node.HeapLimit, 0)
 	assignFirst("externalMem", &node.ExternalMem, 0)
 	assignFirst("rss", &node.RSS, 0)
 	assignFirst("gcRate", &node.GCRate, 3)
