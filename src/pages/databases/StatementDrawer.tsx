@@ -1,7 +1,9 @@
 import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
-import { Alert, Badge, Drawer, LoadingPlaceholder, TextLink, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, Drawer, LoadingPlaceholder, Spinner, TextLink, useStyles2 } from '@grafana/ui';
+import { openTraceOnClick, traceDrawerHref } from '../../components/TraceDrawer/traceLinks';
+import { fetchStatementTraces, StatementTrace } from './statementTraces';
 import {
   DBStatementDetailResponse,
   DBStatementRow,
@@ -20,7 +22,8 @@ import { formatShare } from './dbModel';
 /**
  * One MySQL statement digest: its full text, its numbers over the window, the charts of its
  * calls, time and rows per call, and the services that run it (where the digest match is
- * unambiguous) with a link to their traces that ran it.
+ * unambiguous), each with its latest runs: a run opens its trace in the drawer on the statement's
+ * span, and Explore has them all.
  */
 export function StatementDrawer({
   serverId,
@@ -151,22 +154,31 @@ export function StatementDrawer({
               </thead>
               <tbody>
                 {services.map((u) => (
-                  <tr key={`${u.service}|${u.namespace ?? ''}`}>
-                    <td>
-                      {u.service}
-                      {u.namespace && <span className={styles.muted}> · {u.namespace}</span>}
-                    </td>
-                    <td className={styles.numCell}>{formatCount(u.calls)}</td>
-                    <td className={styles.numCell}>
-                      {u.traceQL && tracesUid ? (
-                        <TextLink href={queryTracesUrl(tracesUid, u.traceQL, tracesFrom, tracesTo)} external={false}>
-                          Traces
-                        </TextLink>
-                      ) : (
-                        '–'
-                      )}
-                    </td>
-                  </tr>
+                  <React.Fragment key={`${u.service}|${u.namespace ?? ''}`}>
+                    <tr>
+                      <td>
+                        {u.service}
+                        {u.namespace && <span className={styles.muted}> · {u.namespace}</span>}
+                      </td>
+                      <td className={styles.numCell}>{formatCount(u.calls)}</td>
+                      <td className={styles.numCell}>
+                        {u.traceQL && tracesUid ? (
+                          <TextLink href={queryTracesUrl(tracesUid, u.traceQL, tracesFrom, tracesTo)} external={false}>
+                            All in Explore
+                          </TextLink>
+                        ) : (
+                          '–'
+                        )}
+                      </td>
+                    </tr>
+                    {u.traceQL && tracesUid && (
+                      <tr className={styles.tracesRow}>
+                        <td colSpan={3}>
+                          <RecentRuns tracesUid={tracesUid} traceQL={u.traceQL} fromMs={tracesFrom} toMs={tracesTo} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
@@ -183,6 +195,48 @@ export function StatementDrawer({
   );
 }
 
+/** A service's latest runs of the statement; each opens its trace in the drawer on the statement's span. */
+function RecentRuns({
+  tracesUid,
+  traceQL,
+  fromMs,
+  toMs,
+}: {
+  tracesUid: string;
+  traceQL: string;
+  fromMs: number;
+  toMs: number;
+}) {
+  const styles = useStyles2(getStyles);
+  const runs = useFetch<StatementTrace[]>(
+    () => fetchStatementTraces(tracesUid, traceQL, fromMs, toMs),
+    [tracesUid, traceQL, fromMs, toMs]
+  );
+  if (runs.loading && !runs.data) {
+    return <Spinner inline size="xs" />;
+  }
+  if (runs.error && !runs.data) {
+    return <span className={styles.muted}>Could not search its traces.</span>;
+  }
+  if (!runs.data?.length) {
+    return <span className={styles.muted}>No trace of it in the window.</span>;
+  }
+  return (
+    <ul className={styles.runs} aria-label="Recent runs">
+      {runs.data.map((r) => (
+        <li key={r.traceId}>
+          <a href={traceDrawerHref(r.traceId, r.spanId)} onClick={openTraceOnClick(r.traceId, r.spanId)}>
+            <span className={styles.runTime}>{dateTimeFormat(r.startMs, { format: 'HH:mm:ss' })}</span>
+            <span className={styles.runRoot}>{r.root || r.traceId.slice(0, 12)}</span>
+            <span className={styles.runDur}>{formatMs(r.durationMs)}</span>
+            {r.error && <Badge text="error" color="red" />}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function StatItem({ label, value }: { label: string; value: string }) {
   const styles = useStyles2(getStyles);
   return (
@@ -195,6 +249,44 @@ function StatItem({ label, value }: { label: string; value: string }) {
 
 const getStyles = (theme: GrafanaTheme2) => ({
   ...getTableStyles(theme),
+  tracesRow: css`
+    td {
+      padding-top: 0;
+      border-top: none;
+    }
+  `,
+  runs: css`
+    list-style: none;
+    margin: 0 0 ${theme.spacing(0.5)} ${theme.spacing(1)};
+    padding: 0;
+    font-size: ${theme.typography.bodySmall.fontSize};
+    a {
+      display: flex;
+      align-items: center;
+      gap: ${theme.spacing(1)};
+      padding: ${theme.spacing(0.25, 0.5)};
+      border-radius: ${theme.shape.radius.default};
+      color: ${theme.colors.text.primary};
+      &:hover {
+        background: ${theme.colors.action.hover};
+      }
+    }
+  `,
+  runTime: css`
+    color: ${theme.colors.text.secondary};
+    font-variant-numeric: tabular-nums;
+  `,
+  runRoot: css`
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: ${theme.colors.text.link};
+  `,
+  runDur: css`
+    font-variant-numeric: tabular-nums;
+  `,
   container: css`
     display: flex;
     flex-direction: column;

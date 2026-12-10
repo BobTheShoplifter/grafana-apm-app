@@ -25,7 +25,9 @@ import { useFetch } from '../utils/useFetch';
 import { useSettled } from '../utils/useSettled';
 import { useInView } from '../utils/useInView';
 import { useUrlParams } from '../utils/useUrlState';
-import { usePluginDatasources } from '../utils/datasources';
+import { usePluginDatasources, usePluginLabelOverrides } from '../utils/datasources';
+import { datasourceStatus, useCapabilities } from '../utils/capabilities';
+import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
 import { BackButton } from '../components/BackButton';
 import { HeaderTimeControls } from '../components/HeaderTimeControls';
 import { DepTypeIcon } from '../components/DepTypeIcon';
@@ -72,6 +74,8 @@ function DatabaseServer() {
   const appNavigate = useAppNavigate();
   const { from, to, fromMs, toMs } = useTimeRange();
   const ds = usePluginDatasources(envFilter || undefined);
+  const labelOverrides = usePluginLabelOverrides();
+  const { caps } = useCapabilities();
   const tracesUid = ds.tracesUid ?? '';
 
   const detail = useFetch<DBServerDetailResponse>(
@@ -395,6 +399,14 @@ function DatabaseServer() {
           onClose={() => setUrl({ stmt: null })}
         />
       )}
+      {/* After the statement drawer, so a trace opened from it lies on top; Back closes the trace. */}
+      <TraceDrawer
+        tracesUid={tracesUid}
+        logsUid={datasourceStatus(caps?.lokiByEnv, caps?.loki, envFilter)?.available !== false ? ds.logsUid : undefined}
+        logsServiceLabel={labelOverrides.logsServiceNameLabel}
+        clusterFilter={!ds.isLogsEnvSpecific ? envFilter || undefined : undefined}
+        clusterLabel={labelOverrides.deploymentEnvLabel}
+      />
     </PluginPage>
   );
 }

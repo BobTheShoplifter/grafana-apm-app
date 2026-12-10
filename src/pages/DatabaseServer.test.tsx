@@ -140,7 +140,28 @@ jest.mock('../api/databases', () => ({
 
 jest.mock('../utils/datasources', () => ({
   usePluginDatasources: () => ({ logsUid: 'loki', metricsUid: 'mimir', tracesUid: 'tempo' }),
+  usePluginLabelOverrides: () => ({}),
 }));
+jest.mock('../utils/capabilities', () => ({
+  useCapabilities: () => ({ caps: undefined }),
+  datasourceStatus: () => undefined,
+}));
+const mockFetchRuns = jest.fn(() =>
+  Promise.resolve([
+    {
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      startMs: 1700000000000,
+      durationMs: 3.2,
+      root: 'checkout · POST /orders',
+      error: true,
+    },
+  ])
+);
+jest.mock('./databases/statementTraces', () => ({
+  fetchStatementTraces: (...args: unknown[]) => mockFetchRuns(...(args as [])),
+}));
+jest.mock('../components/TraceDrawer/TraceDrawer', () => ({ TraceDrawer: () => null }));
 jest.mock('../utils/useInView', () => ({ useInView: () => [() => undefined, true] }));
 jest.mock('./endpoint/useStableScene', () => ({ useStableScene: () => null }));
 jest.mock('../components/HeaderTimeControls', () => ({ HeaderTimeControls: () => null }));
@@ -180,8 +201,18 @@ describe('DatabaseServer', () => {
     await within(stmts).findByText('checkout');
     fireEvent.click(within(stmts).getAllByRole('row')[1]);
     expect(await screen.findByText('Services that run it')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Traces' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'All in Explore' })).toBeInTheDocument();
     expect(screen.getByText('Scans without an index')).toBeInTheDocument();
+    // The service's latest runs open the trace drawer on the statement's span.
+    const run = await screen.findByRole('link', { name: /checkout · POST \/orders/ });
+    expect(run.getAttribute('href')).toContain('traceId=0123456789abcdef0123456789abcdef');
+    expect(run.getAttribute('href')).toContain('spanId=0123456789abcdef');
+    expect(mockFetchRuns).toHaveBeenCalledWith(
+      'tempo',
+      '{ resource.service.name="checkout" }',
+      expect.any(Number),
+      expect.any(Number)
+    );
   });
 
   it('shows a Redis server’s commands and keyspaces', async () => {
