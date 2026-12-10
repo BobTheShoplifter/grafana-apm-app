@@ -91,7 +91,9 @@ const services: DBStatementServicesResponse = {
     {
       schema: 'shop',
       digest: 'aaaa1111',
-      services: [{ service: 'checkout', namespace: 'shop', calls: 90, traceQL: '{ resource.service.name="checkout" }' }],
+      services: [
+        { service: 'checkout', namespace: 'shop', calls: 90, traceQL: '{ resource.service.name="checkout" }' },
+      ],
     },
   ],
   matched: 1,
@@ -110,7 +112,9 @@ const ties: DBTiesResponse = {
       system: 'mysql',
       serverId: 'mysql~east~monitoring~orders-db',
       matchedBy: 'statements',
-      services: [{ service: 'checkout', namespace: 'shop', environment: 'prod', calls: 600, errors: 6, rate: 1, p95Ms: 4 }],
+      services: [
+        { service: 'checkout', namespace: 'shop', environment: 'prod', calls: 600, errors: 6, rate: 1, p95Ms: 4 },
+      ],
     },
   ],
 };
