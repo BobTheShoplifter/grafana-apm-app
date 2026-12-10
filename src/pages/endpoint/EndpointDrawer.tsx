@@ -2,13 +2,13 @@ import React, { useCallback, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Badge, Button, Drawer, IconButton, useStyles2 } from '@grafana/ui';
+import { Button, Drawer, IconButton, useStyles2 } from '@grafana/ui';
 import { EndpointKind } from '../../api/client';
 import { HeaderTimeControls } from '../../components/HeaderTimeControls';
 import { TRACE_ID_PARAM } from '../../components/TraceDrawer/traceLinks';
 import { CHANGES_AT_PARAM } from './changeMarkers';
 import { useUrlParams } from '../../utils/useUrlState';
-import { EndpointView, splitMethod } from './EndpointView';
+import { EndpointView } from './EndpointView';
 
 /** The URL parameters of the endpoint panel: the endpoint's name, and `consumer` for a consumer. */
 export const ENDPOINT_PARAM = 'endpoint';
@@ -118,7 +118,6 @@ function EndpointDrawerContent({
     return () => window.removeEventListener('keydown', onKey);
   }, [covered, prev, next, go]);
 
-  const [method, path] = splitMethod(current.name);
   return (
     <Drawer
       title={current.name}
@@ -126,8 +125,6 @@ function EndpointDrawerContent({
         <div className={styles.subtitle}>
           <span className={styles.crumb}>
             {service} › {current.kind === 'consumer' ? 'consumer' : 'endpoint'}
-            {method && <Badge text={method} color="blue" className={styles.method} />}
-            <span className={styles.path}>{path}</span>
           </span>
           <span className={styles.actions}>
             {order.length > 1 && position >= 0 && (
@@ -193,16 +190,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     gap: ${theme.spacing(1)};
     min-width: 0;
     color: ${theme.colors.text.secondary};
-  `,
-  method: css`
-    flex-shrink: 0;
-  `,
-  path: css`
-    font-family: ${theme.typography.fontFamilyMonospace};
-    color: ${theme.colors.text.primary};
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   `,
   actions: css`
     display: inline-flex;
