@@ -1,8 +1,10 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,7 +176,7 @@ func fleetFixture() dbFleetSnapshot {
 	from := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
 	plan := planSpanMetrics(from, from.Add(10*time.Minute), true)
 	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan, window: map[string][]queries.PromResult{}}
-	snap.buckets = dbWholeBuckets(plan)
+	snap.buckets = plan.buckets()
 	a := &App{otelCfg: otelconfig.Default()}
 	a.otelCfg.Labels.DeploymentEnv = "deployment_environment"
 	snap.envs = a.parseEnvTopology([]queries.PromResult{
@@ -207,6 +209,11 @@ func fleetFixture() dbFleetSnapshot {
 		w(fxOrdersPG1, "backends_max", "95"), w(fxOrdersPG1, "max_connections", "100"), w(fxOrdersPG1, "waiting_max", "2"),
 		w(fxOrdersPG1, "deadlocks", "1"), w(fxOrdersPG1, "max_tx_s", "12"),
 		w(withLabels(fxOrdersPG1, "cluster", "orders-pg"), "up_min", "1"),
+	}
+	snap.upNow = []queries.PromResult{
+		w(fxMySQLEastNew, "up_now_mysql", "1"), w(fxMySQLWest, "up_now_mysql", "0"),
+		w(fxRedis0, "up_now_redis", "1"), w(fxRedis1, "up_now_redis", "1"),
+		w(withLabels(fxOrdersPG1, "cluster", "orders-pg"), "up_now_postgres", "1"), w(withLabels(fxOrdersPG2, "cluster", "orders-pg"), "up_now_postgres", "1"),
 	}
 	steps := func(n int, v func(i int) string) []queries.PromValue {
 		out := make([]queries.PromValue, 0, n)
@@ -410,12 +417,12 @@ func TestDetailPanels(t *testing.T) {
 
 func TestRedisCommandsAndPostgresDatabases(t *testing.T) {
 	w := map[string]map[string]float64{
-		"cmd_calls": {"get": 6000, "set": 600}, "cmd_secs": {"get": 0.06, "set": 0.18},
-		"cmd_p50": {"get": 8}, "cmd_p99": {"get": 40}, "cmd_failed": {"set": 2},
+		"cmd_calls": {"get": 6000, "set": 600}, "cmd_secs": {"get": 0.06, "set": 0.18}, "cmd_failed": {"set": 2},
 		"db_keys": {"db0": 100, "db1": 5}, "db_expiring": {"db0": 50},
 	}
-	cmds := redisCommands(w, 600)
-	if len(cmds) != 2 || cmds[0].Command != "SET" || cmds[0].Share != 0.75 || cmds[1].AvgUs != 10 || cmds[1].Rate != 10 || cmds[1].P99Us != 40 {
+	buckets := map[string][]promBucket{"get": {{le: 10, count: 3000}, {le: 50, count: 6000}, {le: math.Inf(1), count: 6000}}}
+	cmds := redisCommands(w, buckets, 600)
+	if len(cmds) != 2 || cmds[0].Command != "SET" || cmds[0].Share != 0.75 || cmds[1].AvgUs != 10 || cmds[1].Rate != 10 || cmds[1].P50Us != 10 || cmds[1].P99Us != 49.2 {
 		t.Errorf("commands: %+v", cmds)
 	}
 	if ks := redisKeyspaces(w); len(ks) != 2 || ks[0].DB != "db0" || ks[0].Expiring != 50 {
@@ -446,6 +453,7 @@ func fleetStore(t *testing.T, snap dbFleetSnapshot) *httptest.Server {
 		"redis_keyspace_hits_total{}":           snap.window["redis"],
 		"cnpg_backends_waiting_total{}":         snap.window["postgres"],
 		`"mysql_tp"`:                            snap.series,
+		`"up_now_mysql"`:                        snap.upNow,
 		"mysql_global_status_queries{cluster=":  detailRange,
 	})
 }
@@ -492,5 +500,86 @@ func TestHandleDatabases(t *testing.T) {
 	get("/databases/mysql~nowhere~x~y", &missing)
 	if missing.Found || missing.Note == "" || missing.Timeline.Panels == nil {
 		t.Errorf("missing: %+v", missing)
+	}
+}
+
+func TestPlanSeriesCoversThePartialEnds(t *testing.T) {
+	from := time.Date(2026, 1, 5, 10, 1, 0, 0, time.UTC)
+	plan := planSpanMetrics(from, from.Add(2*time.Hour), true)
+	if len(plan.parts) != 2 || plan.step != 2*time.Minute {
+		t.Fatalf("plan: %+v", plan)
+	}
+	var vals []queries.PromValue
+	for ts := plan.first; !ts.After(plan.last); ts = ts.Add(plan.step) {
+		vals = append(vals, queries.NewPromValue(float64(ts.Unix()), "4"))
+	}
+	srv := mockPromServer(t, map[string][]queries.PromResult{
+		`"apm_s", "x"`: {{Metric: labelsOf(dbStatLabel, "x"), Value: queries.NewPromValue(float64(plan.to.Unix()), "2"), Values: vals}},
+	})
+	defer srv.Close()
+	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	var ranges []time.Duration
+	res, err := planSeries(ctx, queries.NewPrometheusClient(srv.URL, ""), func(rng time.Duration) string {
+		ranges = append(ranges, rng)
+		return dbLegs([]statExpr{{"x", fmt.Sprintf("sum(increase(m[%ds]))", int(rng.Seconds()))}})
+	}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buckets := plan.buckets()
+	legs := detailLegs(res, buckets)["x"][""]
+	if len(legs) != len(buckets) || legs[0] == nil || *legs[0] != 2 || legs[1] == nil || *legs[1] != 4 || legs[len(legs)-1] == nil || *legs[len(legs)-1] != 2 {
+		t.Errorf("head, whole steps and tail: %v %v %v", legs[0], legs[1], legs[len(legs)-1])
+	}
+	if len(ranges) != 3 {
+		t.Errorf("one range query and one instant query per part: %v", ranges)
+	}
+}
+
+func TestReduceWindow(t *testing.T) {
+	buckets := []smBucket{{0, 60_000}, {60_000, 180_000}}
+	pts := func(a, b string) []queries.PromValue {
+		return []queries.PromValue{queries.NewPromValue(60, a), queries.NewPromValue(180, b)}
+	}
+	res := []queries.PromResult{
+		{Metric: labelsOf(dbStatLabel, "queries"), Values: pts("10", "20")},
+		{Metric: labelsOf(dbStatLabel, "threads_running_avg"), Values: pts("1", "4")},
+		{Metric: labelsOf(dbStatLabel, "up_min"), Values: pts("1", "0")},
+		{Metric: labelsOf(dbStatLabel, "uptime"), Values: pts("100", "220")},
+		{Metric: labelsOf(dbStatLabel, "connections_max"), Values: pts("7", "5")},
+		// A partial end's answer joins the range answer of the same series.
+		{Metric: labelsOf(dbStatLabel, "queries"), Values: []queries.PromValue{queries.NewPromValue(200, "5")}},
+	}
+	got := map[string]float64{}
+	for _, r := range reduceWindow(res, buckets, statReducer(dbStatLabel, dbReducer), time.Unix(200, 0)) {
+		got[r.Metric[dbStatLabel]] = r.Value.Float()
+	}
+	want := map[string]float64{"queries": 35, "threads_running_avg": 3, "up_min": 0, "uptime": 220, "connections_max": 7}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
+func TestUnusedIndexes(t *testing.T) {
+	buckets := []smBucket{{0, 86_400_000}, {86_400_000, 172_800_000}}
+	ix := func(index string, vals ...string) queries.PromResult {
+		var pts []queries.PromValue
+		for i, v := range vals {
+			if v != "" {
+				pts = append(pts, queries.NewPromValue(float64(buckets[i].endMs/1000), v))
+			}
+		}
+		return queries.PromResult{Metric: labelsOf(dbStatLabel, "ix", "schema", "shop", "name", "orders", "index", index), Values: pts}
+	}
+	out := unusedIndexes([]queries.PromResult{
+		ix("idx_unused", "0", "0"),
+		ix("idx_used", "0", "12"),
+		ix("idx_new", "", "0"),  // created in the window
+		ix("idx_gone", "0", ""), // dropped in the window
+	}, buckets, time.Unix(172_800, 0))
+	if len(out) != 2 || out[0].Metric["index"] != "idx_unused" || out[1].Metric[dbStatLabel] != "indexes" || out[1].Value.Float() != 3 {
+		t.Errorf("unused: %+v", out)
 	}
 }

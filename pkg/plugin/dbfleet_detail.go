@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -179,31 +180,29 @@ func detailRangeExprs(s *dbServer, step time.Duration, anchored bool) []statExpr
 	return nil
 }
 
-// detailWindowExprs are a server's window legs for its tables.
-func detailWindowExprs(s *dbServer, w string) []statExpr {
+// detailWindowExprs are a server's window legs for its tables, over w (the window or one step
+// of it). A Redis server's latency percentiles are computed from its buckets' counts
+// (redisCommands), so they add up over steps.
+func detailWindowExprs(s *dbServer, w string, anchored bool) []statExpr {
 	sel, _ := detailSelectors(s)
 	switch s.kind {
 	case "redis":
 		prim := redisPrimaries(sel, w)
-		byCmd := func(fn, metric string) string {
-			return fmt.Sprintf(`sum by (cmd) (%s(%s{%s}[%s]) and on (job, instance) %s)`, fn, metric, sel, w, prim)
-		}
-		q := func(p string) string {
-			return fmt.Sprintf(`histogram_quantile(%s, sum by (le, cmd) (increase(redis_commands_latencies_usec_bucket{%s}[%s]) and on (job, instance) %s))`, p, sel, w, prim)
+		byCmd := func(by, metric string) string {
+			return fmt.Sprintf(`sum by (%s) (%s and on (job, instance) %s)`, by, windowFn("increase", metric, "{"+sel+"}", w, anchored), prim)
 		}
 		return []statExpr{
-			{"cmd_calls", byCmd("increase", "redis_commands_total")},
-			{"cmd_secs", byCmd("increase", "redis_commands_duration_seconds_total")},
-			{"cmd_failed", byCmd("increase", "redis_commands_failed_calls_total")},
-			{"cmd_p50", q("0.5")},
-			{"cmd_p99", q("0.99")},
+			{"cmd_calls", byCmd("cmd", "redis_commands_total")},
+			{"cmd_secs", byCmd("cmd", "redis_commands_duration_seconds_total")},
+			{"cmd_failed", byCmd("cmd", "redis_commands_failed_calls_total")},
+			{"cmd_bucket", byCmd("le, cmd", "redis_commands_latencies_usec_bucket")},
 			{"db_keys", fmt.Sprintf(`max by (db) (last_over_time(redis_db_keys{%s}[%s]))`, sel, w)},
 			{"db_expiring", fmt.Sprintf(`max by (db) (last_over_time(redis_db_keys_expiring{%s}[%s]))`, sel, w)},
 			{"db_ttl", fmt.Sprintf(`max by (db) (last_over_time(redis_db_avg_ttl_seconds{%s}[%s]))`, sel, w)},
 		}
 	case "postgres":
 		byDB := func(agg, fn, metric string) string {
-			return fmt.Sprintf(`%s by (datname) (%s(%s{%s}[%s]))`, agg, fn, metric, sel, w)
+			return fmt.Sprintf(`%s by (datname) (%s)`, agg, windowFn(fn, metric, "{"+sel+"}", w, anchored))
 		}
 		return []statExpr{
 			{"db_size", byDB("max", "last_over_time", "cnpg_pg_database_size_bytes")},
@@ -461,11 +460,24 @@ func redisPanels(t timelineOps) []DBPanel {
 	}
 }
 
+// dbKeySeries are a split leg's lines (keys per database, size per database), largest first:
+// the eight largest that are not empty.
 func dbKeySeries(legs map[string][]*float64) []DBSeries {
 	order := rankSplit(legs)
 	out := make([]DBSeries, 0, len(order))
 	for _, db := range order {
-		out = append(out, dbLine(db, legs[db]))
+		if len(out) == 8 {
+			break
+		}
+		nonZero := false
+		for _, v := range legs[db] {
+			if v != nil && *v != 0 {
+				nonZero = true
+			}
+		}
+		if nonZero {
+			out = append(out, dbLine(db, legs[db]))
+		}
 	}
 	return out
 }
@@ -500,11 +512,15 @@ func postgresPanels(t timelineOps) []DBPanel {
 	}
 }
 
-// windowLegs reads an instant answer by leg and split label. Pure.
+// windowLegs reads an instant answer by leg and split label (buckets aside: commandBuckets).
+// Pure.
 func windowLegs(res []queries.PromResult) map[string]map[string]float64 {
 	out := map[string]map[string]float64{}
 	for _, r := range res {
 		key := r.Metric[dbStatLabel]
+		if key == "cmd_bucket" {
+			continue
+		}
 		split := ""
 		for _, l := range splitLabels {
 			if v := r.Metric[l]; v != "" {
@@ -524,9 +540,26 @@ func windowLegs(res []queries.PromResult) map[string]map[string]float64 {
 	return out
 }
 
-// redisCommands are a server's commands over the window, by their share of command time.
-// Pure.
-func redisCommands(w map[string]map[string]float64, secs float64) []DBRedisCommand {
+// commandBuckets are each command's latency buckets over the window. Pure.
+func commandBuckets(res []queries.PromResult) map[string][]promBucket {
+	out := map[string][]promBucket{}
+	for _, r := range res {
+		if r.Metric[dbStatLabel] != "cmd_bucket" {
+			continue
+		}
+		le, err := strconv.ParseFloat(r.Metric["le"], 64)
+		v := r.Value.Float()
+		if err != nil || math.IsNaN(v) {
+			continue
+		}
+		out[r.Metric["cmd"]] = append(out[r.Metric["cmd"]], promBucket{le: le, count: v})
+	}
+	return out
+}
+
+// redisCommands are a server's commands over the window, by their share of command time, with
+// p50 and p99 from their latency buckets (as histogram_quantile reads them). Pure.
+func redisCommands(w map[string]map[string]float64, buckets map[string][]promBucket, secs float64) []DBRedisCommand {
 	var total float64
 	for _, v := range w["cmd_secs"] {
 		total += v
@@ -534,7 +567,10 @@ func redisCommands(w map[string]map[string]float64, secs float64) []DBRedisComma
 	out := make([]DBRedisCommand, 0, len(w["cmd_calls"]))
 	for cmd, calls := range w["cmd_calls"] {
 		c := DBRedisCommand{Command: strings.ToUpper(cmd), Calls: math.Round(calls), Rate: roundTo(calls/secs, 4),
-			Failed: math.Round(w["cmd_failed"][cmd]), P50Us: roundTo(w["cmd_p50"][cmd], 1), P99Us: roundTo(w["cmd_p99"][cmd], 1)}
+			Failed: math.Round(w["cmd_failed"][cmd])}
+		if b := buckets[cmd]; len(b) > 0 {
+			c.P50Us, c.P99Us = roundTo(finite(bucketQuantile(0.5, b)), 1), roundTo(finite(bucketQuantile(0.99, b)), 1)
+		}
 		if c.Calls <= 0 {
 			continue
 		}
@@ -629,25 +665,25 @@ func (a *App) queryServerDetail(ctx context.Context, prom promQuerier, caps quer
 		return resp
 	}
 	plan := dbFleetPlan(caps, from, to)
-	buckets := dbWholeBuckets(plan)
+	buckets := plan.buckets()
 	resp.Timeline.StepMs = plan.step.Milliseconds()
 	for _, b := range buckets {
 		resp.Timeline.Times = append(resp.Timeline.Times, b.startMs)
 		resp.Timeline.Seconds = append(resp.Timeline.Seconds, float64(b.endMs-b.startMs)/1000)
 	}
-	w := promWindow(from, to)
 	var rangeRes, winRes []queries.PromResult
 	var rangeErr, winErr error
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		rangeRes, rangeErr = sharedRange(ctx, prom, dbLegs(detailRangeExprs(s, plan.step, plan.anchored)), plan)
+		rangeRes, rangeErr = planSeries(ctx, prom, func(rng time.Duration) string { return dbLegs(detailRangeExprs(s, rng, plan.anchored)) }, plan)
 	}()
-	if exprs := detailWindowExprs(s, w); len(exprs) > 0 {
+	if s.kind != "mysql" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			winRes, winErr = sharedInstant(ctx, prom, dbLegs(exprs), to)
+			legs := func(w string) string { return dbLegs(detailWindowExprs(s, w, plan.anchored)) }
+			winRes, winErr = dbWindowQuery(ctx, prom, legs, statReducer(dbStatLabel, dbReducer), caps, from, to)
 		}()
 	}
 	wg.Wait()
@@ -665,7 +701,7 @@ func (a *App) queryServerDetail(ctx context.Context, prom promQuerier, caps quer
 	wl := windowLegs(winRes)
 	switch s.kind {
 	case "redis":
-		resp.Commands = redisCommands(wl, secs)
+		resp.Commands = redisCommands(wl, commandBuckets(winRes), secs)
 		resp.Keyspaces = redisKeyspaces(wl)
 	case "postgres":
 		resp.Databases = postgresDatabases(wl, secs)

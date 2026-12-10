@@ -212,8 +212,8 @@ func TestBuildTables(t *testing.T) {
 	if short := buildTables(res, false); short.UnusedIndexes != nil {
 		t.Errorf("a short window lists no unused index: %+v", short)
 	}
-	q := tablesQuery(`job="mysql-exporter"`, "86400s", time.Unix(1_700_000_000, 0))
-	if !strings.Contains(q, `index!~"NONE|PRIMARY"`) || !strings.Contains(q, "@ 1700000000") || !strings.Contains(q, "== 0") {
+	q := tablesQuery(`job="mysql-exporter"`, "86400s", true, true)
+	if !strings.Contains(q, `index!~"NONE|PRIMARY"`) || !strings.Contains(q, `"apm_s", "ix"`) || !strings.Contains(q, "[86400s] anchored") {
 		t.Errorf("tables query: %s", q)
 	}
 }

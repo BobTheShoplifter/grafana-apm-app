@@ -1072,11 +1072,17 @@ func digestDetailQuery(selector string, schemas []string, window string) string 
 		}
 		sel += ", schema=~" + promStr(strings.Join(quoted, "|"))
 	}
-	parts := make([]string, 0, len(digestDetailMetrics))
+	return strings.Join(digestLegs(sel, window, false), " or ")
+}
+
+// digestLegs read each digestDetailMetrics counter of the digests matched by the matchers over
+// w, by schema and digest, tagged with a "stat" label: only the non-zero ones.
+func digestLegs(matchers, w string, anchored bool) []string {
+	legs := make([]string, 0, len(digestDetailMetrics))
 	for _, m := range digestDetailMetrics {
-		parts = append(parts, fmt.Sprintf(`label_replace(sum by (schema, digest) (increase(%s{%s}[%s])) > 0, "stat", %q, "", "")`, m.metric, sel, window, m.key))
+		legs = append(legs, tagSeries(fmt.Sprintf(`sum by (schema, digest) (%s) > 0`, windowFn("increase", m.metric, "{"+matchers+"}", w, anchored)), "stat", m.key))
 	}
-	return strings.Join(parts, " or ")
+	return legs
 }
 
 func parseDigestDetails(res []queries.PromResult) map[string]digestStats {

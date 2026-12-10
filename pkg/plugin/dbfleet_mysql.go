@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -160,11 +161,18 @@ func mysqlServerOf(ctx context.Context, prom promQuerier, id string, from, to ti
 	return s, nil
 }
 
-// statementsQuery reads every digest's counters on a server (digestDetailQuery) and its text.
-func statementsQuery(sel, w string) string {
-	return digestDetailQuery(sel, nil, w) + " or " +
-		fmt.Sprintf(`label_replace(sum by (schema, digest, digest_text) (increase(mysql_perf_schema_events_statements_total{%s, digest!=""}[%s])) > 0, "stat", "text", "", "")`, sel, w)
+// statementsQuery reads every digest's counters on a server (digestDetailMetrics) over w (the
+// window or one step of it), each tagged with a "stat" label as digestDetailQuery does, and
+// its text.
+func statementsQuery(sel, w string, anchored bool) string {
+	m := sel + `, digest!=""`
+	legs := append(digestLegs(m, w, anchored), tagSeries(fmt.Sprintf(`sum by (schema, digest, digest_text) (%s) > 0`,
+		windowFn("increase", "mysql_perf_schema_events_statements_total", "{"+m+"}", w, anchored)), "stat", "text"))
+	return strings.Join(legs, " or ")
 }
+
+// sumAll reduces every series of a window query by its sum (counts).
+func sumAll(map[string]string) string { return "sum" }
 
 // buildStatements turns a server's digest counters into rows, by time. Pure.
 func buildStatements(res []queries.PromResult, limit int) DBStatementsResponse {
@@ -253,7 +261,9 @@ func (a *App) queryStatements(ctx context.Context, prom promQuerier, id string, 
 		empty.Note = "No MySQL server with this id reported in the window."
 		return empty
 	}
-	res, err := sharedInstant(ctx, prom, statementsQuery(s.target.selector, promWindow(from, to)), to)
+	anchored := a.cachedOrDetectCapabilities(ctx).SpanMetrics.Anchored
+	legs := func(w string) string { return statementsQuery(s.target.selector, w, anchored) }
+	res, err := dbWindowQuery(ctx, prom, legs, sumAll, a.cachedOrDetectCapabilities(ctx), from, to)
 	if err != nil {
 		logger.Warn("statements query failed", "server", id, "error", err)
 		empty.Incomplete = []string{"statements"}
@@ -499,7 +509,7 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 	}
 	sel := s.target.selector + `, schema=` + promStr(schema) + `, digest=` + promStr(digest)
 	plan := dbFleetPlan(caps, from, to)
-	buckets := dbWholeBuckets(plan)
+	buckets := plan.buckets()
 	resp.Timeline.StepMs = plan.step.Milliseconds()
 	for _, b := range buckets {
 		resp.Timeline.Times = append(resp.Timeline.Times, b.startMs)
@@ -510,9 +520,9 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rangeRes, rangeErr = sharedRange(ctx, prom, dbLegs(statementRangeExprs(sel, plan.step, plan.anchored)), plan)
+		rangeRes, rangeErr = planSeries(ctx, prom, func(rng time.Duration) string { return dbLegs(statementRangeExprs(sel, rng, plan.anchored)) }, plan)
 	}()
-	winRes, winErr = sharedInstant(ctx, prom, statementsQuery(sel, promWindow(from, to)), to)
+	winRes, winErr = dbWindowQuery(ctx, prom, func(w string) string { return statementsQuery(sel, w, plan.anchored) }, sumAll, caps, from, to)
 	<-done
 	if winErr != nil {
 		logger.Warn("statement query failed", "error", winErr)
@@ -532,21 +542,74 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 	return resp
 }
 
-// tablesQuery reads each table's I/O wait time and operations, and (unusedFrom set) the
-// indexes whose counters did not move in the window and that existed at both its ends.
-func tablesQuery(sel, w string, unusedFrom time.Time) string {
+// tablesQuery reads each table's I/O wait time and operations over w (the window or one step
+// of it), and with indexes each index's I/O count (the primary key and full scans aside).
+func tablesQuery(sel, w string, anchored, indexes bool) string {
+	s := "{" + sel + "}"
 	legs := []string{
-		tagSeries(fmt.Sprintf(`sum by (schema, name) (increase(mysql_perf_schema_table_io_waits_seconds_total{%s}[%s])) > 0`, sel, w), dbStatLabel, "secs"),
-		tagSeries(fmt.Sprintf(`sum by (schema, name, operation) (increase(mysql_perf_schema_table_io_waits_total{%s}[%s])) > 0`, sel, w), dbStatLabel, "ops"),
+		tagSeries(fmt.Sprintf(`sum by (schema, name) (%s) > 0`, windowFn("increase", "mysql_perf_schema_table_io_waits_seconds_total", s, w, anchored)), dbStatLabel, "secs"),
+		tagSeries(fmt.Sprintf(`sum by (schema, name, operation) (%s) > 0`, windowFn("increase", "mysql_perf_schema_table_io_waits_total", s, w, anchored)), dbStatLabel, "ops"),
 	}
-	if !unusedFrom.IsZero() {
-		ix := fmt.Sprintf(`mysql_perf_schema_index_io_waits_total{%s, index!~"NONE|PRIMARY"}`, sel)
-		legs = append(legs, tagSeries(fmt.Sprintf(`(sum by (schema, name, index) (increase(%[1]s[%[2]s])) == 0)`+
-			` and on (schema, name, index) group by (schema, name, index) (last_over_time(%[1]s[15m] @ %[3]d))`+
-			` and on (schema, name, index) group by (schema, name, index) (last_over_time(%[1]s[15m]))`, ix, w, unusedFrom.Unix()), dbStatLabel, "unused"),
-			tagSeries(fmt.Sprintf(`count(%s)`, ix), dbStatLabel, "indexes"))
+	if indexes {
+		ix := "{" + sel + `, index!~"NONE|PRIMARY"}`
+		legs = append(legs, tagSeries(fmt.Sprintf(`sum by (schema, name, index) (%s)`, windowFn("increase", "mysql_perf_schema_index_io_waits_total", ix, w, anchored)), dbStatLabel, "ix"))
 	}
 	return strings.Join(legs, " or ")
+}
+
+// unusedIndexes reads the indexes' counts per step: an index is unused when its count did not
+// move in any step and it reported in the window's first and last steps (it existed the whole
+// window). It answers "unused" series and the "indexes" count (those reporting at the end), as
+// buildTables reads them. Pure.
+func unusedIndexes(ix []queries.PromResult, buckets []smBucket, at time.Time) []queries.PromResult {
+	if len(buckets) == 0 {
+		return nil
+	}
+	first, last := buckets[0].endMs, buckets[len(buckets)-1].endMs
+	type acc struct {
+		m                      map[string]string
+		atFirst, atLast, moved bool
+	}
+	byKey := map[string]*acc{}
+	var order []string
+	for _, r := range ix {
+		k := r.Metric["schema"] + "\x00" + r.Metric["name"] + "\x00" + r.Metric["index"]
+		a, ok := byKey[k]
+		if !ok {
+			a = &acc{m: r.Metric}
+			byKey[k] = a
+			order = append(order, k)
+		}
+		for _, p := range r.Values {
+			v := p.Float()
+			if math.IsNaN(v) {
+				continue
+			}
+			switch p.Timestamp() * 1000 {
+			case first:
+				a.atFirst = true
+			case last:
+				a.atLast = true
+			}
+			if v > 0 {
+				a.moved = true
+			}
+		}
+	}
+	ts := float64(at.Unix())
+	var out []queries.PromResult
+	present := 0
+	for _, k := range order {
+		a := byKey[k]
+		if a.atLast {
+			present++
+		}
+		if !a.moved && a.atFirst && a.atLast {
+			out = append(out, queries.PromResult{Metric: map[string]string{dbStatLabel: "unused", "schema": a.m["schema"], "name": a.m["name"], "index": a.m["index"]},
+				Value: queries.NewPromValue(ts, "0")})
+		}
+	}
+	return append(out, queries.PromResult{Metric: map[string]string{dbStatLabel: "indexes"}, Value: queries.NewPromValue(ts, strconv.Itoa(present))})
 }
 
 // buildTables reads the tables answer. Pure.
@@ -679,12 +742,28 @@ func (a *App) queryTables(ctx context.Context, prom promQuerier, id string, from
 		empty.UnusedNote = "No MySQL server with this id reported in the window."
 		return empty
 	}
-	var unusedFrom time.Time
+	caps := a.cachedOrDetectCapabilities(ctx)
 	checkUnused := to.Sub(from) >= dbUnusedMinWindow
-	if checkUnused {
-		unusedFrom = from
+	legs := func(w string) string {
+		return tablesQuery(s.target.selector, w, caps.SpanMetrics.Anchored, checkUnused)
 	}
-	res, err := sharedInstant(ctx, prom, tablesQuery(s.target.selector, promWindow(from, to), unusedFrom), to)
+	var res []queries.PromResult
+	if plan, stepped := dbWindowPlan(caps, from, to); checkUnused && stepped {
+		// Unused indexes need each step: an index must report at both ends of the window.
+		var raw []queries.PromResult
+		raw, err = planSeries(ctx, prom, func(rng time.Duration) string { return legs(fmt.Sprintf("%ds", int64(rng/time.Second))) }, plan)
+		var tables, ix []queries.PromResult
+		for _, r := range raw {
+			if r.Metric[dbStatLabel] == "ix" {
+				ix = append(ix, r)
+			} else {
+				tables = append(tables, r)
+			}
+		}
+		res = append(reduceWindow(tables, plan.buckets(), sumAll, plan.to), unusedIndexes(ix, plan.buckets(), plan.to)...)
+	} else {
+		res, err = dbWindowQuery(ctx, prom, legs, sumAll, caps, from, to)
+	}
 	if err != nil {
 		logger.Warn("tables query failed", "server", id, "error", err)
 		empty.Incomplete = []string{"tables"}

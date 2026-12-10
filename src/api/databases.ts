@@ -43,8 +43,9 @@ export interface DBMember {
   instances: string[];
   /** primary or replica, when the exporter says. */
   role?: string;
-  /** The exporter reached the database at the window's last step. */
+  /** The exporter reached the database at the window's end; reporting: it reported then. */
   up: boolean;
+  reporting: boolean;
   lastSeenMs?: number;
 }
 

@@ -2407,6 +2407,7 @@ components:
               instances: { type: array, items: { type: string } }
               role: { type: string }
               up: { type: boolean }
+              reporting: { type: boolean }
               lastSeenMs: { type: integer, format: int64 }
         up: { type: boolean }
         states:

@@ -9,7 +9,7 @@ export function dbRow(over: Partial<DBServerRow>): DBServerRow {
     namespace: 'monitoring',
     scope: 'east',
     environment: 'prod',
-    members: [{ name: 'orders-db', instances: ['10.0.0.1:9104'], up: true }],
+    members: [{ name: 'orders-db', instances: ['10.0.0.1:9104'], up: true, reporting: true }],
     up: true,
     states: [],
     throughput: 120,

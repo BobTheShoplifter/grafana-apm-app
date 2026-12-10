@@ -67,8 +67,9 @@ type DBMember struct {
 	Instances []string `json:"instances"`
 	// Role is primary or replica, when the exporter says.
 	Role string `json:"role,omitempty"`
-	// Up: the exporter reached the database at the window's last step.
-	Up bool `json:"up"`
+	// Up: the exporter reached the database at the window's end; Reporting: it reported then.
+	Up        bool `json:"up"`
+	Reporting bool `json:"reporting"`
 	// LastSeenMs is the end of the last step the member reported in.
 	LastSeenMs int64 `json:"lastSeenMs,omitempty"`
 }
@@ -553,6 +554,19 @@ func dbLegs(exprs []statExpr) string {
 	return strings.Join(parts, " or ")
 }
 
+// upNowExprs read whether each target's exporter reached its database at the window's end (the
+// query's time), one leg per family (up_now_<kind>): absent when a target no longer reports.
+func upNowExprs() []statExpr {
+	leg := func(metric string) string {
+		return fmt.Sprintf(`max by (%s) (last_over_time(%s[5m]))`, dbMemberBy, metric)
+	}
+	return []statExpr{
+		{"up_now_mysql", leg("mysql_up")},
+		{"up_now_redis", leg("redis_up")},
+		{"up_now_postgres", leg("cnpg_collector_up")},
+	}
+}
+
 // withSel is a selector's matchers with a leading comma, or "".
 func withSel(sel string) string {
 	if sel == "" {
@@ -561,14 +575,23 @@ func withSel(sel string) string {
 	return ", " + sel
 }
 
-// mysqlWindowExprs read every MySQL target's numbers over the window w, grouped by target.
-// sel narrows them to one server ("" for all). The keys are mysqlServerStats' where it reads
-// them.
-func mysqlWindowExprs(sel, w string) []statExpr {
+// windowFn is a range function over w, anchored (exact counts) for increase when asked.
+func windowFn(fn, metric, sel, w string, anchored bool) string {
+	r := "[" + w + "]"
+	if fn == "increase" && anchored {
+		r += " anchored"
+	}
+	return fn + "(" + metric + sel + r + ")"
+}
+
+// mysqlWindowExprs read every MySQL target's numbers over w (the window, or one step of it),
+// grouped by target. sel narrows them to one server ("" for all). The keys are
+// mysqlServerStats' where it reads them.
+func mysqlWindowExprs(sel, w string, anchored bool) []statExpr {
 	by := dbMemberBy
 	s := "{" + sel + "}"
 	f := func(agg, fn, metric string) string {
-		return fmt.Sprintf(`%s by (%s) (%s(%s%s[%s]))`, agg, by, fn, metric, s, w)
+		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, metric, s, w, anchored))
 	}
 	or := func(agg, fn, a, b string) string {
 		return fmt.Sprintf(`%s by (%s) (%s(%s%s[%s]) or %s(%s%s[%s]))`, agg, by, fn, a, s, w, fn, b, s, w)
@@ -599,11 +622,11 @@ func mysqlWindowExprs(sel, w string) []statExpr {
 	}
 }
 
-func redisWindowExprs(sel, w string) []statExpr {
+func redisWindowExprs(sel, w string, anchored bool) []statExpr {
 	by := dbMemberBy
 	s := "{" + sel + "}"
 	f := func(agg, fn, metric string) string {
-		return fmt.Sprintf(`%s by (%s) (%s(%s%s[%s]))`, agg, by, fn, metric, s, w)
+		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, metric, s, w, anchored))
 	}
 	cpu := func(a, b string) string {
 		return fmt.Sprintf(`(sum by (%[1]s) (rate(%[2]s%[4]s[%[5]s])) + sum by (%[1]s) (rate(%[3]s%[4]s[%[5]s])))`, by, a, b, s, w)
@@ -637,11 +660,11 @@ func redisWindowExprs(sel, w string) []statExpr {
 }
 
 // postgresWindowExprs: step is the subquery step for the peaks of sums (backends).
-func postgresWindowExprs(sel, w, step string) []statExpr {
+func postgresWindowExprs(sel, w, step string, anchored bool) []statExpr {
 	by := dbMemberBy
 	s := "{" + sel + "}"
 	f := func(agg, fn, metric string) string {
-		return fmt.Sprintf(`%s by (%s) (%s(%s%s[%s]))`, agg, by, fn, metric, s, w)
+		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, metric, s, w, anchored))
 	}
 	peak := func(metric string) string {
 		return fmt.Sprintf(`max_over_time(sum by (%s) (%s%s)[%s:%s])`, by, metric, s, w, step)
@@ -679,7 +702,7 @@ func fleetRangeExprs(step time.Duration, anchored bool) []statExpr {
 		{"redis_tp", fmt.Sprintf(`sum by (%s) (increase(redis_commands_processed_total%s))`, by, inc)},
 		{"redis_up", fmt.Sprintf(`min by (%s) (min_over_time(redis_up%s))`, by, plain)},
 		{"redis_role", fmt.Sprintf(`max by (%s, role) (max_over_time(redis_instance_info%s))`, by, plain)},
-		{"pg_tp", fmt.Sprintf(`sum by (%s) (increase({__name__=~"cnpg_pg_stat_database_xact_(commit|rollback)"}%s))`, by, inc)},
+		{"pg_tp", fmt.Sprintf(`sum by (%[1]s) (increase(cnpg_pg_stat_database_xact_commit%[2]s)) + sum by (%[1]s) (increase(cnpg_pg_stat_database_xact_rollback%[2]s))`, by, inc)},
 		{"pg_up", fmt.Sprintf(`min by (%s, role) (min_over_time(cnpg_collector_up%s))`, by, plain)},
 	}
 }
@@ -704,18 +727,188 @@ func kindOfLeg(key string) string {
 // dbFleetPlan is the steps a window's series are read in: whole steps on step boundaries (the
 // span-metric plan's, so the metrics store's cache splits them the same way).
 func dbFleetPlan(caps queries.Capabilities, from, to time.Time) smPlan {
-	return planSpanMetrics(from, spanMetricsEnd(from, to, time.Now()), caps.SpanMetrics.Anchored)
+	return planSpanMetrics(from.Truncate(time.Second), spanMetricsEnd(from, to, time.Now()).Truncate(time.Second), caps.SpanMetrics.Anchored)
 }
 
-// dbWholeBuckets are the plan's whole steps (the partial ends are left out of the charts).
-func dbWholeBuckets(p smPlan) []smBucket {
-	n := p.fullSteps()
-	out := make([]smBucket, 0, n)
-	for i := 0; i < n; i++ {
-		end := p.first.Add(time.Duration(i) * p.step)
-		out = append(out, smBucket{startMs: end.Add(-p.step).UnixMilli(), endMs: end.UnixMilli()})
+// planSeries reads legs over a plan's buckets: one range query over the whole steps (aligned,
+// so the metrics store caches it) and one instant query per partial end (the same legs over the
+// part's length, at its end). legs builds the legs for a range length. Every result has its
+// points in Values, each at the end of its bucket. Shared through the page-load memo: the
+// results are new values, but their label maps are the memo's and must not be modified.
+func planSeries(ctx context.Context, prom promQuerier, legs func(rng time.Duration) string, p smPlan) ([]queries.PromResult, error) {
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		out   []queries.PromResult
+		first error
+	)
+	keep := func(res []queries.PromResult, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			return
+		}
+		out = append(out, res...)
+	}
+	if !p.first.IsZero() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keep(sharedRange(ctx, prom, legs(p.step), p))
+		}()
+	}
+	for _, part := range p.parts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := sharedInstant(ctx, prom, legs(part.dur), part.end)
+			points := make([]queries.PromResult, 0, len(res))
+			for _, r := range res {
+				v := strconv.FormatFloat(r.Value.Float(), 'g', -1, 64)
+				points = append(points, queries.PromResult{Metric: r.Metric, Values: []queries.PromValue{queries.NewPromValue(float64(part.end.Unix()), v)}})
+			}
+			keep(points, err)
+		}()
+	}
+	wg.Wait()
+	return out, first
+}
+
+// dbInstantWindow: a window this short is read in one instant query (its samples are few);
+// a longer one in steps the metrics store splits by day and caches (dbWindowQuery).
+const dbInstantWindow = 6 * time.Hour
+
+// dbWindowPlan is the steps a long window's totals are read in: whole hours up to two days,
+// whole days beyond (few points, as each statement digest or table is a series of its own),
+// with the partial ends. ok is false for a window read in one instant query.
+func dbWindowPlan(caps queries.Capabilities, from, to time.Time) (smPlan, bool) {
+	to = spanMetricsEnd(from, to, time.Now())
+	if to.Sub(from) <= dbInstantWindow {
+		return smPlan{}, false
+	}
+	step := time.Hour
+	if to.Sub(from) > 48*time.Hour {
+		step = 24 * time.Hour
+	}
+	p := planSteps(from.Truncate(time.Second), to.Truncate(time.Second), step)
+	p.anchored = caps.SpanMetrics.Anchored
+	return p, true
+}
+
+// dbPeakResolution is the resolution of the subqueries that find a sum's peak (Postgres
+// backends): a minute for a window read in one instant query, five minutes per step beyond.
+func dbPeakResolution(from, to time.Time) string {
+	if to.Sub(from) <= dbInstantWindow {
+		return "60s"
+	}
+	return "300s"
+}
+
+// dbWindowQuery reads a window's totals per series: legs(w) over the whole window at its end,
+// or for a long window over each step and partial end (planSeries) reduced per series: reduce
+// names each series' reduction (reduceWindow). Never modify the label maps it returns.
+func dbWindowQuery(ctx context.Context, prom promQuerier, legs func(w string) string, reduce func(m map[string]string) string,
+	caps queries.Capabilities, from, to time.Time) ([]queries.PromResult, error) {
+	plan, stepped := dbWindowPlan(caps, from, to)
+	if !stepped {
+		return sharedInstant(ctx, prom, legs(promWindow(from, to)), to)
+	}
+	res, err := planSeries(ctx, prom, func(rng time.Duration) string { return legs(fmt.Sprintf("%ds", int64(rng/time.Second))) }, plan)
+	if err != nil {
+		return nil, err
+	}
+	return reduceWindow(res, plan.buckets(), reduce, plan.to), nil
+}
+
+// reduceWindow turns each series' points over the buckets into one value at `at`: the sum
+// (counts), min, max, avg (weighted by the buckets' lengths) or last, as reduce says. A series
+// answered by the range query and by a partial end's instant query is one series. Pure.
+func reduceWindow(res []queries.PromResult, buckets []smBucket, reduce func(m map[string]string) string, at time.Time) []queries.PromResult {
+	secs := make(map[int64]float64, len(buckets))
+	for _, b := range buckets {
+		secs[b.endMs] = float64(b.endMs-b.startMs) / 1000
+	}
+	type acc struct {
+		m                          map[string]string
+		sum, wsum, w, lo, hi, last float64
+		lastAt                     int64
+		n                          int
+	}
+	byKey := map[string]*acc{}
+	var order []string
+	for _, r := range res {
+		k := labelsKey(r.Metric)
+		a, ok := byKey[k]
+		if !ok {
+			a = &acc{m: r.Metric, lo: math.Inf(1), hi: math.Inf(-1), lastAt: math.MinInt64}
+			byKey[k] = a
+			order = append(order, k)
+		}
+		for _, p := range r.Values {
+			v := p.Float()
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				continue
+			}
+			t := p.Timestamp() * 1000
+			a.n++
+			a.sum += v
+			a.lo, a.hi = math.Min(a.lo, v), math.Max(a.hi, v)
+			if t >= a.lastAt {
+				a.last, a.lastAt = v, t
+			}
+			if s := secs[t]; s > 0 {
+				a.wsum += v * s
+				a.w += s
+			}
+		}
+	}
+	out := make([]queries.PromResult, 0, len(order))
+	for _, k := range order {
+		a := byKey[k]
+		if a.n == 0 {
+			continue
+		}
+		var v float64
+		switch reduce(a.m) {
+		case "sum":
+			v = a.sum
+		case "min":
+			v = a.lo
+		case "avg":
+			v = a.sum / float64(a.n)
+			if a.w > 0 {
+				v = a.wsum / a.w
+			}
+		case "last":
+			v = a.last
+		default:
+			v = a.hi
+		}
+		out = append(out, queries.PromResult{Metric: a.m, Value: queries.NewPromValue(float64(at.Unix()), strconv.FormatFloat(v, 'g', -1, 64))})
 	}
 	return out
+}
+
+// statReducer reads a series' reduction from the leg it answers (the label that tags it).
+func statReducer(label string, by func(key string) string) func(m map[string]string) string {
+	return func(m map[string]string) string { return by(m[label]) }
+}
+
+// dbReducer is how a window number of the fleet's legs reduces over the steps.
+func dbReducer(key string) string {
+	switch key {
+	case "threads_running_avg", "cpu":
+		return "avg"
+	case "frag", "keys", "uptime", "db_size", "in_recovery", "version", "db_keys", "db_expiring", "db_ttl":
+		return "last"
+	}
+	if strings.HasPrefix(key, "cmd_") {
+		return "sum"
+	}
+	return dbAggregate(key)
 }
 
 // sharedInstant runs an instant query through the page-load memo (spanMetricsAnswers), so the
@@ -751,6 +944,7 @@ type dbFleetSnapshot struct {
 	buckets    []smBucket
 	envs       envTopology
 	window     map[string][]queries.PromResult // kind → the window query's series
+	upNow      []queries.PromResult            // up_now_<kind> at the window's end
 	series     []queries.PromResult
 	incomplete []string
 }
@@ -771,9 +965,9 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		to = now
 	}
 	snap := dbFleetSnapshot{plan: dbFleetPlan(caps, from, to), window: map[string][]queries.PromResult{}}
-	snap.buckets = dbWholeBuckets(snap.plan)
-	w := promWindow(from, to)
-	sub := fmt.Sprintf("%ds", int64(max(time.Minute, snap.plan.step)/time.Second))
+	snap.buckets = snap.plan.buckets()
+	anchored := caps.SpanMetrics.Anchored
+	sub := dbPeakResolution(from, to)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	fail := func(what string, err error) {
@@ -782,7 +976,7 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		snap.incomplete = append(snap.incomplete, what)
 		mu.Unlock()
 	}
-	wg.Add(6)
+	wg.Add(7)
 	go func() {
 		defer wg.Done()
 		f, err := dbDiscover(ctx, prom, from, to)
@@ -800,17 +994,26 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		}
 		snap.envs = a.parseEnvTopology(res)
 	}()
+	go func() {
+		defer wg.Done()
+		res, err := sharedInstant(ctx, prom, dbLegs(upNowExprs()), to)
+		if err != nil {
+			fail("servers", err)
+			return
+		}
+		snap.upNow = res
+	}()
 	for _, k := range []struct {
-		kind  string
-		exprs []statExpr
+		kind string
+		legs func(w string) []statExpr
 	}{
-		{"mysql", mysqlWindowExprs("", w)},
-		{"redis", redisWindowExprs("", w)},
-		{"postgres", postgresWindowExprs("", w, sub)},
+		{"mysql", func(w string) []statExpr { return mysqlWindowExprs("", w, anchored) }},
+		{"redis", func(w string) []statExpr { return redisWindowExprs("", w, anchored) }},
+		{"postgres", func(w string) []statExpr { return postgresWindowExprs("", w, sub, anchored) }},
 	} {
 		go func() {
 			defer wg.Done()
-			res, err := sharedInstant(ctx, prom, dbLegs(k.exprs), to)
+			res, err := dbWindowQuery(ctx, prom, func(w string) string { return dbLegs(k.legs(w)) }, statReducer(dbStatLabel, dbReducer), caps, from, to)
 			if err != nil {
 				fail(k.kind, err)
 				return
@@ -822,7 +1025,7 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 	}
 	go func() {
 		defer wg.Done()
-		res, err := sharedRange(ctx, prom, dbLegs(fleetRangeExprs(snap.plan.step, snap.plan.anchored)), snap.plan)
+		res, err := planSeries(ctx, prom, func(rng time.Duration) string { return dbLegs(fleetRangeExprs(rng, snap.plan.anchored)) }, snap.plan)
 		if err != nil {
 			fail("series", err)
 			return
@@ -914,6 +1117,19 @@ func (snap dbFleetSnapshot) accumulate() map[*dbServer]*serverAcc {
 			}
 			combine(a.vals[member], key, v)
 		}
+	}
+	for _, r := range snap.upNow {
+		kind := strings.TrimPrefix(r.Metric[dbStatLabel], "up_now_")
+		s, member := snap.fleet.locate(kind, r.Metric)
+		v := r.Value.Float()
+		if s == nil || math.IsNaN(v) {
+			continue
+		}
+		a := acc(s)
+		if a.vals[member] == nil {
+			a.vals[member] = map[string]float64{}
+		}
+		combine(a.vals[member], "up_now", v)
 	}
 	index := map[int64]int{}
 	for i, b := range snap.buckets {
@@ -1025,7 +1241,6 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 	if a == nil {
 		a = newServerAcc(s)
 	}
-	last := len(snap.buckets) - 1
 	anyUp := false
 	for _, m := range s.members {
 		dm := DBMember{Name: m.name, Instances: append([]string(nil), m.instances...)}
@@ -1034,10 +1249,11 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 		for i := len(ups) - 1; i >= 0; i-- {
 			if ups[i] != nil {
 				dm.LastSeenMs = snap.buckets[i].endMs
-				dm.Up = i == last && *ups[i] >= 1
 				break
 			}
 		}
+		up, reporting := a.vals[m.name]["up_now"]
+		dm.Up, dm.Reporting = reporting && up >= 1, reporting
 		if roles := a.role[m.name]; roles != nil {
 			for i := len(roles) - 1; i >= 0; i-- {
 				if roles[i] != "" {
@@ -1110,7 +1326,7 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 	if row.Stats == nil {
 		row.Stats = []ServerStat{}
 	}
-	row.States = fleetStates(s.kind, vals, a.vals, row, snap.buckets)
+	row.States = fleetStates(s.kind, vals, a.vals, row)
 	return row
 }
 
@@ -1184,10 +1400,10 @@ func throughputSteps(kind string, a *serverAcc, members []*dbServerMember, n int
 
 // fleetStates are a server's conditions, worst first. vals are the server's numbers, byMember
 // each member's. Pure.
-func fleetStates(kind string, vals map[string]float64, byMember map[string]map[string]float64, row DBServerRow, buckets []smBucket) []DBState {
+func fleetStates(kind string, vals map[string]float64, byMember map[string]map[string]float64, row DBServerRow) []DBState {
 	var out []DBState
 	add := func(kind, sev, detail string) { out = append(out, DBState{Kind: kind, Severity: sev, Detail: detail}) }
-	availabilityStates(row, vals, buckets, add)
+	availabilityStates(row, vals, add)
 
 	// Near max connections: the member closest to its limit.
 	var ratio float64
@@ -1213,16 +1429,16 @@ func fleetStates(kind string, vals map[string]float64, byMember map[string]map[s
 	return out
 }
 
-// availabilityStates: down when every member's last step says the exporter cannot reach the
-// database, not reporting when no member reported in the last step.
-func availabilityStates(row DBServerRow, vals map[string]float64, buckets []smBucket, add func(kind, sev, detail string)) {
+// availabilityStates: down when every member's exporter says it cannot reach the database at
+// the window's end, not reporting when no member reported then.
+func availabilityStates(row DBServerRow, vals map[string]float64, add func(kind, sev, detail string)) {
 	var down, silent, upCount int
 	var lastSeen int64
 	for _, m := range row.Members {
 		switch {
 		case m.Up:
 			upCount++
-		case len(buckets) > 0 && m.LastSeenMs == buckets[len(buckets)-1].endMs:
+		case m.Reporting:
 			down++
 		default:
 			silent++

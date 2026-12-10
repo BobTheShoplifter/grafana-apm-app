@@ -360,7 +360,9 @@ function DatabaseServer() {
                         {m.name}
                       </td>
                       <td>{m.role ?? '–'}</td>
-                      <td className={m.up ? undefined : styles.errorCell}>{m.up ? 'up' : 'not up at the end'}</td>
+                      <td className={m.up ? undefined : styles.errorCell}>
+                        {m.up ? 'up' : m.reporting ? 'down at the end' : 'not reporting at the end'}
+                      </td>
                       <td className={styles.numCell}>
                         {m.lastSeenMs ? dateTimeFormat(m.lastSeenMs, { format: 'MMM DD HH:mm' }) : '–'}
                       </td>
