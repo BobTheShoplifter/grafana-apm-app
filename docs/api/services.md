@@ -248,6 +248,67 @@ curl -s ".../services/teamsykmelding/syk-dig-backend/runtime?from=1783176000&to=
 
 ---
 
+## `GET /namespaces/{namespace}/weekly-report` (experimental)
+
+What got worse or better for a namespace's services this week against the week
+before, like an APM tool's weekly digest. `GET /services/{namespace}/{service}/weekly-report`
+is the same report for one service.
+
+Per service: requests, error rate, p95 and p99 over the last 7 full days (UTC)
+against the 7 days before, from span metrics (every request, not a sample),
+flagged with the same rules as the Backend tab's change flags; the endpoints
+that regressed most (five per service, ten for the namespace); deploys
+(versions that started serving); the error budget used against an SLO target;
+and, on request, error types new this week (from the traces). Services come
+most important regression first; `state` is `regressed`, `new`, `improved`,
+`steady` or `quiet` (under 100 requests).
+
+### Parameters
+
+| Param | Default | Meaning |
+| --- | --- | --- |
+| `period` | `week` | `week`, or `24h`: the last 24 hours against the same hours a week earlier. |
+| `week` | yesterday | The week's last day, `YYYY-MM-DD` (UTC). A later day reads as yesterday. |
+| `environment` | all | One or more comma-separated environments. |
+| `slo` | `0.999` | `0.99`, `0.995`, `0.999` or `0.9999`: the target the error budgets are read against. |
+| `latency` | | `skip` leaves out the latency buckets: no p95, p99 or latency flags. |
+| `errors` | | `include` adds the error types new this period. |
+| `tracesUid` | configured | The traces datasource for the error types. |
+| `format` | `json` | `markdown`: the whole report, new error types included, as compact Markdown (lists, no tables), for a chat message or an email. |
+
+### Cost and caching
+
+A namespace is two day-step range queries over the 14 days, summed by service
+here, whatever the number of services. The query text does not depend on the
+week, so the metrics store's results cache answers every day it has read
+before, for any report that covers it; only a day nobody has read yet costs a
+read of its raw series. New error types are one TraceQL metrics query per UTC
+day (Tempo takes at most 168 hours per query), kept once the day is over. A
+finished week's report is kept for a day; a partial one (`incomplete`) is not
+kept. Slowest database queries are not in the report: they need one TraceQL
+query per service over the whole week.
+
+### Example
+
+```bash
+curl -s ".../namespaces/shop/weekly-report?environment=prod&format=markdown"
+```
+
+```markdown
+## Weekly report: shop
+Week 2026-11-26 to 2026-12-02 (UTC) vs the week before · environment prod
+
+**6 services** · 1 regressed · 1 improved · 3 steady · 1 quiet · 2 deploys
+
+### Regressed
+- **orders**: [critical] p95 is 3.2× last week
+  - 120k requests (+20%), errors 0.4%, p95 820ms (was 260ms), p99 2.00s (was 900ms)
+  - Endpoints: `POST /orders` p95 1.20s (was 300ms)
+  - 2 deploys (v2, v1)
+```
+
+---
+
 ## Other experimental endpoints
 
 These are registered and usable but lightly documented here; treat their shapes

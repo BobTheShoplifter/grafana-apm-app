@@ -620,6 +620,20 @@ func detectChanges(in changeInputs) changeOutcome {
 		flags = append(flags, f)
 	}
 
+	sortChangeFlags(flags)
+	if len(flags) > changeMaxFlags {
+		flags = flags[:changeMaxFlags]
+	}
+	if flags == nil {
+		flags = []ChangeFlag{}
+	}
+	out.flags = flags
+	return out
+}
+
+// sortChangeFlags puts the most important flag first: the most severe, the service's own before
+// an endpoint's, then the biggest change.
+func sortChangeFlags(flags []ChangeFlag) {
 	sort.SliceStable(flags, func(i, j int) bool {
 		ri, rj := severityRank(flags[i].Severity), severityRank(flags[j].Severity)
 		if ri != rj {
@@ -630,14 +644,6 @@ func detectChanges(in changeInputs) changeOutcome {
 		}
 		return flags[i].score > flags[j].score
 	})
-	if len(flags) > changeMaxFlags {
-		flags = flags[:changeMaxFlags]
-	}
-	if flags == nil {
-		flags = []ChangeFlag{}
-	}
-	out.flags = flags
-	return out
 }
 
 func severityRank(s string) int {

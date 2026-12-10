@@ -50,7 +50,59 @@ func changeInvestigationTools() []investigationTool {
 			},
 			run: runDeploymentCompareTool,
 		},
+		{
+			name: "weekly_report",
+			description: "The weekly report for a namespace or one service: each service's requests, error rate, p95 and p99 " +
+				"over 7 full days (UTC) against the 7 days before, from every request (span metrics), flagged with the same " +
+				"rules as what_changed; the endpoints that regressed most; deploys (versions that started serving); error " +
+				"budget used; and error types new that week (traces). The most important regression comes first; quiet " +
+				"services get one line. Good for \"what got worse this week\" across a team's services.",
+			properties: map[string]any{
+				"namespace": map[string]any{"type": "string", "description": "The namespace. Default: the investigated service's namespace."},
+				"service":   map[string]any{"type": "string", "description": "One service instead of the whole namespace."},
+				"week": map[string]any{"type": "string", "description": "The week's last day, YYYY-MM-DD (UTC). Default: " +
+					"yesterday (the last 7 full days). \"24h\" compares the last 24 hours with the same hours a week earlier."},
+			},
+			run: runWeeklyReportTool,
+		},
 	}
+}
+
+func runWeeklyReportTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
+	var args struct {
+		Namespace string `json:"namespace"`
+		Service   string `json:"service"`
+		Week      string `json:"week"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	ns := strings.TrimSpace(args.Namespace)
+	if ns == "" {
+		ns = inv.namespace
+	}
+	svc := strings.TrimSpace(args.Service)
+	if (ns != "" && queries.MustSanitizeLabel(ns) == "") || (svc != "" && queries.MustSanitizeLabel(svc) == "") {
+		return "", errors.New("namespace or service is not a valid name")
+	}
+	if ns == "" && svc == "" {
+		return "", errors.New("pass a namespace or a service")
+	}
+	period, week := "week", strings.TrimSpace(args.Week)
+	if week == "24h" {
+		period, week = "24h", ""
+	}
+	win, err := reportWindowFor(period, week, time.Now())
+	if err != nil {
+		return "", err
+	}
+	ctx, src := inv.changeSources(ctx)
+	if src.prom == nil {
+		return "", errors.New("no metrics datasource is configured")
+	}
+	r := reportRequest{namespace: ns, service: svc, env: inv.env, win: win, latency: true, errorTypes: true, target: reportDefaultSLO}
+	report := inv.app.weeklyReport(ctx, src, inv.headers.Get("X-Grafana-Org-Id"), r)
+	return truncate(renderWeeklyReportMarkdown(report), maxToolResultChars), nil
 }
 
 // changeSources builds the datasources for the change tools with the investigation's auth.

@@ -374,6 +374,35 @@ paths:
         "400":
           description: The step is not a span-metric step, or the window is empty or too long for it.
 
+  /services/{namespace}/{service}/weekly-report:
+    get:
+      tags: [experimental]
+      summary: The weekly report for one service (see /namespaces/{namespace}/weekly-report).
+      description: >-
+        The namespace report narrowed to one service: the same parameters and payload, with one entry in `services`
+        and up to five endpoint regressions and three improvements.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/reportPeriod" }
+        - { $ref: "#/components/parameters/reportWeek" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/reportSlo" }
+        - { $ref: "#/components/parameters/reportLatency" }
+        - { $ref: "#/components/parameters/reportErrors" }
+        - { $ref: "#/components/parameters/reportTracesUid" }
+        - { $ref: "#/components/parameters/reportFormat" }
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WeeklyReport" }
+            text/markdown:
+              schema: { type: string }
+        "400": { description: Invalid period, week, namespace, service or environment. }
+        "503": { description: Metrics datasource not configured. }
+
   /services/{namespace}/{service}/deployments/compare:
     get:
       tags: [experimental]
@@ -1704,6 +1733,46 @@ paths:
               schema: { $ref: "#/components/schemas/ChangesResponse" }
         "400":
           description: Missing namespace, or from is not before to.
+  /namespaces/{namespace}/weekly-report:
+    get:
+      tags: [experimental]
+      summary: What got worse or better for a namespace's services this week against the week before.
+      description: >-
+        Per service: requests, error rate, p95 and p99 over the last 7 full days (UTC; `week` picks another week by its
+        last day) against the 7 days before, or with `period=24h` the last 24 hours against the same hours a week
+        earlier. From span metrics (every request), flagged with the change flags' rules (the /anomalies thresholds),
+        plus the endpoints that regressed most (five per service, ten for the namespace), deploys (versions that
+        started serving), and the error budget used against `slo`. Services come most important regression first;
+        `state` is regressed, new, improved, steady or quiet (under 100 requests). When span metrics cover clearly less
+        of last week than of this one, `compared` is false and nothing is flagged. A namespace is read in two
+        day-step range queries over the 14 days, whatever its number of services; their text does not depend on the
+        week, so the metrics store's results cache answers every day it has read before. `latency=skip` leaves out
+        the latency buckets (no p95, p99 or latency flags), for a first answer while they are read. `errors=include`
+        adds error types new this period (none in the 7 days before it) from the traces, one TraceQL query per UTC
+        day, and says how far back the traces reach (`errorTypes`). `format=markdown` renders the whole report, error
+        types included, as compact Markdown (lists, no tables) for posting elsewhere. A finished week is kept for a
+        day; a partial answer (`incomplete`) is not kept. Slowest database queries are not included: they need one
+        TraceQL query per service over the week.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/reportPeriod" }
+        - { $ref: "#/components/parameters/reportWeek" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/reportSlo" }
+        - { $ref: "#/components/parameters/reportLatency" }
+        - { $ref: "#/components/parameters/reportErrors" }
+        - { $ref: "#/components/parameters/reportTracesUid" }
+        - { $ref: "#/components/parameters/reportFormat" }
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WeeklyReport" }
+            text/markdown:
+              schema: { type: string }
+        "400": { description: Invalid period, week, namespace or environment. }
+        "503": { description: Metrics datasource not configured. }
 
   /alert-templates/{kind}:
     get:
@@ -1826,6 +1895,41 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[a-z0-9:]{1,64}$" }
+    reportPeriod:
+      name: period
+      in: query
+      schema: { type: string, enum: [week, 24h], default: week }
+      description: The last 7 full days (UTC) against the 7 before, or the last 24 hours against the same hours a week earlier.
+    reportWeek:
+      name: week
+      in: query
+      schema: { type: string, format: date, example: "2026-11-29" }
+      description: The week's last day (UTC). Default yesterday; a later day reads as yesterday.
+    reportSlo:
+      name: slo
+      in: query
+      schema: { type: number, enum: [0.99, 0.995, 0.999, 0.9999], default: 0.999 }
+      description: The SLO target the error budgets are read against.
+    reportLatency:
+      name: latency
+      in: query
+      schema: { type: string, enum: [skip] }
+      description: Leave out the latency buckets (no p95, p99 or latency flags).
+    reportErrors:
+      name: errors
+      in: query
+      schema: { type: string, enum: [include] }
+      description: Add the error types new this period, from the traces.
+    reportTracesUid:
+      name: tracesUid
+      in: query
+      schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      description: The traces datasource for the error types. Default the configured one for the environment.
+    reportFormat:
+      name: format
+      in: query
+      schema: { type: string, enum: [json, markdown], default: json }
+      description: markdown renders the whole report, new error types included, as compact Markdown.
 
   responses:
     MissingService:
@@ -1838,6 +1942,125 @@ components:
               error: { type: string, example: "missing or invalid service" }
 
   schemas:
+    WeeklyReport:
+      type: object
+      description: >-
+        A weekly (or last-24-hours) report. Times are unix ms; error rates are %; latencies ms. A percentile at a
+        service's `latencyCapMs` (its histogram's highest finite bucket) is at least that.
+      properties:
+        namespace: { type: string }
+        service: { type: string }
+        environment: { type: string }
+        period: { type: string, enum: [week, 24h] }
+        weekEnding: { type: string, format: date, description: The week's last day (UTC). }
+        from: { type: integer, format: int64 }
+        to: { type: integer, format: int64 }
+        previousFrom: { type: integer, format: int64 }
+        previousTo: { type: integer, format: int64 }
+        sloTarget: { type: number }
+        summary:
+          type: object
+          properties:
+            services: { type: integer }
+            regressed: { type: integer }
+            new: { type: integer }
+            improved: { type: integer }
+            steady: { type: integer }
+            quiet: { type: integer }
+            deploys: { type: integer }
+            newErrorTypes: { type: integer }
+            overBudget: { type: integer }
+        services:
+          type: array
+          description: Most important regression first; quiet services last.
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              namespace: { type: string }
+              state: { type: string, enum: [regressed, new, improved, steady, quiet] }
+              current: { $ref: "#/components/schemas/ReportNumbers" }
+              previous: { $ref: "#/components/schemas/ReportNumbers" }
+              latencyCapMs: { type: number }
+              flags: { type: array, items: { type: object }, description: "Change flags (as /anomalies returns them), most important first." }
+              improvements: { type: array, items: { type: object }, description: The same rules the other way (severity info). }
+              endpoints: { type: array, items: { $ref: "#/components/schemas/ReportEndpoint" } }
+              improvedEndpoints: { type: array, items: { $ref: "#/components/schemas/ReportEndpoint" } }
+              deploys:
+                type: object
+                properties:
+                  count: { type: integer }
+                  known: { type: boolean, description: False when the spans carry no version. }
+                  versions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        version: { type: string }
+                        firstSeen: { type: integer, format: int64 }
+              budget:
+                type: object
+                description: The share of the error budget (1 - target) the failed requests used; 1 is all of it.
+                properties:
+                  target: { type: number }
+                  used: { type: number }
+                  previousUsed: { type: number }
+                  enoughData: { type: boolean, description: At least 1000 requests. }
+                  previousEnoughData: { type: boolean }
+              newErrorTypes:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    service: { type: string }
+                    type: { type: string }
+                    count: { type: number }
+                    firstSeen: { type: integer, format: int64 }
+              note: { type: string }
+        endpoints: { type: array, items: { $ref: "#/components/schemas/ReportEndpoint" }, description: The biggest endpoint regressions of the report. }
+        latencyIncluded: { type: boolean }
+        compared: { type: boolean }
+        coverage: { type: number }
+        previousCoverage: { type: number }
+        errorTypes:
+          type: object
+          description: Present with errors=include or format=markdown.
+          properties:
+            checked: { type: boolean, description: False when the traces do not reach far enough before the period. }
+            historyFrom: { type: integer, format: int64 }
+            total: { type: integer }
+            note: { type: string }
+            failed: { type: boolean }
+            tookMs: { type: integer, format: int64 }
+        notes: { type: array, items: { type: string } }
+        incomplete: { type: array, items: { type: string } }
+        generatedAt: { type: integer, format: int64 }
+    ReportNumbers:
+      type: object
+      properties:
+        requests: { type: number }
+        errors: { type: number }
+        rate: { type: number }
+        errorRate: { type: number }
+        p95Ms: { type: number }
+        p99Ms: { type: number }
+        hasLatency: { type: boolean }
+    ReportEndpoint:
+      type: object
+      properties:
+        service: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [server, consumer] }
+        requests: { type: number }
+        previousRequests: { type: number }
+        errorRate: { type: number }
+        previousErrorRate: { type: number }
+        p95Ms: { type: number }
+        previousP95Ms: { type: number }
+        hasP95: { type: boolean }
+        latencyChanged: { type: boolean }
+        errorsChanged: { type: boolean }
+        significant: { type: boolean, description: Crosses the change flags' endpoint thresholds. }
     EndpointDetail:
       type: object
       description: >-
