@@ -245,8 +245,8 @@ function NoServices({ state }: { state: StatementServicesState }) {
     default:
       return (
         <p className={styles.muted}>
-          No service is matched to this digest with certainty: none of the tied services&apos; statements fits it, or
-          more than one digest fits theirs.
+          No service is matched to this statement with certainty: none of the tied services&apos; statements fits it, or
+          it fits more than one of theirs. A monitoring query from an exporter has no service.
         </p>
       );
   }

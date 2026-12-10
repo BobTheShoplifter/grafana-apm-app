@@ -182,7 +182,11 @@ func TestPGStatementPanels(t *testing.T) {
 	if len(p) != 3 || p[0].Series[0].Values[0] == nil || *p[0].Series[0].Values[0] != 1 || *p[1].Series[0].Values[0] != 50 || *p[2].Series[0].Values[0] != 2 {
 		t.Fatalf("panels %+v", p)
 	}
-	if len(p[1].Series) != 2 {
+	if len(p[1].Series) != 1 {
+		t.Errorf("block I/O all zero (track_io_timing off) draws no line: %+v", p[1].Series)
+	}
+	legs["ioread"] = map[string][]*float64{"": one(0.6)}
+	if p := pgStatementPanels(pgExporterSource, timelineOps{buckets: buckets, legs: legs}); len(p[1].Series) != 2 || *p[1].Series[1].Values[0] != 10 {
 		t.Errorf("block I/O line: %+v", p[1].Series)
 	}
 	c := pgStatementPanels(cnpgSource, timelineOps{buckets: buckets, legs: legs})

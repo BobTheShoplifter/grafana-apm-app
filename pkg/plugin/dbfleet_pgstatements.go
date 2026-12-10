@@ -339,7 +339,13 @@ func pgStatementPanels(src pgSource, t timelineOps) []DBPanel {
 				io[i] = ptr(v)
 			}
 		}
-		timeSeries = withData(append(timeSeries, dbLine("block I/O", perCall(io, 1000)))...)
+		// Postgres counts block I/O time only with track_io_timing on: all zero means not tracked.
+		for _, v := range io {
+			if v != nil && *v > 0 {
+				timeSeries = append(timeSeries, dbLine("block I/O", perCall(io, 1000)))
+				break
+			}
+		}
 	}
 	panels := []DBPanel{
 		{Key: "calls", Title: "Calls", Unit: "ops", Description: "Executions per second, every client of the server.",
