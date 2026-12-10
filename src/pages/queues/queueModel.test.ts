@@ -183,6 +183,8 @@ describe('formatting', () => {
     expect(formatAge(42)).toBe('42s');
     expect(formatAge(200)).toBe('3m 20s');
     expect(formatAge(7500)).toBe('2h 5m');
+    expect(formatAge(259200)).toBe('3d');
+    expect(formatAge(97200)).toBe('1d 3h');
   });
 });
 

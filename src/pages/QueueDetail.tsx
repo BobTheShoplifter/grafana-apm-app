@@ -193,7 +193,7 @@ function QueueDetail() {
               <Stat
                 label="Consumers"
                 value={q.broker ? formatCount(q.broker.consumers) : '–'}
-                bad={!!q.broker && q.broker.consumers === 0 && q.broker.backlog > 0}
+                bad={!!q.broker && q.broker.consumers === 0 && q.broker.backlog > 0 && !q.role}
                 hint={q.broker ? `Most in the window: ${formatCount(q.broker.consumersSeen)}` : 'No broker metrics'}
               />
             </div>
@@ -341,7 +341,9 @@ function QueueDetail() {
                         <td>{b.vhost || '–'}</td>
                         <td className={styles.numCell}>{formatCount(b.ready)}</td>
                         <td className={styles.numCell}>{formatCount(b.unacked)}</td>
-                        <td className={b.consumers === 0 && b.backlog > 0 ? styles.errorCell : styles.numCell}>
+                        <td
+                          className={b.consumers === 0 && b.backlog > 0 && !q.role ? styles.errorCell : styles.numCell}
+                        >
                           {formatCount(b.consumers)}
                         </td>
                         <td className={styles.numCell}>{formatCount(b.consumersSeen)}</td>

@@ -120,14 +120,17 @@ export function BacklogCell({ row }: { row: QueueRow }) {
   );
 }
 
-/** The broker's consumer count: red at 0 while messages wait. */
+/**
+ * The broker's consumer count: red at 0 while messages wait, except on a dead-letter or retry
+ * queue, which usually has no consumer (its own state says what its messages mean).
+ */
 export function ConsumersCell({ row }: { row: QueueRow }) {
   const styles = useStyles2(getStyles);
   const b = row.broker;
   if (!b) {
     return <span className={styles.muted}>–</span>;
   }
-  const starving = b.consumers === 0 && b.backlog > 0;
+  const starving = b.consumers === 0 && b.backlog > 0 && !row.role;
   return (
     <span className={starving ? styles.bad : styles.num} title={`Most in the window: ${formatCount(b.consumersSeen)}`}>
       {formatCount(b.consumers)}

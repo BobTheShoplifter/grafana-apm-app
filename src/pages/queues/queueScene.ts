@@ -124,7 +124,7 @@ export function buildQueueScene(input: QueueSceneInput): EmbeddedScene {
             body: line(
               'rates',
               'Published and processed',
-              'short',
+              'mps',
               'No messages in the window',
               'Messages per second: published by the producers, processed by the consumers, and the processing that failed (span metrics, every message).'
             ),

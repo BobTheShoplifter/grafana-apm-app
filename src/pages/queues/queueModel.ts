@@ -128,7 +128,7 @@ const STATE_LABELS: Record<QueueStateKind, string> = {
   'no-consumers': 'No consumers',
   'backlog-growing': 'Backlog growing',
   errors: 'Errors',
-  'dead-letters': 'Dead letters',
+  'dead-letters': 'Failed messages',
 };
 
 /** A dead-letter or retry queue's role, as its badge reads. */
@@ -191,7 +191,7 @@ export function formatCount(v: number): string {
   return Math.round(v).toLocaleString('en-US');
 }
 
-/** "3m 20s", "2h 5m": how long the oldest message has waited. */
+/** "3m 20s", "2h 5m", "3d 4h": how long the oldest message has waited, or a key's time to live. */
 export function formatAge(sec: number): string {
   if (!isFinite(sec) || sec < 0) {
     return '–';
@@ -204,9 +204,14 @@ export function formatAge(sec: number): string {
     const s = Math.round(sec % 60);
     return s ? `${m}m ${s}s` : `${m}m`;
   }
-  const h = Math.floor(sec / 3600);
-  const m = Math.round((sec % 3600) / 60);
-  return m ? `${h}h ${m}m` : `${h}h`;
+  if (sec < 86400) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.round((sec % 3600) / 60);
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  const d = Math.floor(sec / 86400);
+  const h = Math.round((sec % 86400) / 3600);
+  return h ? `${d}d ${h}h` : `${d}d`;
 }
 
 /** The distinct services of a list, busiest first. */

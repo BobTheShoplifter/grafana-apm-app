@@ -201,7 +201,7 @@ describe('Queues', () => {
     const rows = within(table).getAllByRole('row').slice(1);
     expect(within(rows[0]).getByText('claims.dead-letter')).toBeInTheDocument();
     expect(within(rows[0]).getByText('Dead letter')).toBeInTheDocument();
-    expect(within(rows[0]).getByText('Dead letters')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Failed messages')).toBeInTheDocument();
     expect(within(rows[1]).getByText('Retry')).toBeInTheDocument();
   });
 

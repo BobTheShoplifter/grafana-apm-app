@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
 import { Alert, Combobox, FilterPill, Icon, Input, LoadingPlaceholder, useStyles2, useTheme2 } from '@grafana/ui';
@@ -45,6 +45,9 @@ import {
  * consumers from the broker's own metrics when it exports them; time in queue and which
  * producer feeds a RabbitMQ queue from sampled traces, loaded after the table.
  */
+/** The queuesSystem value for queues without a messaging system. */
+const NO_SYSTEM = '_';
+
 function Queues() {
   const styles = useStyles2(getStyles);
   const theme = useTheme2();
@@ -53,7 +56,10 @@ function Queues() {
   const setUrl = useUrlParams();
   const envFilter = sanitizeParam(searchParams.get('environment') ?? '');
   const search = searchParams.get('queuesQ') ?? '';
-  const systemFilter = searchParams.get('queuesSystem') ?? '';
+  // null: every system. Queues without a messaging system have system '' ("Messaging"), kept
+  // in the URL as "_" since an empty value means no filter.
+  const systemParam = searchParams.get('queuesSystem');
+  const systemFilter = systemParam === null ? null : systemParam === NO_SYSTEM ? '' : systemParam;
   const attentionOnly = searchParams.get('queuesView') === 'attention';
   const { fromMs, toMs } = useTimeRange();
   const configuredEnvs = useConfiguredEnvironments();
@@ -71,11 +77,20 @@ function Queues() {
     [fromMs, toMs, tracesUid, envFilter],
     { skip: !tracesUid || !listSettled }
   );
-  const linksPending = !!tracesUid && !links.data && !links.error;
+  // The trace sample of another environment, traces datasource or window length is not this
+  // list's: while it reloads, its cells wait instead of mixing the old answer into new numbers.
+  // A refresh of the same window keeps showing the previous sample.
+  const linksKey = `${envFilter}|${tracesUid}|${Math.round((toMs - fromMs) / 60_000)}`;
+  const [linksOf, setLinksOf] = useState<{ data: QueueLinksResponse; key: string } | null>(null);
+  if (links.data && !links.stale && linksOf?.data !== links.data) {
+    setLinksOf({ data: links.data, key: linksKey });
+  }
+  const linksData = links.data && linksOf?.data === links.data && linksOf.key === linksKey ? links.data : null;
+  const linksPending = !!tracesUid && !linksData && !links.error;
 
   const rows = useMemo(
-    () => visibleQueueRows(list.data?.queues ?? [], links.data, linksPending),
-    [list.data, links.data, linksPending]
+    () => visibleQueueRows(list.data?.queues ?? [], linksData, linksPending),
+    [list.data, linksData, linksPending]
   );
   const systems = useMemo(() => {
     const counts = new Map<string, number>();
@@ -88,7 +103,7 @@ function Queues() {
 
   const { sortField, sortDir, toggleSort, comparator } = useTableSort<QueueSortField>('attention', 'desc', 'queues');
   const shown = rows
-    .filter((r) => (!systemFilter || r.system === systemFilter) && (!attentionOnly || needsAttention(r)))
+    .filter((r) => (systemFilter === null || r.system === systemFilter) && (!attentionOnly || needsAttention(r)))
     .filter((r) => matchesQueueSearch(r, search))
     .map(sortRow)
     .sort(comparator);
@@ -98,7 +113,7 @@ function Queues() {
 
   const scopeNote = brokerScopeNote(list.data?.brokerScope ?? '', envFilter);
   const linksNote = (() => {
-    const l = links.data;
+    const l = linksData;
     if (!tracesUid) {
       return 'No traces datasource: time in queue and the producers of RabbitMQ queues are not shown.';
     }
@@ -147,15 +162,20 @@ function Queues() {
               placeholder="Environment"
             />
           )}
-          {systems.length > 1 && (
+          {/* Also while a filter is on, so one that matches nothing here can still be cleared. */}
+          {(systems.length > 1 || systemFilter !== null) && (
             <span className={styles.pills}>
-              <FilterPill label="All systems" selected={!systemFilter} onClick={() => setUrl({ queuesSystem: null })} />
+              <FilterPill
+                label="All systems"
+                selected={systemFilter === null}
+                onClick={() => setUrl({ queuesSystem: null })}
+              />
               {systems.map(([s, n]) => (
                 <FilterPill
-                  key={s || '_'}
+                  key={s || NO_SYSTEM}
                   label={`${systemLabel(s)} (${n})`}
                   selected={systemFilter === s}
-                  onClick={() => setUrl({ queuesSystem: systemFilter === s ? null : s })}
+                  onClick={() => setUrl({ queuesSystem: systemFilter === s ? null : s || NO_SYSTEM })}
                 />
               ))}
             </span>
@@ -188,6 +208,13 @@ function Queues() {
         {rows.length > 0 && (
           <div className={list.stale ? styles.dimmed : undefined}>
             <table className={styles.table} data-testid="queues-table">
+              {/* The table lays out fixed: without widths every column got the same share and the
+                  queue names, the one thing to read, were cut. */}
+              <colgroup>
+                <col style={{ width: '22%' }} />
+                <col style={{ width: '15%' }} />
+                <col span={7} />
+              </colgroup>
               <thead>
                 <tr>
                   {header('name', 'Queue')}
