@@ -108,7 +108,7 @@ export function StatementDrawer({
               ))}
             </div>
             <dl className={styles.stats}>
-              <StatItem label="Share of statement time" value={formatShare(s.timeShare)} />
+              <StatItem label="Share of statement time" value={formatShare(s.timeShare || listed?.timeShare || 0)} />
               <StatItem label="Calls" value={formatCount(s.calls)} />
               <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
               <StatItem label="Rows examined / call" value={formatCount(s.rowsExaminedPerCall)} />

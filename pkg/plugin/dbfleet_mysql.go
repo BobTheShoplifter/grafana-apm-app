@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
@@ -107,7 +108,7 @@ type DBStatementDetailResponse struct {
 	Statement *DBStatementRow `json:"statement,omitempty"`
 	Timeline  DBTimeline      `json:"timeline"`
 	Note      string          `json:"note,omitempty"`
-	// Incomplete names what did not answer: "statement", "series".
+	// Incomplete names what did not answer: "statement", "series", "share" (the server total).
 	Incomplete []string `json:"incomplete,omitempty"`
 }
 
@@ -456,6 +457,26 @@ func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) 
 	})
 }
 
+// statementTimeTotalQuery reads the time of every statement digest a server reported over w
+// (the window or one step of it): what a statement's share of statement time is measured
+// against, as in the Top statements table.
+func statementTimeTotalQuery(serverSel, w string, anchored bool) string {
+	return "sum(" + windowFn("increase", "mysql_perf_schema_events_statements_seconds_total", "{"+serverSel+`, digest!=""}`, w, anchored) + ")"
+}
+
+// statementTimeShare is a statement's part (0..1) of its server's statement time over the
+// window (statementTimeTotalQuery's answer), 0 when that is unknown. Pure.
+func statementTimeShare(totalMs float64, total []queries.PromResult) float64 {
+	if len(total) == 0 {
+		return 0
+	}
+	secs := finite(total[0].Value.Float())
+	if secs <= 0 {
+		return 0
+	}
+	return roundTo(math.Min(1, totalMs/1000/secs), 4)
+}
+
 // statementRangeExprs read one digest per step.
 func statementRangeExprs(sel string, step time.Duration, anchored bool) []statExpr {
 	inc := rangeSel(step, anchored)
@@ -515,21 +536,32 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 		resp.Timeline.Times = append(resp.Timeline.Times, b.startMs)
 		resp.Timeline.Seconds = append(resp.Timeline.Seconds, float64(b.endMs-b.startMs)/1000)
 	}
-	var winRes, rangeRes []queries.PromResult
-	var winErr, rangeErr error
-	done := make(chan struct{})
+	var winRes, rangeRes, totalRes []queries.PromResult
+	var winErr, rangeErr, totalErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		defer close(done)
+		defer wg.Done()
 		rangeRes, rangeErr = planSeries(ctx, prom, func(rng time.Duration) string { return dbLegs(statementRangeExprs(sel, rng, plan.anchored)) }, plan)
 	}()
+	go func() {
+		defer wg.Done()
+		totalRes, totalErr = dbWindowQuery(ctx, prom, func(w string) string { return statementTimeTotalQuery(s.target.selector, w, plan.anchored) }, sumAll, caps, from, to)
+	}()
 	winRes, winErr = dbWindowQuery(ctx, prom, func(w string) string { return statementsQuery(sel, w, plan.anchored) }, sumAll, caps, from, to)
-	<-done
+	wg.Wait()
 	if winErr != nil {
 		logger.Warn("statement query failed", "error", winErr)
 		resp.Incomplete = append(resp.Incomplete, "statement")
 	} else if st := buildStatements(winRes, 1); len(st.Statements) > 0 {
 		resp.Found = true
 		resp.Statement = &st.Statements[0]
+		// buildStatements measured the digest against itself; its share is of the server's time.
+		resp.Statement.TimeShare = statementTimeShare(resp.Statement.TotalTimeMs, totalRes)
+		if totalErr != nil {
+			logger.Warn("statement time total query failed", "error", totalErr)
+			resp.Incomplete = append(resp.Incomplete, "share")
+		}
 	} else {
 		resp.Note = "The server did not run this statement in the window (or the exporter no longer reports it)."
 	}

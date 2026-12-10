@@ -542,6 +542,22 @@ func TestPlanSeriesCoversThePartialEnds(t *testing.T) {
 	}
 }
 
+// The statement drawer reads one digest, so its share of statement time is measured against
+// the server's time over every digest, as the Top statements table's is.
+func TestStatementTimeShareIsOfTheServersTime(t *testing.T) {
+	q := statementTimeTotalQuery(`instance="db:9104"`, "3600s", true)
+	if want := `sum(increase(mysql_perf_schema_events_statements_seconds_total{instance="db:9104", digest!=""}[3600s] anchored))`; q != want {
+		t.Errorf("query:\n%s\nwant\n%s", q, want)
+	}
+	total := []queries.PromResult{{Metric: map[string]string{}, Value: queries.NewPromValue(1, "50")}}
+	if got := statementTimeShare(950, total); got != 0.019 {
+		t.Errorf("share = %v, want 0.019", got)
+	}
+	if got := statementTimeShare(950, nil); got != 0 {
+		t.Errorf("unknown total: share = %v, want 0", got)
+	}
+}
+
 func TestReduceWindow(t *testing.T) {
 	buckets := []smBucket{{0, 60_000}, {60_000, 180_000}}
 	pts := func(a, b string) []queries.PromValue {
