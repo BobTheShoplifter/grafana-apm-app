@@ -66,14 +66,60 @@ type QueueDetailResponse struct {
 	// exchange was seen routing to.
 	RoutingKeys []string `json:"routingKeys,omitempty"`
 	RoutesTo    []string `json:"routesTo,omitempty"`
-	Note        string   `json:"note,omitempty"`
-	Incomplete  []string `json:"incomplete,omitempty"`
+	// Related are the queues this one is tied to by name: its dead-letter and retry queues, or
+	// for one of those the queue it serves and its other helpers.
+	Related    []QueueRelated `json:"related,omitempty"`
+	Note       string         `json:"note,omitempty"`
+	Incomplete []string       `json:"incomplete,omitempty"`
 }
 
 func (r QueueDetailResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
-// parseQueueRef reads a queue's path: its messaging system ("_" for none) and name, and the
-// kind from ?kind= (exchange, else queue). ok is false for a missing or odd name.
+// QueueRelated is a queue tied to another by name, with what the detail page shows of it.
+type QueueRelated struct {
+	Name string `json:"name"`
+	// Role is "" for the queue the others serve, else "dead-letter" or "retry".
+	Role    string       `json:"role,omitempty"`
+	Backlog *float64     `json:"backlog,omitempty"`
+	States  []QueueState `json:"states"`
+}
+
+// relatedQueues are the queues of the same system tied to row by name: the queue it serves and
+// that queue's dead-letter and retry queues, row itself left out. The served queue comes first.
+// Pure, for tests.
+func relatedQueues(rows []QueueRow, row QueueRow) []QueueRelated {
+	if row.Kind != queueKindQueue {
+		return nil
+	}
+	base := row.Name
+	if row.Source != "" {
+		base = row.Source
+	}
+	var out []QueueRelated
+	for _, r := range rows {
+		if r.Kind != queueKindQueue || r.System != row.System || r.Name == row.Name {
+			continue
+		}
+		if r.Name != base && r.Source != base {
+			continue
+		}
+		rel := QueueRelated{Name: r.Name, Role: r.Role, States: r.States}
+		if r.Broker != nil {
+			backlog := r.Broker.Backlog
+			rel.Backlog = &backlog
+		}
+		out = append(out, rel)
+	}
+	rank := map[string]int{"": 0, queueRoleDeadLetter: 1, queueRoleRetry: 2}
+	sort.SliceStable(out, func(i, j int) bool {
+		if rank[out[i].Role] != rank[out[j].Role] {
+			return rank[out[i].Role] < rank[out[j].Role]
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
 // unescapeQueueSegment reverses the frontend's queueSegment: Grafana decodes %2F before it routes
 // a resource request, so a "/" in a queue name travels as "~2F", and "~" itself as "~7E".
 func unescapeQueueSegment(s string) string {
@@ -99,6 +145,8 @@ func unescapeQueueSegment(s string) string {
 	return b.String()
 }
 
+// parseQueueRef reads a queue's path: its messaging system ("_" for none) and name, and the
+// kind from ?kind= (exchange, else queue). ok is false for a missing or odd name.
 func parseQueueRef(req *http.Request) (queueKey, bool) {
 	system := strings.TrimSpace(req.PathValue("system"))
 	if system == "_" {
@@ -174,6 +222,7 @@ func (a *App) queueDetail(ctx context.Context, prom promQuerier, api *tempoAPI, 
 		}
 	}
 	resp.Queue = row
+	resp.Related = relatedQueues(as.rows, row)
 	resp.Timeline = queueTimeline(as, acc, row, patch, pairs, snap.unit)
 	return resp
 }

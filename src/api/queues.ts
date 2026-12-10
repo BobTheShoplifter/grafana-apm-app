@@ -19,7 +19,9 @@ function timeParams(from: number, to: number): Record<string, string> {
 }
 
 export type QueueKind = 'queue' | 'exchange';
-export type QueueStateKind = 'no-consumers' | 'backlog-growing' | 'errors';
+export type QueueStateKind = 'no-consumers' | 'backlog-growing' | 'errors' | 'dead-letters';
+/** A queue holding another's failed (dead-letter) or delayed (retry) messages, by its name. */
+export type QueueRole = 'dead-letter' | 'retry';
 export type QueueSeverity = 'critical' | 'warning' | 'info';
 
 /** A service publishing to or consuming from a queue. */
@@ -104,6 +106,18 @@ export interface QueueRow {
   broker?: QueueBroker;
   timeInQueue?: QueueTimeInQueue;
   states: QueueState[];
+  role?: QueueRole;
+  /** The queue a dead-letter or retry queue serves. */
+  source?: string;
+}
+
+/** A queue tied to another by name: the one it serves, or its dead-letter and retry queues. */
+export interface QueueRelated {
+  name: string;
+  /** Absent for the queue the others serve. */
+  role?: QueueRole;
+  backlog?: number;
+  states: QueueState[];
 }
 
 export type BrokerScope = '' | 'all' | 'environment' | 'unscoped';
@@ -185,6 +199,7 @@ export interface QueueDetailResponse {
   traces: QueueTraceSample;
   routingKeys?: string[];
   routesTo?: string[];
+  related?: QueueRelated[];
   note?: string;
   incomplete?: string[];
 }

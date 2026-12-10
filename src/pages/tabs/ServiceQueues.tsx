@@ -6,7 +6,7 @@ import { getServiceQueues, QueueRow, ServiceQueuesResponse } from '../../api/que
 import { getTableStyles } from '../../components/SortableTable';
 import { useFetch } from '../../utils/useFetch';
 import { formatMs } from '../endpoint/format';
-import { BacklogCell, ConsumersCell, QueueStatePills, RateCell } from '../queues/QueueParts';
+import { BacklogCell, ConsumersCell, QueueRoleBadge, QueueStatePills, RateCell } from '../queues/QueueParts';
 import { destinationNoun, displayName, queueKey, systemLabel } from '../queues/queueModel';
 
 interface ServiceQueuesProps {
@@ -48,6 +48,7 @@ export function ServiceQueues({ service, namespace, fromMs, toMs, environment, o
       </div>
       <div className={styles.meta}>
         {systemLabel(r.system)} {destinationNoun(r.system, r.kind)}
+        <QueueRoleBadge role={r.role} />
         <QueueStatePills states={r.states} />
       </div>
     </td>

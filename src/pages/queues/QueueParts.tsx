@@ -2,10 +2,10 @@ import React from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Badge, BadgeColor, Icon, Spinner, Tooltip, useStyles2, useTheme2 } from '@grafana/ui';
-import { QueueRow, QueueService, QueueState } from '../../api/queues';
+import { QueueRole, QueueRow, QueueService, QueueState } from '../../api/queues';
 import { Sparkline } from '../../components/Sparkline';
 import { formatMs } from '../endpoint/format';
-import { formatCount, formatPerSecond, serviceNames, stateLabel } from './queueModel';
+import { formatCount, formatPerSecond, roleLabel, serviceNames, stateLabel } from './queueModel';
 
 /** The pieces the Queues list, a queue's page and a service's Queues section share. */
 
@@ -15,11 +15,33 @@ const STATE_COLORS: Record<QueueState['severity'], BadgeColor> = {
   info: 'darkgrey',
 };
 
-const STATE_ICONS: Record<QueueState['kind'], 'users-alt' | 'arrow-up' | 'exclamation-triangle'> = {
+const STATE_ICONS: Record<QueueState['kind'], 'users-alt' | 'arrow-up' | 'exclamation-triangle' | 'envelope'> = {
   'no-consumers': 'users-alt',
   'backlog-growing': 'arrow-up',
   errors: 'exclamation-triangle',
+  'dead-letters': 'envelope',
 };
+
+const ROLE_TOOLTIPS: Record<QueueRole, string> = {
+  'dead-letter':
+    'Holds the messages a consumer gave up on (rejected after its retries, expired or overflowed). Anything here is a message that was never processed.',
+  retry: 'Holds messages waiting out a delay before they go back to their queue. No consumer here is normal.',
+};
+
+/** What a queue is for, when its name says it holds another queue's failed or delayed messages. */
+export function QueueRoleBadge({ role }: { role?: QueueRole }) {
+  if (!role) {
+    return null;
+  }
+  return (
+    <Badge
+      text={roleLabel(role)}
+      color={role === 'dead-letter' ? 'purple' : 'darkgrey'}
+      tooltip={ROLE_TOOLTIPS[role]}
+      data-testid={`queue-role-${role}`}
+    />
+  );
+}
 
 /** The states a queue is in, as pills: red when it needs action now, orange to watch, grey for information. */
 export function QueueStatePills({ states }: { states: QueueState[] }) {

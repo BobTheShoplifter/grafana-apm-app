@@ -177,6 +177,34 @@ describe('Queues', () => {
     expect(mockGetQueues).toHaveBeenCalledTimes(1);
   });
 
+  it('marks dead-letter and retry queues', async () => {
+    mockGetQueues.mockImplementationOnce(() =>
+      Promise.resolve({
+        ...mockList,
+        queues: [
+          row({
+            name: 'claims.dead-letter',
+            role: 'dead-letter',
+            source: 'claims',
+            consumers: [],
+            processed: 0,
+            states: [
+              { kind: 'dead-letters', severity: 'critical', detail: '6 messages the consumer of claims gave up on' },
+            ],
+          }),
+          row({ name: 'claims.retry', role: 'retry', source: 'claims', states: [] }),
+        ],
+      })
+    );
+    renderQueues();
+    const table = await screen.findByTestId('queues-table');
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(within(rows[0]).getByText('claims.dead-letter')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Dead letter')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Dead letters')).toBeInTheDocument();
+    expect(within(rows[1]).getByText('Retry')).toBeInTheDocument();
+  });
+
   it('applies the trace sample: time in queue, producers, folded exchange', async () => {
     renderQueues();
     await screen.findByTestId('queues-table');

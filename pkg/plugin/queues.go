@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -94,6 +95,8 @@ const (
 	queueStateNoConsumers    = "no-consumers"
 	queueStateBacklogGrowing = "backlog-growing"
 	queueStateErrors         = "errors"
+	// queueStateDeadLetters: a dead-letter queue holds messages, each one a consumer gave up on.
+	queueStateDeadLetters = "dead-letters"
 )
 
 // QueueTimeInQueue is how long messages waited between being published and a consumer starting
@@ -132,6 +135,10 @@ type QueueRow struct {
 	Broker        *QueueBroker      `json:"broker,omitempty"`
 	TimeInQueue   *QueueTimeInQueue `json:"timeInQueue,omitempty"`
 	States        []QueueState      `json:"states"`
+	// Role is "dead-letter" or "retry" for a queue whose name says it holds another queue's
+	// failed or delayed messages, and Source names that queue. Both empty otherwise.
+	Role   string `json:"role,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 // QueuesResponse is the /queues payload.
@@ -379,6 +386,9 @@ func (a *App) assembleQueues(s queueSnapshot, env string) queueAssembly {
 		r.Consumers = serviceList(q.consumers, q.consHist, secs, s.unit)
 		r.PublishSeries = perSecond(q.publish, buckets)
 		r.ProcessSeries = perSecond(q.process, buckets)
+		if r.Kind == queueKindQueue {
+			r.Role, r.Source = queueRole(r.Name)
+		}
 		r.States = queueStates(r)
 		rows = append(rows, r)
 	}
@@ -441,9 +451,58 @@ func serviceList(set map[string]*QueueService, hists map[string]histogram, secs 
 }
 
 // queueStates are the conditions a row is in, worst first. Pure.
+const (
+	queueRoleDeadLetter = "dead-letter"
+	queueRoleRetry      = "retry"
+)
+
+// A dead-letter or retry queue's name: the queue it serves, then a separator and the role's word
+// (orders.dead-letter, orders_dlq, orders-retry), or the word first (dlq.orders).
+var (
+	reDeadLetterSuffix = regexp.MustCompile(`(?i)^(.+?)[._\-:]+(dead[._\-]?letters?|dlq|dlx|parking[._\-]?lot|parking|poison)$`)
+	reDeadLetterPrefix = regexp.MustCompile(`(?i)^(dead[._\-]?letters?|dlq|dlx)[._\-:]+(.+)$`)
+	reDeadLetterExact  = regexp.MustCompile(`(?i)^(dead[._\-]?letters?|dlq|dlx)$`)
+	reRetrySuffix      = regexp.MustCompile(`(?i)^(.+?)[._\-:]+(retry|retries|retry[._\-]?\d+[smh]?|delayed|delay)$`)
+)
+
+// queueRole reads a queue's role from its name: "dead-letter" or "retry" with the queue it
+// serves, or both empty.
+func queueRole(name string) (role, source string) {
+	if m := reDeadLetterSuffix.FindStringSubmatch(name); m != nil {
+		return queueRoleDeadLetter, m[1]
+	}
+	if m := reDeadLetterPrefix.FindStringSubmatch(name); m != nil {
+		return queueRoleDeadLetter, m[2]
+	}
+	if reDeadLetterExact.MatchString(name) {
+		return queueRoleDeadLetter, ""
+	}
+	if m := reRetrySuffix.FindStringSubmatch(name); m != nil {
+		return queueRoleRetry, m[1]
+	}
+	return "", ""
+}
+
 func queueStates(r QueueRow) []QueueState {
 	states := []QueueState{}
-	if b := r.Broker; b != nil {
+	if b := r.Broker; b != nil && r.Role == queueRoleDeadLetter {
+		// Nobody consumes a dead-letter queue: what matters is whether it holds anything, and
+		// whether more arrived in the window (the consumer is failing now, not once).
+		if b.Backlog > 0 {
+			first, last := seriesEnds(b.BacklogSeries)
+			whose := "a consumer"
+			if r.Source != "" {
+				whose = "the consumer of " + r.Source
+			}
+			st := QueueState{Kind: queueStateDeadLetters, Severity: "warning",
+				Detail: fmt.Sprintf("%s %s gave up on, waiting to be looked at", messagesText(b.Backlog), whose)}
+			if last > first {
+				st.Severity = "critical"
+				st.Detail += fmt.Sprintf("; %s arrived in the window", messagesText(last-first))
+			}
+			states = append(states, st)
+		}
+	} else if b := r.Broker; b != nil {
 		expected := r.Processed > 0
 		var waiting float64
 		var where []string
@@ -468,7 +527,11 @@ func queueStates(r QueueRow) []QueueState {
 			if len(where) > 0 && len(b.Instances) > 1 {
 				st.Detail += " (on " + strings.Join(where, ", ") + ")"
 			}
-			states = append(states, st)
+			// A retry queue has no consumer by design: its messages wait out their delay and go
+			// back to the queue they came from.
+			if r.Role != queueRoleRetry {
+				states = append(states, st)
+			}
 		}
 		if b.Growing {
 			first, last := seriesEnds(b.BacklogSeries)

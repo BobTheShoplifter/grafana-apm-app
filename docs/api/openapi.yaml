@@ -2071,6 +2071,18 @@ paths:
                   traces: { type: object }
                   routingKeys: { type: array, items: { type: string } }
                   routesTo: { type: array, items: { type: string } }
+                  related:
+                    type: array
+                    description: >
+                      Queues tied to this one by name: the queue it serves and that queue's
+                      dead-letter and retry queues. The served queue comes first.
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        role: { type: string, enum: [dead-letter, retry], description: Absent for the served queue. }
+                        backlog: { type: number }
+                        states: { type: array, items: { type: object } }
         "400":
           description: Missing or invalid queue name.
 
@@ -3002,9 +3014,16 @@ components:
           items:
             type: object
             properties:
-              kind: { type: string, enum: [no-consumers, backlog-growing, errors] }
+              kind: { type: string, enum: [no-consumers, backlog-growing, errors, dead-letters] }
               severity: { type: string, enum: [critical, warning, info] }
               detail: { type: string }
+        role:
+          type: string
+          enum: [dead-letter, retry]
+          description: >
+            From the queue's name (orders.dead-letter, orders_dlq, dlq.orders, orders.retry):
+            it holds another queue's failed or delayed messages. Absent otherwise.
+        source: { type: string, description: The queue a dead-letter or retry queue serves. }
     QueueTimeInQueue:
       type: object
       description: From producer/consumer span pairs in sampled traces.

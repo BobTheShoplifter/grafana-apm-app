@@ -1,6 +1,7 @@
 import {
   QueueKind,
   QueueLinkPatch,
+  QueueRole,
   QueueLinksResponse,
   QueueRow,
   QueueService,
@@ -127,7 +128,13 @@ const STATE_LABELS: Record<QueueStateKind, string> = {
   'no-consumers': 'No consumers',
   'backlog-growing': 'Backlog growing',
   errors: 'Errors',
+  'dead-letters': 'Dead letters',
 };
+
+/** A dead-letter or retry queue's role, as its badge reads. */
+export function roleLabel(role: QueueRole): string {
+  return role === 'dead-letter' ? 'Dead letter' : 'Retry';
+}
 
 export function stateLabel(s: QueueState): string {
   return STATE_LABELS[s.kind] ?? s.kind;

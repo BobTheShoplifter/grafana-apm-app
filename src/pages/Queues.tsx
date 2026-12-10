@@ -18,6 +18,7 @@ import { LoadWarnings, PageNote } from './endpoint/Section';
 import {
   BacklogCell,
   ConsumersCell,
+  QueueRoleBadge,
   QueueStatePills,
   RateCell,
   ServiceChips,
@@ -213,6 +214,7 @@ function Queues() {
                       </div>
                       <div className={styles.queueMeta}>
                         {systemLabel(row.system)} {destinationNoun(row.system, row.kind)}
+                        <QueueRoleBadge role={row.role} />
                         <QueueStatePills states={row.states} />
                       </div>
                     </td>

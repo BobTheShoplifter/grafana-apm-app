@@ -29,7 +29,7 @@ import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from '
 import { traceListCaption } from './endpoint/traceSort';
 import { formatMs } from './endpoint/format';
 import { useStableScene } from './endpoint/useStableScene';
-import { QueueStatePills } from './queues/QueueParts';
+import { QueueRoleBadge, QueueStatePills } from './queues/QueueParts';
 import { buildQueueScene, QueueSceneInput, updateQueueScene } from './queues/queueScene';
 import {
   brokerScopeNote,
@@ -40,6 +40,7 @@ import {
   formatPerSecond,
   queuePageParams,
   queuePagePath,
+  roleLabel,
   systemLabel,
 } from './queues/queueModel';
 
@@ -130,6 +131,7 @@ function QueueDetail() {
             {displayName({ name, kind })}
           </h2>
           <Badge text={`${systemLabel(system)} ${noun}`} color="blue" />
+          {q && <QueueRoleBadge role={q.role} />}
           {q && <QueueStatePills states={q.states} />}
         </div>
 
@@ -195,6 +197,61 @@ function QueueDetail() {
                 hint={q.broker ? `Most in the window: ${formatCount(q.broker.consumersSeen)}` : 'No broker metrics'}
               />
             </div>
+
+            {(q.role || (d.related?.length ?? 0) > 0) && (
+              <Section
+                title={q.role ? `${roleLabel(q.role)} queue` : 'Dead-letter and retry queues'}
+                icon="envelope"
+                status={status}
+              >
+                {q.role === 'dead-letter' && (
+                  <p className={styles.note}>
+                    Each message here is one {q.source ? `the consumer of ${q.source}` : 'a consumer'} gave up on:
+                    rejected after its retries, expired or overflowed. None of them was processed, so they want a look
+                    (and fixing or moving back to their queue) rather than to sit here.
+                  </p>
+                )}
+                {q.role === 'retry' && (
+                  <p className={styles.note}>
+                    Messages wait here out a delay, then go back to {q.source || 'their queue'}. No consumer is normal;
+                    a backlog that keeps growing is not.
+                  </p>
+                )}
+                {(d.related?.length ?? 0) > 0 && (
+                  <table className={styles.table} data-testid="queue-related">
+                    <thead>
+                      <tr>
+                        <th>Queue</th>
+                        <th style={{ textAlign: 'right' }}>Backlog</th>
+                        <th>State</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {d.related!.map((r) => (
+                        <tr
+                          key={r.name}
+                          className={styles.clickableRow}
+                          onClick={() =>
+                            appNavigate(
+                              queuePagePath({ system, name: r.name }),
+                              queuePageParams({ kind: 'queue' }, envFilter)
+                            )
+                          }
+                        >
+                          <td>
+                            {r.name} <QueueRoleBadge role={r.role} />
+                          </td>
+                          <td className={styles.numCell}>{r.backlog !== undefined ? formatCount(r.backlog) : '–'}</td>
+                          <td>
+                            <QueueStatePills states={r.states} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Section>
+            )}
 
             {scene && (
               <div className={styles.charts}>

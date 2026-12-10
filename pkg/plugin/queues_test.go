@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -232,14 +233,18 @@ func TestAssembleQueues(t *testing.T) { //nolint:gocyclo // one scenario, many i
 		t.Errorf("kafka row = %+v", k)
 	}
 
-	// Only the broker knows these: consumers gone (critical, growing), a parking queue (info).
+	// Only the broker knows these: consumers gone (critical, growing), and a dead-letter queue
+	// holding messages (warning: each is one a consumer gave up on).
 	inv := rowByName(t, as.rows, "invoices", queueKindQueue)
 	if got := stateKinds(inv); len(got) != 2 || got[0] != "no-consumers:critical" || got[1] != "backlog-growing:warning" {
 		t.Errorf("invoices states = %v", got)
 	}
 	dl := rowByName(t, as.rows, "orders.dead-letter", queueKindQueue)
-	if got := stateKinds(dl); len(got) != 1 || got[0] != "no-consumers:info" {
+	if got := stateKinds(dl); len(got) != 1 || got[0] != "dead-letters:warning" {
 		t.Errorf("dead-letter states = %v", got)
+	}
+	if dl.Role != queueRoleDeadLetter || dl.Source != "orders" {
+		t.Errorf("dead-letter role = %q of %q", dl.Role, dl.Source)
 	}
 	for _, r := range as.rows {
 		if r.Name == "orders.retry" {
@@ -692,3 +697,95 @@ func TestHandleQueues(t *testing.T) {
 }
 
 func qNear(a, b float64) bool { return a-b < 1e-6 && b-a < 1e-6 }
+
+func TestQueueRole(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"periodic_claim_queue.dead-letter": {queueRoleDeadLetter, "periodic_claim_queue"},
+		"orders_dlq":                       {queueRoleDeadLetter, "orders"},
+		"orders.DLX":                       {queueRoleDeadLetter, "orders"},
+		"dlq.orders":                       {queueRoleDeadLetter, "orders"},
+		"payments.parking-lot":             {queueRoleDeadLetter, "payments"},
+		"dead-letter":                      {queueRoleDeadLetter, ""},
+		"slot-import-alea.retry":           {queueRoleRetry, "slot-import-alea"},
+		"emails.retry-5m":                  {queueRoleRetry, "emails"},
+		"orders":                           {"", ""},
+		"retry":                            {"", ""},
+		"/recent-bets":                     {"", ""},
+		"dlqueue":                          {"", ""},
+	} {
+		role, source := queueRole(name)
+		if role != want[0] || source != want[1] {
+			t.Errorf("queueRole(%q) = %q, %q; want %q, %q", name, role, source, want[0], want[1])
+		}
+	}
+}
+
+func TestQueueStatesDeadLetterAndRetry(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	broker := func(backlog float64, series ...float64) *QueueBroker {
+		b := &QueueBroker{Backlog: backlog, Instances: []QueueBrokerInstance{{Backlog: backlog}}}
+		for _, v := range series {
+			b.BacklogSeries = append(b.BacklogSeries, f(v))
+		}
+		return b
+	}
+	kinds := func(states []QueueState) []string {
+		var out []string
+		for _, s := range states {
+			out = append(out, s.Kind+"/"+s.Severity)
+		}
+		return out
+	}
+	dlq := QueueRow{Kind: queueKindQueue, Name: "claims.dead-letter", Role: queueRoleDeadLetter, Source: "claims"}
+
+	dlq.Broker = broker(6, 6, 6)
+	if got := kinds(queueStates(dlq)); !reflect.DeepEqual(got, []string{"dead-letters/warning"}) {
+		t.Errorf("old dead letters: %v", got)
+	}
+	dlq.Broker = broker(9, 6, 9)
+	st := queueStates(dlq)
+	if got := kinds(st); !reflect.DeepEqual(got, []string{"dead-letters/critical"}) || !strings.Contains(st[0].Detail, "3 messages arrived in the window") || !strings.Contains(st[0].Detail, "consumer of claims") {
+		t.Errorf("new dead letters: %v %q", got, st[0].Detail)
+	}
+	dlq.Broker = broker(0, 0, 0)
+	if got := queueStates(dlq); len(got) != 0 {
+		t.Errorf("empty dead-letter queue: %v", kinds(got))
+	}
+
+	retry := QueueRow{Kind: queueKindQueue, Name: "claims.retry", Role: queueRoleRetry, Source: "claims", Broker: broker(4, 4, 4)}
+	if got := queueStates(retry); len(got) != 0 {
+		t.Errorf("a retry queue without consumers is normal: %v", kinds(got))
+	}
+	plain := QueueRow{Kind: queueKindQueue, Name: "claims", Broker: broker(4, 4, 4)}
+	if got := kinds(queueStates(plain)); !reflect.DeepEqual(got, []string{"no-consumers/info"}) {
+		t.Errorf("plain queue: %v", got)
+	}
+}
+
+func TestRelatedQueues(t *testing.T) {
+	backlog := func(v float64) *QueueBroker { return &QueueBroker{Backlog: v} }
+	rows := []QueueRow{
+		{System: "rabbitmq", Kind: queueKindQueue, Name: "claims", Broker: backlog(0)},
+		{System: "rabbitmq", Kind: queueKindQueue, Name: "claims.retry", Role: queueRoleRetry, Source: "claims", Broker: backlog(1)},
+		{System: "rabbitmq", Kind: queueKindQueue, Name: "claims.dead-letter", Role: queueRoleDeadLetter, Source: "claims", Broker: backlog(6)},
+		{System: "rabbitmq", Kind: queueKindQueue, Name: "orders.dead-letter", Role: queueRoleDeadLetter, Source: "orders"},
+		{System: "kafka", Kind: queueKindQueue, Name: "claims.dead-letter", Role: queueRoleDeadLetter, Source: "claims"},
+	}
+	names := func(rel []QueueRelated) []string {
+		var out []string
+		for _, r := range rel {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	if got := names(relatedQueues(rows, rows[0])); !reflect.DeepEqual(got, []string{"claims.dead-letter", "claims.retry"}) {
+		t.Errorf("source queue: %v", got)
+	}
+	got := relatedQueues(rows, rows[2])
+	if !reflect.DeepEqual(names(got), []string{"claims", "claims.retry"}) || got[0].Backlog == nil || *got[0].Backlog != 0 {
+		t.Errorf("dead-letter queue: %v", names(got))
+	}
+	if got := relatedQueues(rows, QueueRow{System: "rabbitmq", Kind: queueKindExchange, Name: "claims"}); got != nil {
+		t.Errorf("an exchange has no related queues: %v", names(got))
+	}
+}
