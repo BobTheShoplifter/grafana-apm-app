@@ -1203,6 +1203,7 @@ paths:
                         target: { type: string }
                         labels: { type: object, additionalProperties: { type: string } }
                         matchedBy: { type: string }
+                        serverId: { type: string, description: "The server's id on the Databases page (/databases/{id})." }
                         up: { type: boolean }
                         stats:
                           type: array
@@ -1658,6 +1659,296 @@ paths:
             application/json:
               schema: { type: object }
 
+  /databases:
+    get:
+      tags: [experimental]
+      summary: >
+        Every database server the exporters report (mysqld_exporter, redis_exporter,
+        CloudNativePG), one row per server: its instances, states (down, not-reporting, busy,
+        locks, replica-lagging, replication-stopped, near-max-connections, evicting,
+        near-max-memory, ambiguous), throughput, the main latency figure, connections against
+        the limit, and the numbers a service's Database tab shows for it. A server's environment
+        is the one environment the services in its exporter's Kubernetes cluster report. Read
+        in one range query and one instant query per exporter family for every server at once.
+        Cached 30s; a partial answer is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: Database servers, the ones needing attention first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  servers: { type: array, items: { $ref: "#/components/schemas/DBServerRow" } }
+                  times: { type: array, items: { type: integer, format: int64 }, description: Step starts (unix ms). }
+                  seconds: { type: array, items: { type: number }, description: Step lengths. }
+                  stepMs: { type: integer, format: int64 }
+                  unknownEnvironment: { type: integer, description: Servers listed although their environment is unknown. }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/ties:
+    get:
+      tags: [experimental]
+      summary: >
+        Which services use which database server. Every service's database calls from span
+        metrics (by server address), each host tied to a server with the Database tab's rules
+        (an address label, an in-cluster name, or for MySQL the statements the server ran),
+        once per place its callers run (Kubernetes cluster, and namespace for a short host
+        name). MySQL statement evidence is read from traces over the last hour of the window.
+        A host that ties to different servers from different places is tied to none.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: The hosts the services call, tied or with the reason they are not.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hosts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        address: { type: string }
+                        system: { type: string }
+                        scope: { type: string }
+                        serverId: { type: string }
+                        matchedBy: { type: string }
+                        reason: { type: string }
+                        services: { type: array, items: { $ref: "#/components/schemas/DBServiceCall" } }
+                  tieFrom: { type: integer, format: int64 }
+                  tieTo: { type: integer, format: int64 }
+                  source: { type: string, enum: [spanmetrics, traces] }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/{id}:
+    get:
+      tags: [experimental]
+      summary: >
+        One database server's page: its row of the list, its charts over the window (one range
+        query in aligned steps), and per kind a Redis server's commands (calls, average, p50 and
+        p99 from the exporter's histograms, on the instances that served as primary) and
+        keyspaces, or a Postgres cluster's databases. found is false when no server with this
+        id reported in the window.
+      parameters:
+        - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The server.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean }
+                  server: { $ref: "#/components/schemas/DBServerRow" }
+                  timeline: { $ref: "#/components/schemas/DBTimeline" }
+                  commands:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        command: { type: string }
+                        calls: { type: number }
+                        rate: { type: number }
+                        avgUs: { type: number }
+                        p50Us: { type: number }
+                        p99Us: { type: number }
+                        failed: { type: number }
+                        share: { type: number }
+                  keyspaces:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        db: { type: string }
+                        keys: { type: number }
+                        expiring: { type: number }
+                        avgTtlSec: { type: number }
+                  databases:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        sizeBytes: { type: number }
+                        commits: { type: number }
+                        rollbacks: { type: number }
+                        deadlocks: { type: number }
+                        cacheHitPct: { type: number }
+                        tempBytes: { type: number }
+                        transactionsPerSec: { type: number }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/{id}/statements:
+    get:
+      tags: [experimental]
+      summary: >
+        A MySQL server's statements from every client (performance_schema digests through
+        mysqld_exporter, the busiest the exporter reports): time share, calls, average time,
+        rows examined per row returned, scans without an index, temporary tables on disk, lock
+        time, errors and flags. Up to 200, by time.
+      parameters:
+        - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: Statements.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statements: { type: array, items: { $ref: "#/components/schemas/DBStatementRow" } }
+                  digests: { type: integer }
+                  totalTimeMs: { type: number }
+                  digestTextLimit: { type: integer }
+                  windowSeconds: { type: integer }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/{id}/statements/services:
+    get:
+      tags: [experimental]
+      summary: >
+        Which services run each of a MySQL server's statements: the statements the tied services
+        sent (traces over the tie hour) matched to the server's digests. A digest gets services
+        only when exactly one digest fits the statement and no other statement fits that digest.
+      parameters:
+        - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Services per digest.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statements:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        schema: { type: string }
+                        digest: { type: string }
+                        services:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              service: { type: string }
+                              namespace: { type: string }
+                              calls: { type: number }
+                              traceQL: { type: string }
+                  matched: { type: integer }
+                  ambiguous: { type: integer }
+                  unmatched: { type: integer }
+                  tieFrom: { type: integer, format: int64 }
+                  tieTo: { type: integer, format: int64 }
+                  hosts: { type: array, items: { type: string } }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/{id}/statement:
+    get:
+      tags: [experimental]
+      summary: One MySQL statement digest over the window and its charts (calls, time per call, rows per call).
+      parameters:
+        - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: schema
+          in: query
+          schema: { type: string, maxLength: 256 }
+        - name: digest
+          in: query
+          required: true
+          schema: { type: string, pattern: "^[0-9a-fA-F]{8,128}$" }
+      responses:
+        "200":
+          description: The statement.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean }
+                  statement: { $ref: "#/components/schemas/DBStatementRow" }
+                  timeline: { $ref: "#/components/schemas/DBTimeline" }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /databases/{id}/tables:
+    get:
+      tags: [experimental]
+      summary: >
+        A MySQL server's hottest tables (table I/O wait time and operations) and, over a window of
+        a day or more, the indexes whose I/O counters did not move and that existed at both ends
+        of the window (never the primary key).
+      parameters:
+        - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: Tables and unused indexes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tables:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        schema: { type: string }
+                        table: { type: string }
+                        waitSeconds: { type: number }
+                        share: { type: number }
+                        fetch: { type: number }
+                        insert: { type: number }
+                        update: { type: number }
+                        delete: { type: number }
+                  unusedIndexes:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        schema: { type: string }
+                        table: { type: string }
+                        index: { type: string }
+                        tableIdle: { type: boolean }
+                  unusedTotal: { type: integer }
+                  unusedNote: { type: string }
+                  windowSeconds: { type: integer }
+                  incomplete: { type: array, items: { type: string } }
+
   /queues:
     get:
       tags: [experimental]
@@ -2020,6 +2311,12 @@ components:
       required: true
       schema: { type: string, pattern: "^[a-zA-Z0-9._\\-/ :@]+$", maxLength: 256 }
       description: Service (app) name.
+    dbServerId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, maxLength: 512 }
+      description: A database server's id from /databases (kind~scope~namespace~name).
     namespaceQuery:
       name: namespace
       in: query
@@ -2091,6 +2388,102 @@ components:
               error: { type: string, example: "missing or invalid service" }
 
   schemas:
+    DBServerRow:
+      type: object
+      properties:
+        id: { type: string, description: "kind~scope~namespace~name" }
+        kind: { type: string, enum: [mysql, redis, postgres] }
+        name: { type: string }
+        namespace: { type: string }
+        scope: { type: string }
+        environment: { type: string }
+        version: { type: string }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              instances: { type: array, items: { type: string } }
+              role: { type: string }
+              up: { type: boolean }
+              lastSeenMs: { type: integer, format: int64 }
+        up: { type: boolean }
+        states:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string }
+              severity: { type: string, enum: [critical, warning, info] }
+              detail: { type: string }
+        throughput: { type: number }
+        throughputUnit: { type: string }
+        throughputSeries: { type: array, items: { type: number, nullable: true } }
+        latencyMs: { type: number }
+        latencyLabel: { type: string }
+        connections: { type: number }
+        maxConnections: { type: number }
+        connectionsLabel: { type: string }
+        stats: { type: array, items: { type: object } }
+        ambiguous: { type: boolean }
+        note: { type: string }
+    DBServiceCall:
+      type: object
+      properties:
+        service: { type: string }
+        namespace: { type: string }
+        environment: { type: string }
+        calls: { type: number }
+        errors: { type: number }
+        rate: { type: number }
+        p95Ms: { type: number }
+    DBTimeline:
+      type: object
+      properties:
+        times: { type: array, items: { type: integer, format: int64 } }
+        seconds: { type: array, items: { type: number } }
+        stepMs: { type: integer, format: int64 }
+        panels:
+          type: array
+          items:
+            type: object
+            properties:
+              key: { type: string }
+              title: { type: string }
+              unit: { type: string }
+              description: { type: string }
+              noValue: { type: string }
+              series:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    values: { type: array, items: { type: number, nullable: true } }
+    DBStatementRow:
+      type: object
+      properties:
+        statement: { type: string, description: The digest text (cut at the exporter's limit when truncated). }
+        schema: { type: string }
+        digest: { type: string }
+        calls: { type: number }
+        avgLatencyMs: { type: number }
+        totalTimeMs: { type: number }
+        timeShare: { type: number }
+        rowsExaminedPerCall: { type: number }
+        rowsSentPerCall: { type: number }
+        rowsAffectedPerCall: { type: number }
+        rowsExaminedPerReturned: { type: number }
+        noIndexShare: { type: number }
+        tmpDiskTables: { type: number }
+        tmpTables: { type: number }
+        sortMergePasses: { type: number }
+        lockTimeMsPerCall: { type: number }
+        cpuTimeMsPerCall: { type: number }
+        errors: { type: number }
+        truncated: { type: boolean }
+        flags: { type: array, items: { type: object, properties: { kind: { type: string }, text: { type: string } } } }
     WeeklyReport:
       type: object
       description: >-

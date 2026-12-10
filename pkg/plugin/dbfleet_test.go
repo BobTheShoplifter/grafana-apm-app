@@ -1,0 +1,496 @@
+package plugin
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
+)
+
+func labelsOf(kv ...string) map[string]string {
+	m := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return m
+}
+
+func withLabels(m map[string]string, kv ...string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = v
+	}
+	for k, v := range labelsOf(kv...) {
+		out[k] = v
+	}
+	return out
+}
+
+// Exporter targets as exporterTargetsQuery returns them.
+var (
+	fxMySQLEastOld = labelsOf("job", "mysql-exporter", "namespace", "monitoring", "cluster", "east", "pod", "mysql-exporter-5d8f7c9b4-abcde", "instance", "10.0.0.1:9104")
+	fxMySQLEastNew = labelsOf("job", "mysql-exporter", "namespace", "monitoring", "cluster", "east", "pod", "mysql-exporter-5d8f7c9b4-fghij", "instance", "10.0.0.9:9104")
+	fxMySQLWest    = labelsOf("job", "mysql-exporter", "namespace", "monitoring", "cluster", "west", "pod", "mysql-exporter-7c9d8b6f5-klmno", "instance", "10.1.0.1:9104")
+	fxRedis0       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-0", "instance", "10.0.0.2:9121", "service", "cache-redis-ha")
+	fxRedis1       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-1", "instance", "10.0.0.3:9121", "service", "cache-redis-ha")
+	fxRedis2       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-2", "instance", "10.0.0.4:9121", "service", "cache-redis-ha")
+	fxProbeA       = labelsOf("job", "redis-probe", "namespace", "monitoring", "cluster", "east", "pod", "redis-probe-6b7c8d9f4-pqrst", "instance", "orders-cache.example.net:6379")
+	fxProbeB       = labelsOf("job", "redis-probe", "namespace", "monitoring", "cluster", "east", "pod", "redis-probe-6b7c8d9f4-pqrst", "instance", "sessions-cache.example.net:6379")
+	fxEdgeRedis    = labelsOf("job", "edge-redis", "cluster", "east", "instance", "10.2.0.1:9121")
+	fxOrdersPG1    = labelsOf("job", "shop/orders-pg", "namespace", "shop", "cluster", "east", "cluster_name", "orders-pg", "pod", "orders-pg-1", "instance", "10.0.1.1:9187", "role", "primary")
+	fxOrdersPG2    = labelsOf("job", "shop/orders-pg", "namespace", "shop", "cluster", "east", "cluster_name", "orders-pg", "pod", "orders-pg-2", "instance", "10.0.1.2:9187", "role", "replica")
+	fxUsersEast    = labelsOf("namespace", "auth", "cluster", "east", "cluster_name", "users-pg", "pod", "users-pg-1", "instance", "10.0.2.1:9187")
+	fxUsersWest    = labelsOf("namespace", "auth", "cluster", "west", "cluster_name", "users-pg", "pod", "users-pg-1", "instance", "10.1.2.1:9187")
+	// No topology: the `cluster` label is the Postgres cluster's own name.
+	fxLegacyA = labelsOf("namespace", "old", "cluster", "legacy-pg", "cluster_name", "legacy-pg", "pod", "legacy-pg-1", "instance", "10.3.0.1:9187")
+	fxLegacyB = labelsOf("namespace", "old", "cluster", "legacy-pg", "cluster_name", "legacy-pg", "pod", "legacy-pg-1", "instance", "10.4.0.1:9187")
+)
+
+func fleetTargetsFixture() []queries.PromResult {
+	tag := func(kind string, m map[string]string) queries.PromResult {
+		return promRes("1", withLabels(m, "apm_db", kind))
+	}
+	return []queries.PromResult{
+		tag("mysql", fxMySQLEastOld), tag("mysql", fxMySQLEastNew), tag("mysql", fxMySQLWest),
+		tag("redis", fxRedis0), tag("redis", fxRedis1), tag("redis", fxRedis2),
+		tag("redis_info", withLabels(fxRedis0, "role", "master")), tag("redis_info", withLabels(fxRedis1, "role", "slave")),
+		tag("redis", fxProbeA), tag("redis", fxProbeB), tag("redis", fxEdgeRedis),
+		tag("postgres", fxOrdersPG1), tag("postgres", fxOrdersPG2), tag("postgres", fxUsersEast), tag("postgres", fxUsersWest),
+		tag("postgres", fxLegacyA), tag("postgres", fxLegacyB),
+	}
+}
+
+func TestPodWorkload(t *testing.T) {
+	for _, c := range []struct{ pod, workload, member string }{
+		{"mysql-exporter-5d8f7c9b4-abcde", "mysql-exporter", "mysql-exporter"},
+		{"cache-redis-ha-server-2", "cache-redis-ha-server", "cache-redis-ha-server-2"},
+		{"node-agent-x7k2p", "node-agent", "node-agent"},
+		{"standalone", "standalone", "standalone"},
+	} {
+		w, m := podWorkload(c.pod)
+		if w != c.workload || m != c.member {
+			t.Errorf("podWorkload(%q) = %q, %q", c.pod, w, m)
+		}
+	}
+}
+
+func TestPgScope(t *testing.T) {
+	if l, v := pgScope(fxOrdersPG1); l != "cluster" || v != "east" {
+		t.Errorf("real cluster label: %s=%s", l, v)
+	}
+	if l, v := pgScope(fxLegacyA); l != "" || v != "" {
+		t.Errorf("CloudNativePG's own cluster label is not a topology: %s=%s", l, v)
+	}
+}
+
+func TestDiscoverServers(t *testing.T) { //nolint:gocyclo // one fixture, many independent assertions
+	f := discoverServers(parseExporterTargets(fleetTargetsFixture()))
+	byID := map[string]*dbServer{}
+	for _, s := range f.servers {
+		byID[s.id] = s
+	}
+	want := []string{
+		"mysql~east~monitoring~mysql-exporter", "mysql~west~monitoring~mysql-exporter",
+		"redis~east~shop~cache-redis",
+		"redis~east~monitoring~redis-probe-orders-cache.example.net:6379", "redis~east~monitoring~redis-probe-sessions-cache.example.net:6379",
+		"redis~east~_~edge-redis-10.2.0.1:9121",
+		"postgres~east~shop~orders-pg", "postgres~east~auth~users-pg", "postgres~west~auth~users-pg", "postgres~_~old~legacy-pg",
+	}
+	if len(f.servers) != len(want) {
+		ids := make([]string, 0, len(f.servers))
+		for _, s := range f.servers {
+			ids = append(ids, s.id)
+		}
+		t.Fatalf("servers = %v", ids)
+	}
+	for _, id := range want {
+		if byID[id] == nil {
+			t.Errorf("missing server %s", id)
+		}
+	}
+	// An exporter pod that restarted is the same member with two addresses.
+	east := byID["mysql~east~monitoring~mysql-exporter"]
+	if len(east.members) != 1 || east.members[0].name != "mysql-exporter" || len(east.members[0].instances) != 2 {
+		t.Errorf("mysql east members: %+v", east.members)
+	}
+	if east.target.selector != `cluster="east", job="mysql-exporter", namespace="monitoring", instance=~"10\\.0\\.0\\.1:9104|10\\.0\\.0\\.9:9104"` {
+		t.Errorf("selector: %s", east.target.selector)
+	}
+	// A replicated Redis: one server, one member per pod.
+	if r := byID["redis~east~shop~cache-redis"]; len(r.members) != 3 || r.members[2].name != "cache-redis-ha-server-2" {
+		t.Errorf("redis members: %+v", r.members)
+	}
+	// A multi-target exporter's targets are servers of their own.
+	if s := byID["redis~east~monitoring~redis-probe-orders-cache.example.net:6379"]; s.target.labels["instance"] != "orders-cache.example.net:6379" {
+		t.Errorf("multi-target labels: %+v", s.target.labels)
+	}
+	// Same-named CloudNativePG clusters in two Kubernetes clusters are two servers; without a
+	// topology label the same pod on two addresses is ambiguous.
+	if byID["postgres~east~auth~users-pg"].ambiguous || byID["postgres~west~auth~users-pg"].ambiguous {
+		t.Error("users-pg is told apart by its cluster label")
+	}
+	if !byID["postgres~_~old~legacy-pg"].ambiguous {
+		t.Error("legacy-pg must be ambiguous")
+	}
+	if s := byID["postgres~east~shop~orders-pg"]; !strings.Contains(s.target.selector, `cluster="east"`) ||
+		s.target.upSelector != `namespace="shop", instance=~"10\\.0\\.1\\.1:9187|10\\.0\\.1\\.2:9187"` {
+		t.Errorf("postgres selectors: %q %q", s.target.selector, s.target.upSelector)
+	}
+	// Series find their server and member; cnpg_collector_up (another cluster label) by pod and address.
+	if s, m := f.locate("mysql", withLabels(fxMySQLEastNew, "apm_s", "queries")); s != east || m != "mysql-exporter" {
+		t.Errorf("locate mysql: %v %q", s, m)
+	}
+	if s, m := f.locate("postgres", withLabels(fxOrdersPG2, "cluster", "orders-pg")); s == nil || s.id != "postgres~east~shop~orders-pg" || m != "orders-pg-2" {
+		t.Errorf("locate postgres: %v %q", s, m)
+	}
+	// A service tab's tied target maps to its server.
+	targets := parseExporterTargets(fleetTargetsFixture())
+	for i := range targets {
+		if targets[i].kind == "redis" && targets[i].labels["instance"] == "10.0.0.3:9121" {
+			if id := f.serverIDOfTarget(&targets[i]); id != "redis~east~shop~cache-redis" {
+				t.Errorf("server id of a redis replica target: %q", id)
+			}
+		}
+	}
+}
+
+func TestServerIDsCollide(t *testing.T) {
+	a := &dbServer{kind: "redis", scope: "east", namespace: "shop", name: "cache", discriminator: "cache-a"}
+	b := &dbServer{kind: "redis", scope: "east", namespace: "shop", name: "cache", discriminator: "cache-b"}
+	serverIDs([]*dbServer{a, b})
+	if a.id != "redis~east~shop~cache~cache-a" || b.id != "redis~east~shop~cache~cache-b" {
+		t.Errorf("ids: %s %s", a.id, b.id)
+	}
+}
+
+// fleetFixture is a snapshot of ten one-minute steps.
+func fleetFixture() dbFleetSnapshot {
+	from := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	plan := planSpanMetrics(from, from.Add(10*time.Minute), true)
+	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan, window: map[string][]queries.PromResult{}}
+	snap.buckets = dbWholeBuckets(plan)
+	a := &App{otelCfg: otelconfig.Default()}
+	a.otelCfg.Labels.DeploymentEnv = "deployment_environment"
+	snap.envs = a.parseEnvTopology([]queries.PromResult{
+		promRes("5", labelsOf("cluster", "east", "deployment_environment", "prod")),
+		promRes("5", labelsOf("cluster", "west", "deployment_environment", "prod-a")),
+		promRes("5", labelsOf("cluster", "west", "deployment_environment", "prod-b")),
+	})
+	w := func(m map[string]string, key, v string) queries.PromResult {
+		return promRes(v, withLabels(m, dbStatLabel, key))
+	}
+	snap.window["mysql"] = []queries.PromResult{
+		w(fxMySQLEastOld, "queries", "30000"), w(fxMySQLEastNew, "queries", "30000"),
+		w(fxMySQLEastNew, "threads_running_avg", "14"), w(fxMySQLEastNew, "threads_running_max", "30"),
+		w(fxMySQLEastNew, "connections_max", "700"), w(fxMySQLEastNew, "max_connections", "800"),
+		w(fxMySQLEastNew, "stmt_secs", "30"), w(fxMySQLEastNew, "stmt_calls", "60000"),
+		w(fxMySQLEastNew, "row_lock_waits", "20"), w(fxMySQLEastNew, "row_lock_time_ms", "8000"),
+		// An idle replication channel on a writable server is not replication.
+		w(fxMySQLEastNew, "replica_io", "0"), w(fxMySQLEastNew, "replica_sql", "0"), w(fxMySQLEastNew, "replica_io_max", "0"), w(fxMySQLEastNew, "read_only", "0"),
+		w(fxMySQLEastNew, "up_min", "1"),
+		promRes("1", withLabels(fxMySQLEastNew, dbStatLabel, "version", "version", "8.4.0")),
+		w(fxMySQLWest, "replica_io", "0"), w(fxMySQLWest, "replica_sql", "1"), w(fxMySQLWest, "replica_io_max", "1"),
+		w(fxMySQLWest, "queries", "600"), w(fxMySQLWest, "up_min", "0"),
+	}
+	snap.window["redis"] = []queries.PromResult{
+		w(fxRedis0, "cpu", "0.8"), w(fxRedis0, "evicted", "5"), w(fxRedis0, "mem_used_max", "950"), w(fxRedis0, "mem_max", "1000"),
+		w(fxRedis0, "clients_max", "10"), w(fxRedis0, "maxclients", "10000"), w(fxRedis1, "clients_max", "3"),
+		w(fxRedis0, "cmd_secs_all", "0.6"), w(fxRedis0, "cmd_calls_all", "6000"), w(fxRedis0, "hits", "90"), w(fxRedis0, "misses", "10"),
+	}
+	snap.window["postgres"] = []queries.PromResult{
+		w(fxOrdersPG1, "backends_max", "95"), w(fxOrdersPG1, "max_connections", "100"), w(fxOrdersPG1, "waiting_max", "2"),
+		w(fxOrdersPG1, "deadlocks", "1"), w(fxOrdersPG1, "max_tx_s", "12"),
+		w(withLabels(fxOrdersPG1, "cluster", "orders-pg"), "up_min", "1"),
+	}
+	steps := func(n int, v func(i int) string) []queries.PromValue {
+		out := make([]queries.PromValue, 0, n)
+		for i := 0; i < n; i++ {
+			if s := v(i); s != "" {
+				out = append(out, queries.NewPromValue(float64(snap.buckets[i].endMs/1000), s))
+			}
+		}
+		return out
+	}
+	n := len(snap.buckets)
+	const1 := func(string) func(int) string { return func(int) string { return "1" } }
+	r := func(m map[string]string, key string, vals []queries.PromValue) queries.PromResult {
+		return queries.PromResult{Metric: withLabels(m, dbStatLabel, key), Values: vals}
+	}
+	snap.series = []queries.PromResult{
+		r(fxMySQLEastOld, "mysql_tp", steps(n, func(i int) string {
+			if i < 5 {
+				return "6000"
+			}
+			return ""
+		})),
+		r(fxMySQLEastNew, "mysql_tp", steps(n, func(i int) string {
+			if i >= 5 {
+				return "6000"
+			}
+			return ""
+		})),
+		r(fxMySQLEastNew, "mysql_up", steps(n, const1(""))),
+		r(fxMySQLWest, "mysql_up", steps(n, func(i int) string {
+			if i == n-1 {
+				return "0"
+			}
+			return "1"
+		})),
+		r(fxRedis0, "redis_tp", steps(n, func(int) string { return "600" })),
+		r(fxRedis1, "redis_tp", steps(n, func(int) string { return "300" })),
+		r(fxRedis2, "redis_tp", steps(n, func(int) string { return "300" })),
+		r(withLabels(fxRedis0, "role", "master"), "redis_role", steps(n, const1(""))),
+		r(withLabels(fxRedis1, "role", "slave"), "redis_role", steps(n, const1(""))),
+		r(withLabels(fxRedis2, "role", "slave"), "redis_role", steps(n, const1(""))),
+		r(fxRedis0, "redis_up", steps(n, const1(""))),
+		r(fxRedis1, "redis_up", steps(n, const1(""))),
+		// The third instance stopped reporting before the last step.
+		r(fxRedis2, "redis_up", steps(n-2, const1(""))),
+		r(withLabels(fxOrdersPG1, "cluster", "orders-pg"), "pg_up", steps(n, const1(""))),
+		r(withLabels(fxOrdersPG2, "cluster", "orders-pg"), "pg_up", steps(n, const1(""))),
+		r(fxOrdersPG1, "pg_tp", steps(n, func(int) string { return "120" })),
+	}
+	return snap
+}
+
+func rowByID(t *testing.T, rows []DBServerRow, id string) DBServerRow {
+	t.Helper()
+	for _, r := range rows {
+		if r.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("no row %s", id)
+	return DBServerRow{}
+}
+
+func stateSet(r DBServerRow) map[string]string {
+	out := map[string]string{}
+	for _, s := range r.States {
+		out[s.Kind] = s.Severity
+	}
+	return out
+}
+
+func TestBuildFleetRows(t *testing.T) { //nolint:gocyclo // one fixture, many independent assertions
+	snap := fleetFixture()
+	rows, unknown := buildFleetRows(snap, "")
+	if unknown != 0 || len(rows) != 10 {
+		t.Fatalf("rows: %d, unknown %d", len(rows), unknown)
+	}
+	east := rowByID(t, rows, "mysql~east~monitoring~mysql-exporter")
+	if east.Environment != "prod" || east.Version != "8.4.0" || !east.Up {
+		t.Errorf("mysql east: %+v", east)
+	}
+	if east.Throughput == nil || *east.Throughput != 100 || east.LatencyMs == nil || *east.LatencyMs != 0.5 {
+		t.Errorf("mysql east figures: tp %v latency %v", east.Throughput, east.LatencyMs)
+	}
+	if east.ThroughputSeries[0] == nil || *east.ThroughputSeries[0] != 100 || *east.ThroughputSeries[9] != 100 {
+		t.Errorf("throughput series across the exporter restart: %v", east.ThroughputSeries)
+	}
+	if st := stateSet(east); st["busy"] != "warning" || st["near-max-connections"] != "warning" || st["locks"] != "warning" || st["replication-stopped"] != "" {
+		t.Errorf("mysql east states: %+v", east.States)
+	}
+	for _, s := range east.Stats {
+		if s.Key == "replication" {
+			t.Errorf("an idle channel on a writable server is not replication: %+v", s)
+		}
+	}
+	west := rowByID(t, rows, "mysql~west~monitoring~mysql-exporter")
+	if west.Environment != "" || west.Up {
+		t.Errorf("mysql west: env %q up %v", west.Environment, west.Up)
+	}
+	if st := stateSet(west); st["down"] != "critical" || st["replication-stopped"] != "critical" {
+		t.Errorf("mysql west states: %+v", west.States)
+	}
+	redis := rowByID(t, rows, "redis~east~shop~cache-redis")
+	if redis.Throughput == nil || *redis.Throughput != 10 {
+		t.Errorf("redis throughput counts the primary only: %v", redis.Throughput)
+	}
+	if st := stateSet(redis); st["busy"] != "warning" || st["evicting"] != "warning" || st["near-max-memory"] != "warning" || st["down"] != "warning" {
+		t.Errorf("redis states: %+v", redis.States)
+	}
+	if redis.Members[0].Role != "primary" || redis.Members[1].Role != "replica" || redis.Members[2].Up {
+		t.Errorf("redis members: %+v", redis.Members)
+	}
+	pg := rowByID(t, rows, "postgres~east~shop~orders-pg")
+	if st := stateSet(pg); st["near-max-connections"] != "critical" || st["locks"] != "warning" {
+		t.Errorf("postgres states: %+v", pg.States)
+	}
+	if pg.LatencyMs == nil || *pg.LatencyMs != 12000 || pg.Throughput == nil || *pg.Throughput != 2 || !pg.Up {
+		t.Errorf("postgres figures: %+v", pg)
+	}
+	legacy := rowByID(t, rows, "postgres~_~old~legacy-pg")
+	if !legacy.Ambiguous || legacy.Throughput != nil || len(legacy.Stats) != 0 || stateSet(legacy)["ambiguous"] != "info" {
+		t.Errorf("an ambiguous server shows no numbers: %+v", legacy)
+	}
+	// Servers that need attention first.
+	if rows[0].ID != "mysql~west~monitoring~mysql-exporter" {
+		t.Errorf("first row: %s", rows[0].ID)
+	}
+	// An environment keeps its servers and the ones of unknown environment.
+	filtered, unknown := buildFleetRows(snap, "prod-a")
+	for _, r := range filtered {
+		if r.Environment == "prod" {
+			t.Errorf("a prod server under prod-a: %s", r.ID)
+		}
+	}
+	if unknown == 0 || len(filtered) != unknown {
+		t.Errorf("filtered %d, unknown %d", len(filtered), unknown)
+	}
+	b, _ := json.Marshal(databasesResponse(snap, ""))
+	if strings.Contains(string(b), `"states":null`) || strings.Contains(string(b), `"members":null`) {
+		t.Errorf("arrays must not be null: %s", b)
+	}
+}
+
+func TestMySQLReplicationStates(t *testing.T) {
+	kinds := func(v map[string]float64) string {
+		var out []string
+		mysqlReplicationStates(v, func(kind, sev, _ string) { out = append(out, kind+":"+sev) })
+		return strings.Join(out, ",")
+	}
+	if got := kinds(map[string]float64{"replica_io": 0, "replica_sql": 0, "replica_io_max": 0, "read_only": 1}); got != "replication-stopped:critical" {
+		t.Errorf("read-only server whose replication never ran: %q", got)
+	}
+	if got := kinds(map[string]float64{"replica_io": 1, "replica_sql": 1, "replica_io_max": 1, "replica_lag_max": 90}); got != "replica-lagging:warning" {
+		t.Errorf("lagging: %q", got)
+	}
+	if got := kinds(map[string]float64{}); got != "" {
+		t.Errorf("no replication: %q", got)
+	}
+}
+
+func TestDetailPanels(t *testing.T) {
+	buckets := []smBucket{{0, 60_000}, {60_000, 120_000}}
+	v := func(xs ...float64) []*float64 {
+		out := make([]*float64, len(xs))
+		for i := range xs {
+			out[i] = ptr(xs[i])
+		}
+		return out
+	}
+	legs := map[string]map[string][]*float64{"cmd_calls": {}, "cmd_p99": {}}
+	for i, c := range []string{"get", "set", "del", "incr", "expire", "hget", "hset", "mget", "sadd", "zadd"} {
+		legs["cmd_calls"][c] = v(float64(600-i*60), float64(600-i*60))
+		legs["cmd_p99"][c] = v(10, 20)
+	}
+	legs["hits"] = map[string][]*float64{"": v(90, 0)}
+	legs["misses"] = map[string][]*float64{"": v(10, 0)}
+	panels := buildDetailPanels("redis", timelineOps{buckets: buckets, legs: legs})
+	cmds := panels[0]
+	if len(cmds.Series) != 9 || cmds.Series[0].Name != "GET" || cmds.Series[8].Name != "other" || *cmds.Series[0].Values[0] != 10 {
+		t.Errorf("commands panel: %+v", cmds.Series)
+	}
+	if lat := panels[1]; len(lat.Series) != 5 {
+		t.Errorf("latency panel keeps the busiest five: %d", len(lat.Series))
+	}
+	if hit := panels[2].Series[0].Values; *hit[0] != 90 || hit[1] != nil {
+		t.Errorf("hit ratio: %v", hit)
+	}
+	mysql := buildDetailPanels("mysql", timelineOps{buckets: buckets, legs: map[string]map[string][]*float64{
+		"replica_io_max": {"": v(0, 0)},
+		"bp_requests":    {"": v(1000, 0)}, "bp_reads": {"": v(10, 0)},
+	}})
+	for _, p := range mysql {
+		if p.Key == "replication" {
+			t.Error("no replication panel when no channel ran")
+		}
+		if p.Key == "buffer_pool" && *p.Series[0].Values[0] != 99 {
+			t.Errorf("buffer pool hit ratio: %v", *p.Series[0].Values[0])
+		}
+	}
+}
+
+func TestRedisCommandsAndPostgresDatabases(t *testing.T) {
+	w := map[string]map[string]float64{
+		"cmd_calls": {"get": 6000, "set": 600}, "cmd_secs": {"get": 0.06, "set": 0.18},
+		"cmd_p50": {"get": 8}, "cmd_p99": {"get": 40}, "cmd_failed": {"set": 2},
+		"db_keys": {"db0": 100, "db1": 5}, "db_expiring": {"db0": 50},
+	}
+	cmds := redisCommands(w, 600)
+	if len(cmds) != 2 || cmds[0].Command != "SET" || cmds[0].Share != 0.75 || cmds[1].AvgUs != 10 || cmds[1].Rate != 10 || cmds[1].P99Us != 40 {
+		t.Errorf("commands: %+v", cmds)
+	}
+	if ks := redisKeyspaces(w); len(ks) != 2 || ks[0].DB != "db0" || ks[0].Expiring != 50 {
+		t.Errorf("keyspaces: %+v", ks)
+	}
+	dbs := postgresDatabases(map[string]map[string]float64{
+		"db_size": {"orders": 2e9, "app": 1e6}, "commits": {"orders": 600}, "rollbacks": {"orders": 6},
+		"blks_hit": {"orders": 99}, "blks_read": {"orders": 1},
+	}, 60)
+	if len(dbs) != 2 || dbs[0].Name != "orders" || dbs[0].Transactions != 10.1 || dbs[0].CacheHitPct != 99 {
+		t.Errorf("databases: %+v", dbs)
+	}
+}
+
+// fleetStore answers the list's and a server page's queries from the fixture.
+func fleetStore(t *testing.T, snap dbFleetSnapshot) *httptest.Server {
+	t.Helper()
+	var detailRange []queries.PromResult
+	for _, s := range snap.series {
+		if s.Metric[dbStatLabel] == "mysql_tp" {
+			m := withLabels(map[string]string{}, dbStatLabel, "queries")
+			detailRange = append(detailRange, queries.PromResult{Metric: m, Values: s.Values})
+		}
+	}
+	return mockPromServer(t, map[string][]queries.PromResult{
+		`"apm_db"`:                              fleetTargetsFixture(),
+		"mysql_global_status_threads_running{}": snap.window["mysql"],
+		"redis_keyspace_hits_total{}":           snap.window["redis"],
+		"cnpg_backends_waiting_total{}":         snap.window["postgres"],
+		`"mysql_tp"`:                            snap.series,
+		"mysql_global_status_queries{cluster=":  detailRange,
+	})
+}
+
+func TestHandleDatabases(t *testing.T) {
+	snap := fleetFixture()
+	srv := fleetStore(t, snap)
+	defer srv.Close()
+	caps := defaultCaps()
+	caps.SpanMetrics.Anchored = true
+	app := newTestApp(t, srv.URL, caps)
+	get := func(path string, v any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s?from=%d&to=%d", path, snap.plan.from.Unix(), snap.plan.to.Unix()), nil)
+		w := httptest.NewRecorder()
+		mux := http.NewServeMux()
+		app.registerRoutes(mux)
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list DatabasesResponse
+	get("/databases", &list)
+	if len(list.Incomplete) > 0 || len(list.Servers) != 10 || len(list.Times) != 10 || list.StepMs != 60_000 {
+		t.Fatalf("list: %+v", list)
+	}
+	east := rowByID(t, list.Servers, "mysql~east~monitoring~mysql-exporter")
+	if east.Throughput == nil || *east.Throughput != 100 {
+		t.Errorf("east: %+v", east)
+	}
+	var d DBServerDetailResponse
+	get("/databases/mysql~east~monitoring~mysql-exporter", &d)
+	if !d.Found || d.Server == nil || d.Server.ID != east.ID || len(d.Timeline.Panels) == 0 {
+		t.Fatalf("detail: %+v", d)
+	}
+	if qps := d.Timeline.Panels[0]; qps.Key != "qps" || len(qps.Series[0].Values) != 10 {
+		t.Errorf("qps panel: %+v", qps)
+	}
+	var missing DBServerDetailResponse
+	get("/databases/mysql~nowhere~x~y", &missing)
+	if missing.Found || missing.Note == "" || missing.Timeline.Panels == nil {
+		t.Errorf("missing: %+v", missing)
+	}
+}

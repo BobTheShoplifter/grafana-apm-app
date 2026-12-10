@@ -100,7 +100,7 @@ func TestTieHosts(t *testing.T) {
 		{System: "postgresql", Address: "users-pg-rw.auth.svc", Calls: 40},
 		{System: "mongodb", Address: "docs.example.net", Calls: 10},
 	}
-	ties := tieHosts(hosts, targets, east, stmts, digests)
+	ties := tieHosts(hosts, targets, east, "", stmts, digests)
 	got := map[string]hostTie{}
 	for _, ti := range ties {
 		got[ti.host.Address] = ti
@@ -128,24 +128,24 @@ func TestTieHosts(t *testing.T) {
 	}
 
 	// Without knowing the service's cluster both MySQL servers ran its statements: no tie.
-	ties = tieHosts(hosts[:1], targets, nil, stmts, digests)
+	ties = tieHosts(hosts[:1], targets, nil, "", stmts, digests)
 	if ties[0].target != nil || !strings.Contains(ties[0].reason, "More than one MySQL server") {
 		t.Errorf("ambiguous mysql: %+v", ties[0])
 	}
 	// A server that ran the statements far less often than the service did is not the one.
 	digests[westMySQL] = digestsFor(5)
-	ties = tieHosts(hosts[:1], targets, nil, stmts, digests)
+	ties = tieHosts(hosts[:1], targets, nil, "", stmts, digests)
 	if ties[0].target == nil || ties[0].target.labels["cluster"] != "east" {
 		t.Errorf("call counts must rule out the quiet server: %+v", ties[0])
 	}
 	// Generic statements alone are no evidence.
-	ties = tieHosts(hosts[:1], targets, east, stmts[3:], digests)
+	ties = tieHosts(hosts[:1], targets, east, "", stmts[3:], digests)
 	if ties[0].target != nil {
 		t.Errorf("COMMIT alone tied a server: %+v", ties[0])
 	}
 	// Two MySQL hosts: statements cannot be told apart by host.
 	two := []DatabaseHost{{System: "mysql", Address: "a.example.net"}, {System: "mysql", Address: "b.example.net"}}
-	for _, ti := range tieHosts(two, targets, east, stmts, digests) {
+	for _, ti := range tieHosts(two, targets, east, "", stmts, digests) {
 		if ti.target != nil || !strings.Contains(ti.reason, "more than one MySQL host") {
 			t.Errorf("two hosts: %+v", ti)
 		}
@@ -277,7 +277,7 @@ func TestQueryDatabaseServers(t *testing.T) {
 	}
 	top := assembleTopQueries(map[string][]tmSeries{"kvCount": {{Labels: map[string]string{"span.db.system.name": "redis", "span.db.operation.name": "GET"}, Value: 1200}}}, `resource.service.name="api"`, 10)
 	targets := parseExporterTargets([]queries.PromResult{promRes("1", map[string]string{"apm_db": "redis", "job": "cache-redis", "instance": "10.0.0.2:9121", "namespace": "shop"})})
-	ties := tieHosts(hosts, targets, nil, nil, nil)
+	ties := tieHosts(hosts, targets, nil, "", nil, nil)
 	if ties[0].target == nil {
 		t.Fatalf("tie: %+v", ties[0])
 	}

@@ -83,6 +83,8 @@ type DatabaseServer struct {
 	Stats     []ServerStat      `json:"stats"`
 	// Commands are a Redis server's numbers for the commands this service sends.
 	Commands []RedisCommandStat `json:"commands,omitempty"`
+	// ServerID is the server's id on the Databases page (/databases/{id}).
+	ServerID string `json:"serverId,omitempty"`
 }
 
 // ServerStat is one number of a server over the window.
@@ -201,6 +203,8 @@ type dbTarget struct {
 	// name appears in more than one Kubernetes cluster.
 	role      string
 	ambiguous bool
+	// upSelector selects a CloudNativePG cluster's cnpg_collector_* series (by address).
+	upSelector string
 }
 
 // dbKind is the exporter family read for a db.system value, "" when none is.
@@ -246,6 +250,7 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 		targets          []dbTarget
 		targetsErr       error
 		topology         map[string]string
+		k8sNs            string
 		mysqlDigestsRaw  []queries.PromResult
 		mysqlDigestsErr  error
 		mysqlDigestsDone = make(chan struct{})
@@ -267,7 +272,7 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 	}()
 	go func() {
 		defer wg.Done()
-		topology = a.serviceTopology(ctx, prom, namespace, service, env, to)
+		topology, k8sNs = a.serviceTopology(ctx, prom, namespace, service, env, to)
 	}()
 	// The digests are read alongside: a MySQL server is tied by them, and the statements need them.
 	go func() {
@@ -295,7 +300,8 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 	}
 
 	stmts := sqlStatementsOf(top, "mysql", "mariadb")
-	ties := tieHosts(hosts, targets, topology, stmts, digestsByTarget)
+	ties := tieHosts(hosts, targets, topology, k8sNs, stmts, digestsByTarget)
+	fleet := discoverServers(targets)
 	for _, t := range ties {
 		if t.target == nil {
 			h := t.host
@@ -320,6 +326,7 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 		go func() {
 			defer swg.Done()
 			srv, err := a.readServer(ctx, prom, t, top, window, to)
+			srv.ServerID = fleet.serverIDOfTarget(t.target)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -439,23 +446,43 @@ func buildDBHosts(counts, p95s []tmSeries) []DatabaseHost {
 	return out
 }
 
-// serviceTopology is where the service runs, from its own runtime metrics' topology labels
-// (empty when they carry none).
-func (a *App) serviceTopology(ctx context.Context, prom *queries.PrometheusClient, namespace, service, env string, at time.Time) map[string]string {
+// serviceTopology is where the service runs, from its own runtime metrics' topology labels,
+// and the Kubernetes namespace its pods run in ("" when not one). Without runtime metrics, the
+// topology is where its environment runs when that is one place (the services that do export
+// runtime metrics say where); empty when unknown.
+func (a *App) serviceTopology(ctx context.Context, prom *queries.PrometheusClient, namespace, service, env string, at time.Time) (map[string]string, string) {
 	filter := a.otelCfg.RuntimeFilter(service, namespace)
-	if env != "" {
-		if strings.Contains(env, ",") {
-			filter += fmt.Sprintf(`, %s=~%s`, a.otelCfg.Labels.DeploymentEnv, promStr(strings.ReplaceAll(env, ",", "|")))
-		} else {
-			filter += fmt.Sprintf(`, %s=%s`, a.otelCfg.Labels.DeploymentEnv, promStr(env))
-		}
+	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, env); m != "" {
+		filter += ", " + m
 	}
-	q := fmt.Sprintf(`count by (%s) ({%s, __name__=~"jvm_.*|nodejs_.*|process_.*|go_.*|python_.*|dotnet_.*"})`, strings.Join(dbTopologyLabels, ", "), filter)
+	nsLabel := a.otelCfg.Runtime.Labels.Namespace
+	q := fmt.Sprintf(`count by (%s, %s) ({%s, __name__=~"%s"})`, strings.Join(dbTopologyLabels, ", "), nsLabel, filter, runtimeMetricNames)
 	res, err := prom.InstantQuery(ctx, q, at)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
-	return topologyOf(res)
+	if len(res) > 0 {
+		k8sNs := ""
+		for _, r := range res {
+			if v := r.Metric[nsLabel]; v != "" && (k8sNs == "" || k8sNs == v) {
+				k8sNs = v
+			} else if v != "" {
+				k8sNs = "\x00"
+			}
+		}
+		if k8sNs == "\x00" {
+			k8sNs = ""
+		}
+		return topologyOf(res), k8sNs
+	}
+	if env == "" || strings.Contains(env, ",") {
+		return nil, ""
+	}
+	q = fmt.Sprintf(`count by (%s) ({%s, __name__=~"%s"})`, strings.Join(dbTopologyLabels, ", "), envMatcher(a.otelCfg.Labels.DeploymentEnv, env), runtimeMetricNames)
+	if res, err = prom.InstantQuery(ctx, q, at); err != nil {
+		return nil, ""
+	}
+	return topologyOf(res), ""
 }
 
 // topologyOf keeps the topology labels that have one value across the results. Pure.
@@ -498,11 +525,14 @@ func sqlStatementsOf(top TopQueriesResponse, systems ...string) []TopQuery {
 // ---------------------------------------------------------------------------
 
 // exporterTargetsQuery lists every exporter target seen in the window, tagged by family.
+// CloudNativePG pods are found by cnpg_collector_collections_total: cnpg_collector_up carries
+// CloudNativePG's own `cluster` label (the Postgres cluster's name), which hides the Kubernetes
+// cluster the other series carry.
 func exporterTargetsQuery(window string) string {
 	return fmt.Sprintf(`label_replace(last_over_time(mysql_up[%[1]s]), "apm_db", "mysql", "", "")`+
 		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
 		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
-		` or label_replace(last_over_time(cnpg_collector_up[%[1]s]), "apm_db", "postgres", "", "")`, window)
+		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`, window)
 }
 
 var (
@@ -555,12 +585,19 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 			if ns == "" || name == "" {
 				continue
 			}
-			k := kind + "\x00" + ns + "\x00" + name
+			scopeLabel, scope := pgScope(m)
+			k := kind + "\x00" + ns + "\x00" + name + "\x00" + scopeLabel + "=" + scope
 			t, ok := byKey[k]
 			if !ok {
 				labels := map[string]string{"namespace": ns, "cluster_name": name}
-				t = &dbTarget{kind: kind, labels: labels, name: ns + "/" + name,
-					selector: fmt.Sprintf(`namespace=%s, pod=~%s`, promStr(ns), promStr(regexp.QuoteMeta(name)+`-[0-9]+`))}
+				sel := fmt.Sprintf(`namespace=%s, pod=~%s`, promStr(ns), promStr(regexp.QuoteMeta(name)+`-[0-9]+`))
+				tname := ns + "/" + name
+				if scope != "" {
+					labels[scopeLabel] = scope
+					sel += ", " + scopeLabel + "=" + promStr(scope)
+					tname += " (" + scope + ")"
+				}
+				t = &dbTarget{kind: kind, labels: labels, name: tname, selector: sel}
 				byKey[k] = t
 				order = append(order, k)
 			}
@@ -575,15 +612,22 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 			t.role = roles[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
 		}
 		if t.kind == "postgres" {
-			// The same pod name on two instances: same-named clusters in several Kubernetes
-			// clusters, which the labels cannot tell apart (CloudNativePG sets its own cluster label).
+			// Without a topology label, the same pod name on two instances may be same-named
+			// clusters in several Kubernetes clusters, which the labels cannot tell apart.
 			seen := map[string]string{}
+			var insts []string
 			for _, p := range pgPods[k] {
-				if inst, ok := seen[p.pod]; ok && inst != p.instance {
+				if inst, ok := seen[p.pod]; ok && inst != p.instance && topoKey(t.labels) == topoKey(nil) {
 					t.ambiguous = true
 				}
 				seen[p.pod] = p.instance
+				if p.instance != "" && !containsString(insts, regexp.QuoteMeta(p.instance)) {
+					insts = append(insts, regexp.QuoteMeta(p.instance))
+				}
 			}
+			// cnpg_collector_* may carry CloudNativePG's own `cluster` label: read them by address.
+			sort.Strings(insts)
+			t.upSelector = fmt.Sprintf(`namespace=%s, instance=~%s`, promStr(t.labels["namespace"]), promStr(strings.Join(insts, "|")))
 		}
 		out = append(out, *t)
 	}
@@ -632,8 +676,10 @@ type hostTie struct {
 	reason string
 }
 
-// tieHosts ties each host the service calls to at most one exporter target. Pure, for tests.
-func tieHosts(hosts []DatabaseHost, targets []dbTarget, topology map[string]string, stmts []TopQuery, digests map[string][]mysqlDigest) []hostTie {
+// tieHosts ties each host the service calls to at most one exporter target. k8sNs is the
+// Kubernetes namespace the service runs in, where a short host name resolves ("" when not
+// known). Pure, for tests.
+func tieHosts(hosts []DatabaseHost, targets []dbTarget, topology map[string]string, k8sNs string, stmts []TopQuery, digests map[string][]mysqlDigest) []hostTie {
 	mysqlHosts := 0
 	for _, h := range hosts {
 		if dbKind(h.System) == "mysql" {
@@ -666,7 +712,9 @@ func tieHosts(hosts []DatabaseHost, targets []dbTarget, topology map[string]stri
 			continue
 		}
 		reach := inReach(cands, topology)
-		if t, how, why := tieByName(h, reach); t != nil {
+		named := h
+		named.Address = qualifyHost(h.Address, k8sNs)
+		if t, how, why := tieByName(named, reach); t != nil {
 			tie.target, tie.how = t, how
 			out = append(out, tie)
 			continue
@@ -721,17 +769,15 @@ func targetCarriesAddress(t *dbTarget, addr string) bool {
 }
 
 // inReach drops targets in another cluster than the service (a topology label on both with
-// different values). CloudNativePG overwrites the cluster label with its own, so its targets
-// are kept and told apart by tieByName.
+// different values). A CloudNativePG target carries a topology only when its series have one
+// besides CloudNativePG's own `cluster` label (pgScope).
 func inReach(cands []*dbTarget, topology map[string]string) []*dbTarget {
 	var out []*dbTarget
 	for _, t := range cands {
 		ok := true
-		if t.kind != "postgres" {
-			for l, v := range topology {
-				if tv := t.labels[l]; tv != "" && tv != v {
-					ok = false
-				}
+		for l, v := range topology {
+			if tv := t.labels[l]; tv != "" && tv != v {
+				ok = false
 			}
 		}
 		if ok {
@@ -741,10 +787,22 @@ func inReach(cands []*dbTarget, topology map[string]string) []*dbTarget {
 	return out
 }
 
+var reK8sName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// qualifyHost turns a short host name, which resolves in the caller's own Kubernetes namespace,
+// into name.namespace; other addresses are kept. Pure.
+func qualifyHost(addr, k8sNs string) string {
+	a := strings.ToLower(strings.TrimSuffix(addr, "."))
+	if k8sNs == "" || !reK8sName.MatchString(a) {
+		return addr
+	}
+	return a + "." + k8sNs
+}
+
 var reK8sHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?)\.([a-z0-9]([a-z0-9-]*[a-z0-9])?)(\.svc(\.[a-z0-9.-]+)?)?$`)
 
 // nameSuffixes are the role suffixes of service and exporter names, stripped before comparing.
-var nameSuffixes = []string{"-headless", "-master", "-primary", "-leader", "-replicas", "-replica", "-rw", "-ro", "-r", "-exporter", "-metrics"}
+var nameSuffixes = []string{"-headless", "-master", "-primary", "-leader", "-replicas", "-replica", "-rw", "-ro", "-r", "-exporter", "-metrics", "-haproxy", "-ha"}
 
 func baseName(s string) string {
 	s = strings.ToLower(s)
@@ -1092,6 +1150,8 @@ func mysqlStatExprs(sel, w string) []statExpr {
 		{"aborted_connects", f(`sum(increase(mysql_global_status_aborted_connects{%s}[%s]))`)},
 		{"replica_io", fmt.Sprintf(`min(min_over_time(mysql_slave_status_replica_io_running{%[1]s}[%[2]s]) or min_over_time(mysql_slave_status_slave_io_running{%[1]s}[%[2]s]))`, sel, w)},
 		{"replica_sql", fmt.Sprintf(`min(min_over_time(mysql_slave_status_replica_sql_running{%[1]s}[%[2]s]) or min_over_time(mysql_slave_status_slave_sql_running{%[1]s}[%[2]s]))`, sel, w)},
+		{"replica_io_max", fmt.Sprintf(`max(max_over_time(mysql_slave_status_replica_io_running{%[1]s}[%[2]s]) or max_over_time(mysql_slave_status_slave_io_running{%[1]s}[%[2]s]))`, sel, w)},
+		{"read_only", f(`max(max_over_time(mysql_global_variables_read_only{%s}[%s]))`)},
 		{"replica_lag_max", fmt.Sprintf(`max(max_over_time(mysql_slave_status_seconds_behind_source{%[1]s}[%[2]s]) or max_over_time(mysql_slave_status_seconds_behind_master{%[1]s}[%[2]s]))`, sel, w)},
 	}
 }
@@ -1126,10 +1186,13 @@ func redisStatExprs(sel, w string, cmds []string) []statExpr {
 	return out
 }
 
-func postgresStatExprs(sel, w, step string) []statExpr {
+func postgresStatExprs(sel, upSel, w, step string) []statExpr {
 	f := func(tmpl string) string { return fmt.Sprintf(tmpl, sel, w) }
+	if upSel == "" {
+		upSel = sel
+	}
 	return []statExpr{
-		{"up", f(`min(min_over_time(cnpg_collector_up{%s}[%s]))`)},
+		{"up", fmt.Sprintf(`min(min_over_time(cnpg_collector_up{%s}[%s]))`, upSel, w)},
 		{"backends_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_total{%s})[%s:%s])`, sel, w, step)},
 		{"waiting_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_waiting_total{%s})[%s:%s])`, sel, w, step)},
 		{"max_tx_s", f(`max(max_over_time(cnpg_backends_max_tx_duration_seconds{%s}[%s]))`)},
@@ -1167,7 +1230,7 @@ func (a *App) readServer(ctx context.Context, prom *queries.PrometheusClient, t 
 	case "postgres":
 		secs, _ := strconv.Atoi(strings.TrimSuffix(window, "s"))
 		step := strconv.Itoa(max(60, secs/200)) + "s"
-		exprs = postgresStatExprs(t.target.selector, window, step)
+		exprs = postgresStatExprs(t.target.selector, t.target.upSelector, window, step)
 	}
 	res, err := prom.InstantQuery(ctx, serverStatsQuery(exprs), at)
 	if err != nil {
@@ -1268,7 +1331,10 @@ func mysqlServerStats(v map[string]float64) []ServerStat {
 	if v["aborted_connects"] > 0 {
 		out = append(out, ServerStat{Key: "aborted_connects", Label: "Failed connection attempts", Value: math.Round(v["aborted_connects"]), Unit: "count", Status: "warn"})
 	}
-	if has(v, "replica_io") || has(v, "replica_sql") {
+	// A replication channel that never ran in the window on a writable server is not
+	// replication (some managed services keep an idle one): it is left out.
+	idle := has(v, "replica_io_max") && v["replica_io_max"] < 1 && v["read_only"] < 1
+	if (has(v, "replica_io") || has(v, "replica_sql")) && !idle {
 		running := v["replica_io"] >= 1 && v["replica_sql"] >= 1
 		s := ServerStat{Key: "replication", Label: "Replication", Unit: "text", Text: "running"}
 		if !running {

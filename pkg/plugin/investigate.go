@@ -608,6 +608,7 @@ How to work:
 - For what changed (against last week, since the latest deploy, new error types, and the deploys, restarts, scaling, node and config changes around a spike) use what_changed, with at set to the spike; to judge one deploy, deployment_compare; for a week's summary of a namespace or service against the week before, weekly_report.
 - For the service's errors grouped by stack trace (first and last seen, new since the latest deploy) use error_groups; for its slowest database statements use database_queries.
 - For message queues (backlog, consumers gone, time in queue, who publishes and who consumes) use queue_detail; without a name it lists the queues and their states.
+- For the database servers themselves (MySQL, Redis, Postgres health, locks, replication, connections, the busiest statements from every client) use database_server; without a server it lists them and their states.
 
 Write the final answer in Markdown with these sections:
 ## Summary
