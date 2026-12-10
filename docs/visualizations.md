@@ -218,6 +218,26 @@ Frontend tab (web vitals, Loki panels), Traces tab, Logs tab.
 
 ---
 
+### Change markers and the "What changed" list (`changeMarkers.ts`, `components/WhatChanged/`)
+
+Vertical markers on a service's time series panels for every kind of change, beside the deploy
+markers: restarts, scaling, Rollout phases, node changes, Kubernetes Warning events, ConfigMap
+edits and Argo CD syncs. Changes of one minute (or one step of a long window) are one marker,
+colored by the likeliest cause; its tooltip lists them. A legend bar above the charts has a
+toggle per kind with its count, shared by every chart and list. Clicking a point on a chart
+("What changed around here") opens the list in a drawer, nearest change first.
+
+**When to use:** any time series of a service where a cause may show as a change (`withDeployMarkers`
+adds both the markers and the click-through).
+
+**When NOT to use:** fleet or namespace charts: a namespace's changes are a list
+(`NamespaceChanges`), since markers from dozens of workloads would hide the data.
+
+**Rules:** markers show the service's own changes and its nodes', never the rest of the
+namespace (the list has those, behind a switch). They load after the panels have their data.
+
+---
+
 ## Page-Level Guidelines
 
 ### Namespace / Team Page

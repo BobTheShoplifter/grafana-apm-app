@@ -603,3 +603,34 @@ func TestChangeEventsHandlers(t *testing.T) {
 		t.Errorf("reversed window: %d", rec.Code)
 	}
 }
+
+func TestDetectChangeSourcesImpliesEventLikeMetrics(t *testing.T) {
+	a := newTimelineApp()
+	k := a.otelCfg.Runtime.Kube
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector", Result: []queries.PromResult{
+			{Metric: map[string]string{"__name__": k.PodInfo}},
+			{Metric: map[string]string{"__name__": a.otelCfg.Runtime.Container.Restarts}},
+		}}})
+	}))
+	t.Cleanup(srv.Close)
+	avail := a.detectChangeSources(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	for _, m := range []string{k.WaitingReason, k.PodDisruptionReason, k.LastTerminatedReason, k.LastTerminatedExitCode} {
+		if !avail.has(m) {
+			t.Errorf("%s exists only while something happens: assumed with its exporter", m)
+		}
+	}
+	if avail.has(a.otelCfg.Runtime.Argo.RolloutPhase) {
+		t.Error("no Argo Rollouts metrics")
+	}
+	report := a.changeSourceReport(avail, nil)
+	for _, s := range report {
+		if s.Kind == changeKindRollout && (s.Available || s.Note == "") {
+			t.Errorf("rollout source = %+v", s)
+		}
+		if s.Kind == changeKindRestart && !s.Available {
+			t.Errorf("restart source = %+v", s)
+		}
+	}
+}

@@ -131,14 +131,19 @@ func (a *App) workloadChangeLegs(t changeTarget, step time.Duration, avail chang
 	restarts := func(earlier bool) string {
 		return fmt.Sprintf("max by (%s) (%s)", byCtr, b.over(dense, c.Restarts, ctr, earlier))
 	}
-	b.add(legRestarts, c.Restarts, `%s - %s > 0`, restarts(false), restarts(true))
+	rose := fmt.Sprintf(`%s - %s > 0`, restarts(false), restarts(true))
+	b.add(legRestarts, c.Restarts, "%s", rose)
 	b.add(legTerminatedAt, k.LastTerminatedTimestamp, `max by (%s) (%s) != max by (%s) (%s)`,
 		byCtr, b.over("max_over_time", k.LastTerminatedTimestamp, ctr, false),
 		byCtr, b.over("max_over_time", k.LastTerminatedTimestamp, ctr, true))
-	b.add(legReason, k.LastTerminatedReason, `max by (%s, %s) (%s > 0)`,
-		byCtr, k.ReasonLabel, b.over("max_over_time", k.LastTerminatedReason, ctr, false))
-	b.add(legExitCode, k.LastTerminatedExitCode, `max by (%s) (%s)`,
-		byCtr, b.over("max_over_time", k.LastTerminatedExitCode, ctr, false))
+	// A container's last termination reason and exit code hold for the rest of its life: read
+	// them only where it restarted.
+	if avail.has(c.Restarts) {
+		b.add(legReason, k.LastTerminatedReason, `max by (%s, %s) (%s > 0) and on (%s) (%s)`,
+			byCtr, k.ReasonLabel, b.over("max_over_time", k.LastTerminatedReason, ctr, false), byCtr, rose)
+		b.add(legExitCode, k.LastTerminatedExitCode, `max by (%s) (%s) and on (%s) (%s)`,
+			byCtr, b.over("max_over_time", k.LastTerminatedExitCode, ctr, false), byCtr, rose)
+	}
 	b.add(legWaiting, k.WaitingReason, "%s", b.entering(byCtr+", "+k.ReasonLabel, k.WaitingReason,
 		fmt.Sprintf(`%s, %s=~"%s"`, ctr, k.ReasonLabel, waitingReasons)))
 	b.add(legDisruption, k.PodDisruptionReason, "%s", b.entering(nsLabel+", pod, "+k.ReasonLabel, k.PodDisruptionReason, pods))

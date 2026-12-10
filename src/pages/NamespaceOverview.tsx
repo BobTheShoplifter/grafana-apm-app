@@ -274,15 +274,6 @@ function NamespaceOverview() {
           {/* Alert rules */}
           {alertsResult && <NamespaceAlerts rules={alertsResult.rules} unavailable={alertsResult.unavailable} />}
 
-          {/* What changed: deploys, scaling, restarts, nodes, events, config */}
-          <NamespaceChanges
-            namespace={decodedNs}
-            fromMs={fromMs}
-            toMs={toMs}
-            environment={envFilters.length === 1 ? envFilters[0] : undefined}
-            ready={!servicesLoading}
-          />
-
           {/* Topology graph */}
           {graphNodes.length > 0 && (
             <div className={styles.section}>
@@ -345,6 +336,15 @@ function NamespaceOverview() {
               onServiceClick={handleServiceClick}
             />
           </div>
+
+          {/* What changed: deploys, scaling, restarts, nodes, events, config */}
+          <NamespaceChanges
+            namespace={decodedNs}
+            fromMs={fromMs}
+            toMs={toMs}
+            environment={envFilters.length === 1 ? envFilters[0] : undefined}
+            ready={!servicesLoading}
+          />
 
           {/* External dependencies */}
           {!depsLoading && depsResult && (

@@ -428,6 +428,7 @@ func (a *App) detectChangeSources(ctx context.Context, prom *queries.PrometheusC
 		for _, r := range res {
 			out[r.Metric["__name__"]] = true
 		}
+		a.impliedChangeMetrics(out)
 		return out, nil
 	})
 	if err != nil {
@@ -439,6 +440,22 @@ func (a *App) detectChangeSources(ctx context.Context, prom *queries.PrometheusC
 		return all
 	}
 	return avail
+}
+
+// impliedChangeMetrics marks the metrics that exist only while something is happening (a
+// container waiting, a pod being evicted, a container that has terminated) as present when their
+// exporter is: probed at one instant they are often absent, and their legs cost nothing when so.
+func (a *App) impliedChangeMetrics(avail changeAvailability) {
+	k := a.otelCfg.Runtime.Kube
+	if avail.has(k.PodInfo) {
+		avail[k.WaitingReason] = true
+		avail[k.PodDisruptionReason] = true
+	}
+	if avail.has(a.otelCfg.Runtime.Container.Restarts) {
+		avail[k.LastTerminatedTimestamp] = true
+		avail[k.LastTerminatedReason] = true
+		avail[k.LastTerminatedExitCode] = true
+	}
 }
 
 // changeSourceReport says, per kind, whether its data exists and what it cannot tell.
@@ -470,14 +487,6 @@ func (a *App) changeSourceReport(avail changeAvailability, stream *k8sEventStrea
 	}
 	for i := range out {
 		switch out[i].Kind {
-		case changeKindRestart:
-			if out[i].Available && !has(k.LastTerminatedExitCode) {
-				out[i].Note = "No exit codes: " + k.LastTerminatedExitCode + " is missing."
-			}
-		case changeKindNode:
-			if out[i].Available && !has(k.PodDisruptionReason) {
-				out[i].Note = "No evictions: " + k.PodDisruptionReason + " is missing."
-			}
 		case changeKindEvent:
 			if stream != nil {
 				out[i].Available = true
