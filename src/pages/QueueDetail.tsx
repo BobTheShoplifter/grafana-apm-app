@@ -5,7 +5,14 @@ import { Alert, Badge, LoadingPlaceholder, RadioButtonGroup, Stack, useStyles2 }
 import { GrafanaTheme2, PageLayoutType, dateTimeFormat } from '@grafana/data';
 import { css } from '@emotion/css';
 import { EndpointTracesResponse } from '../api/client';
-import { getQueueDetail, getQueueTraces, QueueDetailResponse, QueueKind, QueueService } from '../api/queues';
+import {
+  getQueueDetail,
+  getQueueTraces,
+  parseQueueSegment,
+  QueueDetailResponse,
+  QueueKind,
+  QueueService,
+} from '../api/queues';
 import { useTimeRange } from '../utils/timeRange';
 import { sanitizeParam, useAppNavigate } from '../utils/navigation';
 import { useFetch } from '../utils/useFetch';
@@ -43,8 +50,8 @@ import {
  */
 function QueueDetail() {
   const params = useParams<{ system: string; name: string }>();
-  const system = params.system === '_' ? '' : (params.system ?? '');
-  const name = params.name ?? '';
+  const system = params.system === '_' ? '' : parseQueueSegment(params.system ?? '');
+  const name = parseQueueSegment(params.name ?? '');
   const [searchParams] = useSearchParams();
   const kind: QueueKind = searchParams.get('kind') === 'exchange' ? 'exchange' : 'queue';
   const envFilter = sanitizeParam(searchParams.get('environment') ?? '');

@@ -6,6 +6,7 @@ import {
   QueueService,
   QueueState,
   QueueStateKind,
+  queueSegment,
 } from '../../api/queues';
 
 /**
@@ -107,7 +108,7 @@ export function displayName(row: { name: string; kind: QueueKind }): string {
 
 /** The app path of a queue's page; an exchange adds queuePageParams. */
 export function queuePagePath(row: { system: string; name: string }): string {
-  return `queues/${encodeURIComponent(row.system || '_')}/${encodeURIComponent(row.name)}`;
+  return `queues/${queueSegment(row.system || '_')}/${queueSegment(row.name)}`;
 }
 
 /** The query params of a queue's page: its kind when an exchange, and the environment. */

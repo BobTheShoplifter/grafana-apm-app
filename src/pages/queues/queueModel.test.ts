@@ -1,4 +1,4 @@
-import { QueueLinksResponse, QueueRow } from '../../api/queues';
+import { parseQueueSegment, queueSegment, QueueLinksResponse, QueueRow } from '../../api/queues';
 import {
   attentionRank,
   brokerScopeNote,
@@ -133,7 +133,15 @@ describe('queue naming', () => {
   });
 
   it('builds the page path and params', () => {
-    expect(queuePagePath({ system: '', name: 'a/b c' })).toBe('queues/_/a%2Fb%20c');
+    // Grafana decodes %2F before routing, so a slash travels as ~2F (and ~ as ~7E).
+    expect(queuePagePath({ system: '', name: 'a/b c' })).toBe('queues/_/a~2Fb%20c');
+    expect(queuePagePath({ system: 'socket.io', name: '/recent-bets' })).toBe('queues/socket.io/~2Frecent-bets');
+  });
+
+  it('reads back every queue name it writes into a path', () => {
+    for (const name of ['/recent-bets', 'a/b/c', 'x~2Fy', '~', 'orders', 'é ü/ß', '~7E/']) {
+      expect(parseQueueSegment(decodeURIComponent(queueSegment(name)))).toBe(name);
+    }
     expect(queuePageParams({ kind: 'exchange' }, 'prod')).toEqual({ kind: 'exchange', environment: 'prod' });
     expect(queuePageParams({ kind: 'queue' })).toEqual({});
   });

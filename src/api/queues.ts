@@ -193,9 +193,24 @@ function envParam(environment?: string): Record<string, string> {
   return environment ? { environment } : {};
 }
 
+/**
+ * A queue's system or name as one URL path segment. Grafana decodes %2F before it routes, in the
+ * page URL and in the plugin's resource path alike, so a raw "/" (Socket.IO namespaces such as
+ * "/recent-bets") split the segment and the page or request 404ed. "~" escapes it instead: "/" is
+ * "~2F" and "~" itself "~7E". The backend reverses it (unescapeQueueSegment).
+ */
+export function queueSegment(value: string): string {
+  return encodeURIComponent(value.replace(/~/g, '~7E').replace(/\//g, '~2F'));
+}
+
+/** queueSegment's reverse, for a route param react-router has already URI-decoded. */
+export function parseQueueSegment(segment: string): string {
+  return segment.replace(/~(2F|7E)/gi, (_, code: string) => (code.toUpperCase() === '2F' ? '/' : '~'));
+}
+
 /** A queue's API path: its system ("_" for none) and name. */
 function queuePath(system: string, name: string): string {
-  return `/queues/${encodeURIComponent(system || '_')}/${encodeURIComponent(name)}`;
+  return `/queues/${queueSegment(system || '_')}/${queueSegment(name)}`;
 }
 
 export async function getQueues(from: number, to: number, environment?: string): Promise<QueuesResponse> {

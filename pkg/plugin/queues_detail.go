@@ -74,12 +74,38 @@ func (r QueueDetailResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // parseQueueRef reads a queue's path: its messaging system ("_" for none) and name, and the
 // kind from ?kind= (exchange, else queue). ok is false for a missing or odd name.
+// unescapeQueueSegment reverses the frontend's queueSegment: Grafana decodes %2F before it routes
+// a resource request, so a "/" in a queue name travels as "~2F", and "~" itself as "~7E".
+func unescapeQueueSegment(s string) string {
+	if !strings.Contains(s, "~") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '~' && i+2 < len(s) {
+			switch strings.ToUpper(s[i+1 : i+3]) {
+			case "2F":
+				b.WriteByte('/')
+				i += 2
+				continue
+			case "7E":
+				b.WriteByte('~')
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func parseQueueRef(req *http.Request) (queueKey, bool) {
 	system := strings.TrimSpace(req.PathValue("system"))
 	if system == "_" {
 		system = ""
 	}
-	name := strings.TrimSpace(req.PathValue("name"))
+	system = unescapeQueueSegment(system)
+	name := unescapeQueueSegment(strings.TrimSpace(req.PathValue("name")))
 	if name == "" || len(name) > 512 || len(system) > 128 {
 		return queueKey{}, false
 	}
