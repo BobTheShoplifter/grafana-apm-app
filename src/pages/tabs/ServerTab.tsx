@@ -11,7 +11,7 @@ import {
   GraphQLMetricsResponse,
   GraphQLOperation,
 } from '../../api/client';
-import { formatDuration } from '../../utils/format';
+import { formatDuration, formatErrorRate, formatRate } from '../../utils/format';
 import { useFetch } from '../../utils/useFetch';
 import { useUrlString, useUrlNumber, useUrlParams } from '../../utils/useUrlState';
 
@@ -468,8 +468,10 @@ function EndpointSection({
                         {renderName(ep)}
                       </div>
                     </td>
-                    <td className={styles.numCell}>{ep.rate.toFixed(2)} req/s</td>
-                    <td className={ep.errorRate > 0 ? styles.errorCell : styles.numCell}>{ep.errorRate.toFixed(1)}%</td>
+                    <td className={styles.numCell}>{formatRate(ep.rate)}</td>
+                    <td className={ep.errorRate > 0 ? styles.errorCell : styles.numCell}>
+                      {formatErrorRate(ep.errorRate)}
+                    </td>
                     <td className={styles.numCell}>{formatDuration(ep.p50Duration, durationUnit)}</td>
                     <td className={styles.numCell}>{formatDuration(ep.p95Duration, durationUnit)}</td>
                     <td className={styles.numCell}>{formatDuration(ep.p99Duration, durationUnit)}</td>
@@ -729,9 +731,9 @@ function GraphQLSection({
                       )}
                     </td>
                   )}
-                  <td className={styles.numCell}>{op.rate.toFixed(2)} req/s</td>
+                  <td className={styles.numCell}>{formatRate(op.rate)}</td>
                   <td className={op.errorRate != null && op.errorRate > 0 ? styles.errorCell : styles.numCell}>
-                    {op.errorRate != null ? `${op.errorRate.toFixed(1)}%` : '—'}
+                    {op.errorRate != null ? formatErrorRate(op.errorRate) : '—'}
                   </td>
                   <td className={styles.numCell}>{formatDuration(op.avgLatency, op.latencyUnit)}</td>
                 </tr>

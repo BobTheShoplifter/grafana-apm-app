@@ -10,7 +10,7 @@ import {
   HealthSummary,
   getCustomMetrics,
 } from '../../api/client';
-import { formatDuration } from '../../utils/format';
+import { formatDuration, formatErrorRate, formatRate } from '../../utils/format';
 import { CustomMetricsPanel } from '../../components/CustomMetricsPanel';
 import { getSectionStyles } from '../../utils/styles';
 import { HealthSummarySection } from '../../components/HealthSummary/HealthSummarySection';
@@ -129,7 +129,9 @@ export function OverviewTab({
       {/* Operations table */}
       <div className={styles.section}>
         <h3 className={styles.sectionTitle}>Operations</h3>
-        <p className={styles.sectionSubtitle}>Top operations across all span kinds, sorted by throughput.</p>
+        <p className={styles.sectionSubtitle}>
+          The busiest operations across all span kinds, then the others that failed, highest error rate first.
+        </p>
         {opsError && (
           <Alert severity="error" title="Error">
             {opsError}
@@ -176,9 +178,9 @@ export function OverviewTab({
                     >
                       <td className={styles.opNameCell}>{op.spanName}</td>
                       <td className={styles.opKindCell}>{op.spanKind}</td>
-                      <td className={styles.opNumCell}>{op.rate.toFixed(2)} req/s</td>
+                      <td className={styles.opNumCell}>{formatRate(op.rate)}</td>
                       <td className={op.errorRate > 0 ? styles.opErrorCell : styles.opNumCell}>
-                        {op.errorRate.toFixed(1)}%
+                        {formatErrorRate(op.errorRate)}
                       </td>
                       <td className={styles.opNumCell}>{formatDuration(op.p50Duration, op.durationUnit)}</td>
                       <td className={styles.opNumCell}>{formatDuration(op.p95Duration, op.durationUnit)}</td>

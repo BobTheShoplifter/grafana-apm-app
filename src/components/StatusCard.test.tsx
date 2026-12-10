@@ -43,7 +43,7 @@ describe('StatusCard', () => {
   it('renders metrics for healthy service', () => {
     renderCard();
     expect(screen.getByText(/42\.50 req\/s/)).toBeInTheDocument();
-    expect(screen.getByText(/0\.3% err/)).toBeInTheDocument();
+    expect(screen.getByText(/0\.30% err/)).toBeInTheDocument();
     expect(screen.getByText(/p95: 120ms/)).toBeInTheDocument();
   });
 

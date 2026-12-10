@@ -21,7 +21,7 @@ import { css } from '@emotion/css';
 import { getServices, getCapabilities, ServiceSummary, Capabilities } from '../api/client';
 import { QUICK_TIME_RANGES, describeTimeRange } from '../utils/timeRangeOptions';
 import { useAppNavigate, sanitizeParam } from '../utils/navigation';
-import { formatDuration } from '../utils/format';
+import { formatDuration, formatErrorRate, formatRate } from '../utils/format';
 import { sparklineColors } from '../utils/colors';
 import { extractEnvironmentOptions, extractNamespaceOptions } from '../utils/options';
 import { useFetch } from '../utils/useFetch';
@@ -538,7 +538,7 @@ function ServiceInventory() {
                         <td>
                           <div className={styles.metricCell}>
                             <span className={svc.errorRate > 0 ? styles.errorValue : styles.metricValue}>
-                              {svc.errorRate.toFixed(1)}%
+                              {formatErrorRate(svc.errorRate)}
                             </span>
                             <Sparkline
                               data={sparklineMap
@@ -550,7 +550,7 @@ function ServiceInventory() {
                         </td>
                         <td>
                           <div className={styles.metricCell}>
-                            <span className={styles.metricValue}>{svc.rate.toFixed(1)} req/s</span>
+                            <span className={styles.metricValue}>{formatRate(svc.rate)}</span>
                             <Sparkline
                               data={sparklineMap
                                 .get(`${svc.namespace}/${svc.name}/${svc.environment ?? ''}`)

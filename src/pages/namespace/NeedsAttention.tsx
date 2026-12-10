@@ -4,7 +4,7 @@ import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { ServiceSummary } from '../../api/client';
 import { getServiceHealth, healthSeverity, deltaArrow } from '../../utils/health';
-import { formatDuration, formatRate } from '../../utils/format';
+import { formatDuration, formatErrorRate, formatRate } from '../../utils/format';
 import { sparklineColors } from '../../utils/colors';
 import { getSectionStyles } from '../../utils/styles';
 import { Sparkline } from '../../components/Sparkline';
@@ -96,7 +96,8 @@ export function NeedsAttention({ services, sparklineMap, previousMap, onServiceC
               </div>
               <div className={styles.itemMetrics}>
                 <span className={styles.metric}>
-                  err: {svc.errorRate.toFixed(1)}%{errArrow && <span className={styles.arrow}> {errArrow}</span>}
+                  err: {formatErrorRate(svc.errorRate)}
+                  {errArrow && <span className={styles.arrow}> {errArrow}</span>}
                 </span>
                 <span className={styles.metric}>
                   p95: {formatDuration(svc.p95Duration, svc.durationUnit)}

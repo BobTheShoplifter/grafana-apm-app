@@ -3,7 +3,7 @@ import { Icon, Input, Pagination, RadioButtonGroup, useStyles2, useTheme2 } from
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { ServiceSummary } from '../../api/client';
-import { formatDuration } from '../../utils/format';
+import { formatDuration, formatRate } from '../../utils/format';
 import { useTableSort, SortHeader, getTableStyles } from '../../components/SortableTable';
 import { FrameworkBadge } from '../../components/FrameworkBadge';
 import { Sparkline } from '../../components/Sparkline';
@@ -133,7 +133,7 @@ export function NamespaceServicesTable({
                   </div>
                 </td>
                 {showEnvironment && <td>{svc.environment ?? '—'}</td>}
-                <td className={tableStyles.numCell}>{svc.rate.toFixed(2)} req/s</td>
+                <td className={tableStyles.numCell}>{formatRate(svc.rate)}</td>
                 <td className={svc.errorRate > 0 ? tableStyles.errorCell : tableStyles.numCell}>
                   {svc.errorRate.toFixed(2)}%{errArrow && <span className={styles.arrow}> {errArrow}</span>}
                 </td>

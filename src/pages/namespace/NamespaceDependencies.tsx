@@ -6,7 +6,7 @@ import { getSectionStyles } from '../../utils/styles';
 import { DepTypeIcon } from '../../components/DepTypeIcon';
 import { getDependencyHealth } from '../../utils/health';
 import { HealthIndicator } from '../../components/HealthIndicator';
-import { formatErrorRate } from '../../utils/format';
+import { formatErrorRate, formatRate } from '../../utils/format';
 
 const PAGE_SIZE = 10;
 
@@ -79,7 +79,7 @@ export function NamespaceDependencies({ dependencies, page, onPageChange }: Name
               <td className={tableStyles.numCell}>
                 {dep.callerCount} {dep.callerCount === 1 ? 'service' : 'services'}
               </td>
-              <td className={tableStyles.numCell}>{dep.rate.toFixed(2)} req/s</td>
+              <td className={tableStyles.numCell}>{formatRate(dep.rate)}</td>
               <td className={tableStyles.numCell}>{formatErrorRate(dep.errorRate)}</td>
               <td className={tableStyles.numCell}>{dep.p95Duration > 0 ? `${dep.p95Duration.toFixed(0)}ms` : '—'}</td>
             </tr>

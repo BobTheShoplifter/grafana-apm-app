@@ -6,6 +6,13 @@ describe('formatRate', () => {
     expect(formatRate(0)).toBe('0.00 req/s');
     expect(formatRate(123.456)).toBe('123.46 req/s');
   });
+
+  it('shows a quiet but called service per minute instead of 0.00 req/s', () => {
+    expect(formatRate(0.02)).toBe('1.2 req/min');
+    expect(formatRate(0.099)).toBe('5.9 req/min');
+    expect(formatRate(0.1)).toBe('0.10 req/s');
+    expect(formatRate(NaN)).toBe('–');
+  });
 });
 
 describe('formatErrorRate', () => {
@@ -13,7 +20,14 @@ describe('formatErrorRate', () => {
     expect(formatErrorRate(5.0)).toBe('5.0%');
     expect(formatErrorRate(0)).toBe('0.0%');
     expect(formatErrorRate(99.99)).toBe('100.0%');
-    expect(formatErrorRate(0.15)).toBe('0.1%');
+    expect(formatErrorRate(1.04)).toBe('1.0%');
+  });
+
+  it('never shows a few errors as 0.0%', () => {
+    expect(formatErrorRate(0.15)).toBe('0.15%');
+    expect(formatErrorRate(0.03)).toBe('0.03%');
+    expect(formatErrorRate(0.004)).toBe('<0.01%');
+    expect(formatErrorRate(Infinity)).toBe('–');
   });
 });
 

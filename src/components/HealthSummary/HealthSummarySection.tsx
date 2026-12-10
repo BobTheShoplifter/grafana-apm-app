@@ -3,7 +3,7 @@ import { useStyles2, Icon } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
 import { HealthSummary as HealthData, DegradedOperation, DegradedDependency } from '../../api/client';
-import { formatDuration } from '../../utils/format';
+import { formatDuration, formatErrorRate } from '../../utils/format';
 
 interface HealthSummaryProps {
   health: HealthData | null;
@@ -146,7 +146,7 @@ function DegradedOpRow({ op, onViewTraces }: DegradedOpRowProps) {
 
   const reasons: string[] = [];
   if (op.errorAnomaly) {
-    reasons.push(`error rate ${op.errorRate.toFixed(1)}% (was ${op.prevErrorRate.toFixed(1)}%)`);
+    reasons.push(`error rate ${formatErrorRate(op.errorRate)} (was ${formatErrorRate(op.prevErrorRate)})`);
   }
   if (op.latencyAnomaly) {
     reasons.push(
@@ -182,7 +182,7 @@ function DegradedDepRow({ dep, onNavigate }: DegradedDepRowProps) {
 
   const reasons: string[] = [];
   if (dep.errorAnomaly) {
-    reasons.push(`error rate ${dep.errorRate.toFixed(1)}% (was ${dep.prevErrorRate.toFixed(1)}%)`);
+    reasons.push(`error rate ${formatErrorRate(dep.errorRate)} (was ${formatErrorRate(dep.prevErrorRate)})`);
   }
   if (dep.latencyAnomaly) {
     reasons.push(

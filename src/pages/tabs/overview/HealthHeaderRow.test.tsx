@@ -32,7 +32,7 @@ describe('HealthHeaderRow', () => {
     expect(screen.getByText('Request rate')).toBeInTheDocument();
     expect(screen.getByText('120.00 req/s')).toBeInTheDocument();
     expect(screen.getByText('Error rate')).toBeInTheDocument();
-    expect(screen.getByText('0.3%')).toBeInTheDocument();
+    expect(screen.getByText('0.30%')).toBeInTheDocument();
     expect(screen.getByText('P95 latency')).toBeInTheDocument();
     expect(screen.getByText('42ms')).toBeInTheDocument();
   });
