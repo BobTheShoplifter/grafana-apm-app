@@ -99,10 +99,14 @@ func hasTokenPrefix(s, prefix []string) bool {
 	return len(prefix) <= len(s) && tokensEqual(s[:len(prefix)], prefix)
 }
 
-// mysqlDigest is one statement digest of a server in the window.
+// mysqlDigest is one statement digest of a server in the window (a Postgres statement too:
+// pgDigests).
 type mysqlDigest struct {
 	schema, digest, text string
 	calls                float64
+	// cut: the exporter cut the text (known for Postgres, whose texts are normalized before
+	// matching; MySQL's cut is inferred: digestTextLimit).
+	cut bool
 }
 
 // digestTextLimit infers the exporter's cut from the digests: the longest text length when more
@@ -137,7 +141,7 @@ func matchDigests(statements []string, digests []mysqlDigest) []digestMatch {
 	}
 	dt := make([]tok, len(digests))
 	for i, d := range digests {
-		dt[i] = tok{sqlTokens(d.text), limit > 0 && len([]rune(d.text)) >= limit}
+		dt[i] = tok{sqlTokens(d.text), d.cut || (limit > 0 && len([]rune(d.text)) >= limit)}
 	}
 	out := make([]digestMatch, len(statements))
 	fitsBy := map[int][]int{} // digest index → statements it fits

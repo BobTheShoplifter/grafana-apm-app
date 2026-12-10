@@ -96,14 +96,16 @@ function DatabaseServer() {
   const hosts = useMemo(() => hostsOf(ties.data, id), [ties.data, id]);
 
   const isMySQL = row?.kind === 'mysql' && !row.ambiguous;
-  const [stmtRef, stmtVisible] = useInView('400px', topSettled && isMySQL);
+  const isPostgres = row?.kind === 'postgres' && !row.ambiguous;
+  const hasStatements = isMySQL || isPostgres;
+  const [stmtRef, stmtVisible] = useInView('400px', topSettled && hasStatements);
   const statements = useFetch<DBStatementsResponse>(() => getDatabaseStatements(id, fromMs, toMs), [id, fromMs, toMs], {
-    skip: !isMySQL || !stmtVisible,
+    skip: !hasStatements || !stmtVisible,
   });
   const stmtServices = useFetch<DBStatementServicesResponse>(
     () => getDatabaseStatementServices(id, fromMs, toMs, tracesUid, envFilter || undefined),
     [id, fromMs, toMs, tracesUid, envFilter],
-    { skip: !isMySQL || !tracesUid || !statements.data || !ties.data }
+    { skip: !hasStatements || !tracesUid || !statements.data || !ties.data }
   );
   const [tablesRef, tablesVisible] = useInView('300px', topSettled && isMySQL);
   const tables = useFetch<DBTablesResponse>(() => getDatabaseTables(id, fromMs, toMs), [id, fromMs, toMs], {
@@ -159,6 +161,7 @@ function DatabaseServer() {
         {row && (
           <div className={styles.meta}>
             {whereText(row) && <span>{whereText(row)}</span>}
+            {row.source && <span>read from {row.source}</span>}
             {hosts.length > 0 && (
               <Tooltip content={hosts.map((h) => `${h.address}: ${h.matchedBy ?? ''}`).join(' ')}>
                 <span className={styles.mono}>{[...new Set(hosts.map((h) => h.address))].join(', ')}</span>
@@ -220,12 +223,24 @@ function DatabaseServer() {
               />
             </Section>
 
-            {isMySQL && (
+            {hasStatements && (
               <Section title="Top statements" icon="list-ul" id="statements">
                 <div ref={stmtRef} />
                 <p className={styles.muted}>
-                  Every client&apos;s statements, from performance_schema digests (the busiest the exporter reports).
-                  Examined / row is rows examined per row returned; Tmp on disk counts temporary tables written to disk.
+                  {isPostgres ? (
+                    <>
+                      Every client&apos;s statements, from pg_stat_statements (the busiest the exporter reports at each
+                      scrape), summed over the roles that ran them
+                      {row.source === 'CloudNativePG' ? ' and the cluster’s instances' : ''}. Rows/call counts rows
+                      returned or changed; Cache hit is the part of block reads served by shared buffers.
+                    </>
+                  ) : (
+                    <>
+                      Every client&apos;s statements, from performance_schema digests (the busiest the exporter
+                      reports). Examined / row is rows examined per row returned; Tmp on disk counts temporary tables
+                      written to disk.
+                    </>
+                  )}
                 </p>
                 {statements.loading && !statements.data && <StatementsLoading />}
                 {statements.data && (
@@ -236,7 +251,7 @@ function DatabaseServer() {
                     onOpen={(s) => openStatement(s.schema, s.digest)}
                   />
                 )}
-                <PageNote text={servicesNote(stmtServices.data, statements.data?.digestTextLimit)} />
+                <PageNote text={servicesNote(stmtServices.data, statements.data?.digestTextLimit, row.kind)} />
               </Section>
             )}
 
@@ -381,6 +396,7 @@ function DatabaseServer() {
 
       {stmtParam && id && (
         <StatementDrawer
+          kind={row?.kind}
           serverId={id}
           schema={stmtParam.schema}
           digest={stmtParam.digest}

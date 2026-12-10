@@ -21,7 +21,8 @@ import (
 //
 // The app's side comes from its database client spans (TraceQL metrics: calls, errors and p95
 // per host). The database's side comes from the exporters already scraped into the metrics
-// store: mysqld_exporter (mysql_*), redis_exporter (redis_*) and CloudNativePG (cnpg_*).
+// store: mysqld_exporter (mysql_*), redis_exporter (redis_*), CloudNativePG (cnpg_*) and
+// postgres_exporter (pg_*).
 //
 // A server is shown only when it can be tied to a host the service calls, and the response says
 // how it was tied. The rules, strongest first:
@@ -191,7 +192,7 @@ func (a *App) topQueriesAnswer(ctx context.Context, headers http.Header, tracesU
 
 // dbTarget is one exporter target: a database server as its exporter sees it.
 type dbTarget struct {
-	kind string // mysql, redis or postgres
+	kind string // mysql, redis, postgres (CloudNativePG) or kindPGExporter
 	// labels identify it (job, instance and topology; namespace and cluster name for
 	// CloudNativePG), selector is them as PromQL matchers.
 	labels   map[string]string
@@ -220,7 +221,7 @@ func dbKind(system string) string {
 	return ""
 }
 
-var dbKindNames = map[string]string{"mysql": "MySQL", "redis": "Redis", "postgres": "PostgreSQL (CloudNativePG)"}
+var dbKindNames = map[string]string{"mysql": "MySQL", "redis": "Redis", "postgres": "PostgreSQL", kindPGExporter: "PostgreSQL"}
 
 // queryDatabaseServers ties the service's hosts to exporter targets and reads their numbers.
 func (a *App) queryDatabaseServers(ctx context.Context, headers http.Header, tracesUID, namespace, service, env string, from, to time.Time) DatabaseServersResponse {
@@ -534,7 +535,8 @@ func exporterTargetsQuery(window string) string {
 	return fmt.Sprintf(`label_replace(last_over_time(mysql_up[%[1]s]), "apm_db", "mysql", "", "")`+
 		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
 		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
-		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`, window)
+		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`+
+		` or label_replace(last_over_time(pg_up[%[1]s]), "apm_db", "`+kindPGExporter+`", "", "")`, window)
 }
 
 var (
@@ -558,7 +560,7 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 		case "redis_info":
 			roles[m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = m["role"]
 			continue
-		case "mysql", "redis":
+		case "mysql", "redis", kindPGExporter:
 			labels := map[string]string{}
 			for _, l := range append([]string{"job", "instance", "namespace"}, dbTopologyLabels...) {
 				if v := m[l]; v != "" {
@@ -693,13 +695,13 @@ func tieHosts(hosts []DatabaseHost, targets []dbTarget, topology map[string]stri
 		kind := dbKind(h.System)
 		tie := hostTie{host: h}
 		if kind == "" {
-			tie.reason = fmt.Sprintf("No exporter is read for %s (MySQL, Redis and CloudNativePG are).", h.System)
+			tie.reason = fmt.Sprintf("No exporter is read for %s (MySQL, Redis and PostgreSQL are).", h.System)
 			out = append(out, tie)
 			continue
 		}
 		var cands []*dbTarget
 		for i := range targets {
-			if targets[i].kind == kind {
+			if dbEngine(targets[i].kind) == kind {
 				cands = append(cands, &targets[i])
 			}
 		}
@@ -1194,25 +1196,30 @@ func redisStatExprs(sel, w string, cmds []string) []statExpr {
 	return out
 }
 
-func postgresStatExprs(sel, upSel, w, step string) []statExpr {
-	f := func(tmpl string) string { return fmt.Sprintf(tmpl, sel, w) }
+func postgresStatExprs(src pgSource, sel, upSel, w, step string) []statExpr {
+	f := func(agg, fn string, m pgMetric) string { return fmt.Sprintf(`%s(%s(%s[%s]))`, agg, fn, m.in(sel), w) }
 	if upSel == "" {
 		upSel = sel
 	}
-	return []statExpr{
-		{"up", fmt.Sprintf(`min(min_over_time(cnpg_collector_up{%s}[%s]))`, upSel, w)},
-		{"backends_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_total{%s})[%s:%s])`, sel, w, step)},
-		{"waiting_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_waiting_total{%s})[%s:%s])`, sel, w, step)},
-		{"max_tx_s", f(`max(max_over_time(cnpg_backends_max_tx_duration_seconds{%s}[%s]))`)},
-		{"blks_hit", f(`sum(increase(cnpg_pg_stat_database_blks_hit{%s}[%s]))`)},
-		{"blks_read", f(`sum(increase(cnpg_pg_stat_database_blks_read{%s}[%s]))`)},
-		{"repl_lag_max", f(`max(max_over_time(cnpg_pg_replication_lag{%s}[%s]))`)},
+	peak := func(m pgMetric) string { return fmt.Sprintf(`max_over_time(sum(%s)[%s:%s])`, m.in(sel), w, step) }
+	exprs := []statExpr{
+		{"up", fmt.Sprintf(`min(min_over_time(%s[%s]))`, src.up.in(upSel), w)},
+		{"backends_max", peak(src.backends)},
 	}
+	if src.waiting.name != "" {
+		exprs = append(exprs, statExpr{"waiting_max", peak(src.waiting)})
+	}
+	return append(exprs,
+		statExpr{"max_tx_s", f("max", "max_over_time", src.maxTx)},
+		statExpr{"blks_hit", f("sum", "increase", src.blksHit)},
+		statExpr{"blks_read", f("sum", "increase", src.blksRead)},
+		statExpr{"repl_lag_max", f("max", "max_over_time", src.replLag)},
+	)
 }
 
 // readServer reads a tied server's numbers.
 func (a *App) readServer(ctx context.Context, prom *queries.PrometheusClient, t hostTie, top TopQueriesResponse, window string, at time.Time) (DatabaseServer, error) {
-	srv := DatabaseServer{Host: t.host, Kind: t.target.kind, Target: t.target.name, Labels: t.target.labels, MatchedBy: t.how, Stats: []ServerStat{}}
+	srv := DatabaseServer{Host: t.host, Kind: dbEngine(t.target.kind), Target: t.target.name, Labels: t.target.labels, MatchedBy: t.how, Stats: []ServerStat{}}
 	var exprs []statExpr
 	clientCalls := map[string]float64{}
 	switch t.target.kind {
@@ -1235,10 +1242,10 @@ func (a *App) readServer(ctx context.Context, prom *queries.PrometheusClient, t 
 			clientCalls[c] += float64(q.Count)
 		}
 		exprs = redisStatExprs(t.target.selector, window, cmds)
-	case "postgres":
+	case "postgres", kindPGExporter:
 		secs, _ := strconv.Atoi(strings.TrimSuffix(window, "s"))
 		step := strconv.Itoa(max(60, secs/200)) + "s"
-		exprs = postgresStatExprs(t.target.selector, t.target.upSelector, window, step)
+		exprs = postgresStatExprs(pgSourceOf(t.target.kind), t.target.selector, t.target.upSelector, window, step)
 	}
 	res, err := prom.InstantQuery(ctx, serverStatsQuery(exprs), at)
 	if err != nil {
@@ -1268,7 +1275,7 @@ func (a *App) readServer(ctx context.Context, prom *queries.PrometheusClient, t 
 	case "redis":
 		srv.Stats = redisServerStats(vals)
 		srv.Commands = redisCommandStats(cmdVals, clientCalls)
-	case "postgres":
+	case "postgres", kindPGExporter:
 		srv.Stats = postgresServerStats(vals)
 	}
 	return srv, nil

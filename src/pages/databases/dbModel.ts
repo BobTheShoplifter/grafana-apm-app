@@ -239,7 +239,10 @@ export function parseStatementParam(v: string | null): { schema: string; digest:
     return null;
   }
   const digest = v.slice(i + 1);
-  return /^[0-9a-fA-F]{8,128}$/.test(digest) ? { schema: v.slice(0, i), digest } : null;
+  // A MySQL digest (hex) or a Postgres queryid (a signed 64-bit integer).
+  return /^[0-9a-fA-F]{8,128}$/.test(digest) || /^-?[0-9]{1,20}$/.test(digest)
+    ? { schema: v.slice(0, i), digest }
+    : null;
 }
 
 /** How a server's tied hosts were tied, for a tooltip. */

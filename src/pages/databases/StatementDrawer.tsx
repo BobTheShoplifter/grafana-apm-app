@@ -20,12 +20,13 @@ import { buildDbScene, DbSceneInput, sceneKey, updateDbScene } from './dbScene';
 import { formatShare } from './dbModel';
 
 /**
- * One MySQL statement digest: its full text, its numbers over the window, the charts of its
- * calls, time and rows per call, and the services that run it (where the digest match is
- * unambiguous), each with its latest runs: a run opens its trace in the drawer on the statement's
- * span, and Explore has them all.
+ * One statement of a server (a MySQL digest or a Postgres queryid): its full text, its numbers
+ * over the window, the charts of its calls, time and rows per call, and the services that run it
+ * (where the match is unambiguous), each with its latest runs: a run opens its trace in the
+ * drawer on the statement's span, and Explore has them all.
  */
 export function StatementDrawer({
+  kind,
   serverId,
   schema,
   digest,
@@ -40,6 +41,8 @@ export function StatementDrawer({
   to,
   onClose,
 }: {
+  /** The server's database: mysql or postgres. */
+  kind?: string;
   serverId: string;
   schema: string;
   digest: string;
@@ -72,13 +75,20 @@ export function StatementDrawer({
     buildDbScene,
     updateDbScene
   );
+  const pg = kind === 'postgres' || s?.dbSystem === 'postgresql';
   const tracesFrom = servicesWindow?.from ?? fromMs;
   const tracesTo = servicesWindow?.to ?? toMs;
 
   return (
     <Drawer
       title="Statement"
-      subtitle={schema ? `Schema ${schema} · digest ${digest.slice(0, 12)}` : digest}
+      subtitle={
+        pg
+          ? `${schema ? `Database ${schema} · ` : ''}queryid ${digest}`
+          : schema
+            ? `Schema ${schema} · digest ${digest.slice(0, 12)}`
+            : digest
+      }
       onClose={onClose}
       size="lg"
     >
@@ -90,7 +100,9 @@ export function StatementDrawer({
           </pre>
         )}
         {s?.truncated && (
-          <p className={styles.muted}>The exporter cut this text; the digest itself covers the whole statement.</p>
+          <p className={styles.muted}>
+            The exporter cut this text; the {pg ? 'numbers cover' : 'digest itself covers'} the whole statement.
+          </p>
         )}
         {detail.error && !d && (
           <Alert severity="error" title="Could not load the statement">
@@ -113,24 +125,42 @@ export function StatementDrawer({
                 />
               ))}
             </div>
-            <dl className={styles.stats}>
-              <StatItem label="Share of statement time" value={formatShare(s.timeShare || listed?.timeShare || 0)} />
-              <StatItem label="Calls" value={formatCount(s.calls)} />
-              <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
-              <StatItem label="Rows examined / call" value={formatCount(s.rowsExaminedPerCall)} />
-              <StatItem label="Rows sent / call" value={formatCount(s.rowsSentPerCall)} />
-              <StatItem
-                label="Examined per row returned"
-                value={s.rowsExaminedPerReturned > 0 ? formatCount(s.rowsExaminedPerReturned) : '–'}
-              />
-              <StatItem label="Scans without an index" value={formatShare(s.noIndexShare)} />
-              <StatItem
-                label="Temp tables on disk"
-                value={`${formatCount(s.tmpDiskTables)} of ${formatCount(s.tmpTables)}`}
-              />
-              <StatItem label="Lock time / call" value={formatMs(s.lockTimeMsPerCall)} />
-              <StatItem label="Errors" value={formatCount(s.errors)} />
-            </dl>
+            {pg ? (
+              <dl className={styles.stats}>
+                <StatItem label="Share of statement time" value={formatShare(s.timeShare || listed?.timeShare || 0)} />
+                <StatItem label="Calls" value={formatCount(s.calls)} />
+                <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
+                <StatItem label="Rows / call" value={s.rowsPerCall !== undefined ? formatCount(s.rowsPerCall) : '–'} />
+                {s.cacheHitShare !== undefined && (
+                  <StatItem label="Shared-buffer hits" value={formatShare(s.cacheHitShare)} />
+                )}
+                {s.blocksReadPerCall !== undefined && (
+                  <StatItem label="Blocks read / call" value={formatCount(s.blocksReadPerCall)} />
+                )}
+                {(s.ioTimeMsPerCall ?? 0) > 0 && (
+                  <StatItem label="Block I/O / call" value={formatMs(s.ioTimeMsPerCall!)} />
+                )}
+              </dl>
+            ) : (
+              <dl className={styles.stats}>
+                <StatItem label="Share of statement time" value={formatShare(s.timeShare || listed?.timeShare || 0)} />
+                <StatItem label="Calls" value={formatCount(s.calls)} />
+                <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
+                <StatItem label="Rows examined / call" value={formatCount(s.rowsExaminedPerCall)} />
+                <StatItem label="Rows sent / call" value={formatCount(s.rowsSentPerCall)} />
+                <StatItem
+                  label="Examined per row returned"
+                  value={s.rowsExaminedPerReturned > 0 ? formatCount(s.rowsExaminedPerReturned) : '–'}
+                />
+                <StatItem label="Scans without an index" value={formatShare(s.noIndexShare)} />
+                <StatItem
+                  label="Temp tables on disk"
+                  value={`${formatCount(s.tmpDiskTables)} of ${formatCount(s.tmpTables)}`}
+                />
+                <StatItem label="Lock time / call" value={formatMs(s.lockTimeMsPerCall)} />
+                <StatItem label="Errors" value={formatCount(s.errors)} />
+              </dl>
+            )}
           </>
         )}
         {detail.loading && !d && <LoadingPlaceholder text="Reading the statement over the window…" />}

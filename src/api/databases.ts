@@ -60,6 +60,8 @@ export interface DBServerRow {
   /** kind~scope~namespace~name: the server's id in URLs. */
   id: string;
   kind: DBKind | string;
+  /** The exporter it is read from: mysqld_exporter, redis_exporter, CloudNativePG, postgres_exporter. */
+  source?: string;
   name: string;
   namespace?: string;
   /** The Kubernetes cluster (or other topology label) its series carry. */
@@ -194,7 +196,10 @@ export interface DBServerDetailResponse {
   incomplete?: string[];
 }
 
-/** One digest a MySQL server ran in the window, from every client. */
+/**
+ * One statement a server ran in the window, from every client: a MySQL digest, or a Postgres
+ * queryid (schema is then the database, digest the queryid).
+ */
 export interface DBStatementRow extends MySQLStatementStats {
   totalTimeMs: number;
   /** Part (0..1) of the time of every digest the exporter reports. */
@@ -202,9 +207,19 @@ export interface DBStatementRow extends MySQLStatementStats {
   rowsExaminedPerReturned: number;
   /** The exporter cut the digest text. */
   truncated?: boolean;
+  /** Postgres: rows returned or changed per call. */
+  rowsPerCall?: number;
+  /** Postgres (CloudNativePG): the part (0..1) of block reads served by shared buffers. */
+  cacheHitShare?: number;
+  /** Postgres (CloudNativePG): blocks read outside shared buffers per call. */
+  blocksReadPerCall?: number;
+  /** Postgres (postgres_exporter): block I/O time per call; 0 unless Postgres tracks I/O timing. */
+  ioTimeMsPerCall?: number;
 }
 
 export interface DBStatementsResponse {
+  /** The server's database: mysql (digests) or postgres (queryids). */
+  kind?: 'mysql' | 'postgres' | string;
   statements: DBStatementRow[];
   digests: number;
   totalTimeMs: number;

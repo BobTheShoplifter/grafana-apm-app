@@ -101,7 +101,7 @@ function ServerCard({ server: s, href }: { server: DatabaseServer; href?: string
       </dl>
       {href && (
         <TextLink href={href} icon="arrow-right" inline={false}>
-          {`The server's page: every client's load, ${s.kind === 'mysql' ? 'its statements and tables' : 'its charts'}`}
+          {`The server's page: every client's load, ${s.kind === 'mysql' ? 'its statements and tables' : s.kind === 'postgres' ? 'its statements and charts' : 'its charts'}`}
         </TextLink>
       )}
       {s.commands && s.commands.length > 0 && (

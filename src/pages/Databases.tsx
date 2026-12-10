@@ -197,7 +197,7 @@ function Databases() {
                         <span title={row.id}>{row.name}</span>
                       </div>
                       <div className={styles.meta}>
-                        <span>
+                        <span title={row.source ? `Read from ${row.source}` : undefined}>
                           {kindLabel(row.kind)}
                           {row.version ? ` ${row.version}` : ''}
                           {whereText(row) ? ` · ${whereText(row)}` : ''}

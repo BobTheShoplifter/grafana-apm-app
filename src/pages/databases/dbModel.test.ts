@@ -127,6 +127,11 @@ describe('dbModel', () => {
     expect(serverTitleOfId('postgres~_~shop~orders-pg')).toBe('PostgreSQL orders-pg');
     expect(parseStatementParam(statementParam('shop', 'abcdef0123'))).toEqual({ schema: 'shop', digest: 'abcdef0123' });
     expect(parseStatementParam('shop:not-a-digest')).toBeNull();
+    // A Postgres queryid is a signed integer.
+    expect(parseStatementParam(statementParam('orders', '-1852780054188001108'))).toEqual({
+      schema: 'orders',
+      digest: '-1852780054188001108',
+    });
     expect(parseStatementParam(null)).toBeNull();
   });
 });

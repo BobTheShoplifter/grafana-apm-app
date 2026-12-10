@@ -160,22 +160,29 @@ func detailRangeExprs(s *dbServer, step time.Duration, anchored bool) []statExpr
 			{"keys", fmt.Sprintf(`max by (db) (max_over_time(redis_db_keys{%s}%s))`, sel, g)},
 			{"slowlog", f("sum", "increase", "redis_slowlog_last_id", inc)},
 		}
-	case "postgres":
-		return []statExpr{
-			{"commits", f("sum", "increase", "cnpg_pg_stat_database_xact_commit", inc)},
-			{"rollbacks", f("sum", "increase", "cnpg_pg_stat_database_xact_rollback", inc)},
-			{"backends", f("sum", "avg_over_time", "cnpg_backends_total", g)},
-			{"waiting", f("sum", "max_over_time", "cnpg_backends_waiting_total", g)},
-			{"max_connections", fmt.Sprintf(`max(max_over_time(cnpg_pg_settings_setting{%s, name="max_connections"}%s))`, sel, g)},
-			{"max_tx", f("max", "max_over_time", "cnpg_backends_max_tx_duration_seconds", g)},
-			{"blks_hit", f("sum", "increase", "cnpg_pg_stat_database_blks_hit", inc)},
-			{"blks_read", f("sum", "increase", "cnpg_pg_stat_database_blks_read", inc)},
-			{"deadlocks", f("sum", "increase", "cnpg_pg_stat_database_deadlocks", inc)},
-			{"temp_bytes", f("sum", "increase", "cnpg_pg_stat_database_temp_bytes", inc)},
-			{"repl_lag", f("max", "max_over_time", "cnpg_pg_replication_lag", g)},
-			{"db_size", fmt.Sprintf(`max by (datname) (max_over_time(cnpg_pg_database_size_bytes{%s}%s))`, sel, g)},
-			{"up", fmt.Sprintf(`min(min_over_time(cnpg_collector_up{%s}%s))`, upSel, g)},
+	case "postgres", kindPGExporter:
+		src := pgSourceOf(s.kind)
+		p := func(agg, fn string, m pgMetric, r string) string {
+			return fmt.Sprintf(`%s(%s(%s%s))`, agg, fn, m.in(sel), r)
 		}
+		exprs := []statExpr{
+			{"commits", p("sum", "increase", src.commits, inc)},
+			{"rollbacks", p("sum", "increase", src.rollbacks, inc)},
+			{"backends", p("sum", "avg_over_time", src.backends, g)},
+			{"max_connections", p("max", "max_over_time", src.maxConn, g)},
+			{"max_tx", p("max", "max_over_time", src.maxTx, g)},
+			{"blks_hit", p("sum", "increase", src.blksHit, inc)},
+			{"blks_read", p("sum", "increase", src.blksRead, inc)},
+			{"deadlocks", p("sum", "increase", src.deadlocks, inc)},
+			{"temp_bytes", p("sum", "increase", src.tempBytes, inc)},
+			{"repl_lag", p("max", "max_over_time", src.replLag, g)},
+			{"db_size", fmt.Sprintf(`max by (datname) (max_over_time(%s%s))`, src.dbSize.in(sel), g)},
+			{"up", fmt.Sprintf(`min(min_over_time(%s%s))`, src.up.in(upSel), g)},
+		}
+		if src.waiting.name != "" {
+			exprs = append(exprs, statExpr{"waiting", p("sum", "max_over_time", src.waiting, g)})
+		}
+		return exprs
 	}
 	return nil
 }
@@ -200,18 +207,19 @@ func detailWindowExprs(s *dbServer, w string, anchored bool) []statExpr {
 			{"db_expiring", fmt.Sprintf(`max by (db) (last_over_time(redis_db_keys_expiring{%s}[%s]))`, sel, w)},
 			{"db_ttl", fmt.Sprintf(`max by (db) (last_over_time(redis_db_avg_ttl_seconds{%s}[%s]))`, sel, w)},
 		}
-	case "postgres":
-		byDB := func(agg, fn, metric string) string {
-			return fmt.Sprintf(`%s by (datname) (%s)`, agg, windowFn(fn, metric, "{"+sel+"}", w, anchored))
+	case "postgres", kindPGExporter:
+		src := pgSourceOf(s.kind)
+		byDB := func(agg, fn string, m pgMetric) string {
+			return fmt.Sprintf(`%s by (datname) (%s)`, agg, windowFn(fn, m.name, m.braces(sel), w, anchored))
 		}
 		return []statExpr{
-			{"db_size", byDB("max", "last_over_time", "cnpg_pg_database_size_bytes")},
-			{"commits", byDB("sum", "increase", "cnpg_pg_stat_database_xact_commit")},
-			{"rollbacks", byDB("sum", "increase", "cnpg_pg_stat_database_xact_rollback")},
-			{"deadlocks", byDB("sum", "increase", "cnpg_pg_stat_database_deadlocks")},
-			{"blks_hit", byDB("sum", "increase", "cnpg_pg_stat_database_blks_hit")},
-			{"blks_read", byDB("sum", "increase", "cnpg_pg_stat_database_blks_read")},
-			{"temp_bytes", byDB("sum", "increase", "cnpg_pg_stat_database_temp_bytes")},
+			{"db_size", byDB("max", "last_over_time", src.dbSize)},
+			{"commits", byDB("sum", "increase", src.commits)},
+			{"rollbacks", byDB("sum", "increase", src.rollbacks)},
+			{"deadlocks", byDB("sum", "increase", src.deadlocks)},
+			{"blks_hit", byDB("sum", "increase", src.blksHit)},
+			{"blks_read", byDB("sum", "increase", src.blksRead)},
+			{"temp_bytes", byDB("sum", "increase", src.tempBytes)},
 		}
 	}
 	return nil
@@ -491,12 +499,27 @@ func positiveSteps(vals []*float64) []*float64 {
 	})
 }
 
+// withData keeps the series that have a value: an exporter family that does not report a number
+// gets no line for it rather than an empty one. Pure.
+func withData(series ...DBSeries) []DBSeries {
+	out := make([]DBSeries, 0, len(series))
+	for _, s := range series {
+		for _, v := range s.Values {
+			if v != nil {
+				out = append(out, s)
+				break
+			}
+		}
+	}
+	return out
+}
+
 func postgresPanels(t timelineOps) []DBPanel {
 	return []DBPanel{
-		{Key: "transactions", Title: "Transactions", Unit: "ops", Description: "Commits and rollbacks per second, every instance of the cluster.",
+		{Key: "transactions", Title: "Transactions", Unit: "ops", Description: "Commits and rollbacks per second, every instance of the server.",
 			Series: []DBSeries{dbLine("commits", t.perSecond(t.leg("commits"))), dbLine("rollbacks", t.perSecond(t.leg("rollbacks")))}},
-		{Key: "backends", Title: "Backends", Unit: "short", Description: "Connections (average per step), backends waiting on a lock (peak per step) and max_connections.",
-			Series: []DBSeries{dbLine("backends", t.leg("backends")), dbLine("waiting", t.leg("waiting")), dbLine("max_connections", t.leg("max_connections"))}},
+		{Key: "backends", Title: "Backends", Unit: "short", Description: "Client connections (average per step), backends waiting on a lock (peak per step, when the exporter reports it) and max_connections.",
+			Series: withData(dbLine("backends", t.leg("backends")), dbLine("waiting", t.leg("waiting")), dbLine("max_connections", t.leg("max_connections")))},
 		{Key: "max_tx", Title: "Longest transaction", Unit: "s", Description: "The longest open transaction (peak per step).",
 			Series: []DBSeries{dbLine("longest", t.leg("max_tx"))}},
 		{Key: "cache_hit", Title: "Cache hit ratio", Unit: "percent", Description: "Blocks read from shared buffers, per step.",
@@ -693,7 +716,7 @@ func (a *App) queryServerDetail(ctx context.Context, prom promQuerier, caps quer
 		logger.Warn("server series query failed", "server", id, "error", rangeErr)
 		resp.Incomplete = append(resp.Incomplete, "series")
 	} else {
-		resp.Timeline.Panels = buildDetailPanels(s.kind, timelineOps{buckets: buckets, legs: detailLegs(rangeRes, buckets)})
+		resp.Timeline.Panels = buildDetailPanels(dbEngine(s.kind), timelineOps{buckets: buckets, legs: detailLegs(rangeRes, buckets)})
 	}
 	if winErr != nil {
 		logger.Warn("server window query failed", "server", id, "error", winErr)
@@ -705,7 +728,7 @@ func (a *App) queryServerDetail(ctx context.Context, prom promQuerier, caps quer
 	case "redis":
 		resp.Commands = redisCommands(wl, commandBuckets(winRes), secs)
 		resp.Keyspaces = redisKeyspaces(wl)
-	case "postgres":
+	case "postgres", kindPGExporter:
 		resp.Databases = postgresDatabases(wl, secs)
 	}
 	return resp

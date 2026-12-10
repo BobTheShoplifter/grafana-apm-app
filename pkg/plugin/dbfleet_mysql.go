@@ -52,10 +52,19 @@ type DBStatementRow struct {
 	RowsExaminedPerReturned float64 `json:"rowsExaminedPerReturned"`
 	// Truncated: the exporter cut the digest text.
 	Truncated bool `json:"truncated,omitempty"`
+	// Postgres (dbfleet_pgstatements.go): rows returned or changed per call; the part of the
+	// block reads served by shared buffers and blocks read outside them per call (CloudNativePG);
+	// block I/O time per call (postgres_exporter, 0 unless Postgres tracks I/O timing).
+	RowsPerCall       *float64 `json:"rowsPerCall,omitempty"`
+	CacheHitShare     *float64 `json:"cacheHitShare,omitempty"`
+	BlocksReadPerCall *float64 `json:"blocksReadPerCall,omitempty"`
+	IOTimeMsPerCall   *float64 `json:"ioTimeMsPerCall,omitempty"`
 }
 
 // DBStatementsResponse is the /databases/{id}/statements payload.
 type DBStatementsResponse struct {
+	// Kind is the server's database: mysql (digests) or postgres (queryids).
+	Kind       string           `json:"kind"`
 	Statements []DBStatementRow `json:"statements"`
 	// Digests is how many digests the server ran in the window (Statements keeps the top ones).
 	Digests         int     `json:"digests"`
@@ -151,16 +160,29 @@ func (r DBTablesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // mysqlServerOf finds a MySQL server of the window by id.
 func mysqlServerOf(ctx context.Context, prom promQuerier, id string, from, to time.Time) (*dbServer, error) {
+	s, err := statementServerOf(ctx, prom, id, from, to)
+	if s == nil || s.kind != "mysql" {
+		return nil, err
+	}
+	return s, nil
+}
+
+// statementServerOf finds a server of the window whose statements are read (MySQL or
+// Postgres) by id; nil when there is none, or its numbers cannot be told from another's.
+func statementServerOf(ctx context.Context, prom promQuerier, id string, from, to time.Time) (*dbServer, error) {
 	f, err := dbDiscover(ctx, prom, from, to)
 	if err != nil {
 		return nil, err
 	}
 	s := f.server(id)
-	if s == nil || s.kind != "mysql" {
+	if s == nil || s.ambiguous || (s.kind != "mysql" && !isPostgres(s.kind)) {
 		return nil, nil
 	}
 	return s, nil
 }
+
+// noStatementServer says why a server id has no statements.
+const noStatementServer = "No MySQL or Postgres server with this id reported in the window."
 
 // statementsQuery reads every digest's counters on a server (digestDetailMetrics) over w (the
 // window or one step of it), each tagged with a "stat" label as digestDetailQuery does, and
@@ -219,7 +241,7 @@ func buildStatements(res []queries.PromResult, limit int) DBStatementsResponse {
 		}
 		return rows[i].Digest < rows[j].Digest
 	})
-	resp := DBStatementsResponse{Digests: len(rows), TotalTimeMs: roundTo(total*1000, 3), DigestTextLimit: cut}
+	resp := DBStatementsResponse{Kind: "mysql", Digests: len(rows), TotalTimeMs: roundTo(total*1000, 3), DigestTextLimit: cut}
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}
@@ -252,16 +274,28 @@ func (a *App) queryStatements(ctx context.Context, prom promQuerier, id string, 
 	}
 	logger := log.DefaultLogger.With("handler", "database-statements")
 	empty := DBStatementsResponse{Statements: []DBStatementRow{}, WindowSeconds: int(to.Sub(from).Seconds())}
-	s, err := mysqlServerOf(ctx, prom, id, from, to)
+	s, err := statementServerOf(ctx, prom, id, from, to)
 	if err != nil {
 		logger.Warn("exporter targets query failed", "error", err)
 		empty.Incomplete = []string{"statements"}
 		return empty
 	}
 	if s == nil {
-		empty.Note = "No MySQL server with this id reported in the window."
+		empty.Note = noStatementServer
 		return empty
 	}
+	if isPostgres(s.kind) {
+		empty.Kind = "postgres"
+		resp, err := a.queryPGStatements(ctx, prom, s, from, to)
+		if err != nil {
+			logger.Warn("statements query failed", "server", id, "error", err)
+			empty.Incomplete = []string{"statements"}
+			return empty
+		}
+		resp.WindowSeconds = empty.WindowSeconds
+		return resp
+	}
+	empty.Kind = "mysql"
 	anchored := a.cachedOrDetectCapabilities(ctx).SpanMetrics.Anchored
 	legs := func(w string) string { return statementsQuery(s.target.selector, w, anchored) }
 	res, err := dbWindowQuery(ctx, prom, legs, sumAll, a.cachedOrDetectCapabilities(ctx), from, to)
@@ -395,7 +429,7 @@ func (a *App) queryStatementServices(ctx context.Context, headers http.Header, p
 		return resp
 	}
 	api := a.newTempoAPI(ctx, headers, tracesUID)
-	s, err := mysqlServerOf(ctx, prom, id, from, to)
+	s, err := statementServerOf(ctx, prom, id, from, to)
 	if err != nil || s == nil || api == nil {
 		resp.Incomplete = []string{"servers"}
 		return resp
@@ -414,18 +448,30 @@ func (a *App) queryStatementServices(ctx context.Context, headers http.Header, p
 		}
 		stmts[h.Address] = hs
 	}
-	res, err := sharedInstant(ctx, prom, mysqlDigestCallsQuery(promWindow(tieFrom, tieTo)), tieTo)
-	if err != nil {
-		logger.Warn("mysql digests query failed", "error", err)
-		resp.Incomplete = append(resp.Incomplete, "digests")
-		return resp
+	var digests []mysqlDigest
+	if isPostgres(s.kind) {
+		src := pgSourceOf(s.kind)
+		res, err := sharedInstant(ctx, prom, pgStatementsQuery(src, s.target.selector, "", "", promWindow(tieFrom, tieTo), false), tieTo)
+		if err != nil {
+			logger.Warn("postgres statements query failed", "error", err)
+			resp.Incomplete = append(resp.Incomplete, "digests")
+			return resp
+		}
+		digests = pgDigests(src, res)
+	} else {
+		res, err := sharedInstant(ctx, prom, mysqlDigestCallsQuery(promWindow(tieFrom, tieTo)), tieTo)
+		if err != nil {
+			logger.Warn("mysql digests query failed", "error", err)
+			resp.Incomplete = append(resp.Incomplete, "digests")
+			return resp
+		}
+		f, err := dbDiscover(ctx, prom, from, to)
+		if err != nil {
+			resp.Incomplete = append(resp.Incomplete, "servers")
+			return resp
+		}
+		digests = digestsByServer(res, f)[s.target.selector]
 	}
-	f, err := dbDiscover(ctx, prom, from, to)
-	if err != nil {
-		resp.Incomplete = append(resp.Incomplete, "servers")
-		return resp
-	}
-	digests := digestsByServer(res, f)[s.target.selector]
 	out := statementServices(stmts, digests, func(service, namespace string) string {
 		return a.endpointSelectors(namespace, service, "", "server").svc
 	})
@@ -445,7 +491,7 @@ func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) 
 	q := req.URL.Query()
 	schema, digest := q.Get("schema"), q.Get("digest")
 	prom := a.dbProm(ctx)
-	if prom == nil || id == "" || !reDigestHex.MatchString(digest) || len(schema) > 256 {
+	if prom == nil || id == "" || !(reDigestHex.MatchString(digest) || rePGQueryID.MatchString(digest)) || len(schema) > 256 {
 		writeJSON(w, DBStatementDetailResponse{Timeline: DBTimeline{Times: []int64{}, Seconds: []float64{}, Panels: []DBPanel{}},
 			Note: "metrics datasource not configured, or no valid digest"})
 		return
@@ -519,16 +565,15 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 	}
 	logger := log.DefaultLogger.With("handler", "database-statement")
 	resp := DBStatementDetailResponse{Timeline: DBTimeline{Times: []int64{}, Seconds: []float64{}, Panels: []DBPanel{}}}
-	s, err := mysqlServerOf(ctx, prom, id, from, to)
+	s, err := statementServerOf(ctx, prom, id, from, to)
 	if err != nil {
 		resp.Incomplete = []string{"statement"}
 		return resp
 	}
 	if s == nil {
-		resp.Note = "No MySQL server with this id reported in the window."
+		resp.Note = noStatementServer
 		return resp
 	}
-	sel := s.target.selector + `, schema=` + promStr(schema) + `, digest=` + promStr(digest)
 	plan := dbFleetPlan(caps, from, to)
 	buckets := plan.buckets()
 	resp.Timeline.StepMs = plan.step.Milliseconds()
@@ -536,6 +581,14 @@ func (a *App) queryStatementDetail(ctx context.Context, prom promQuerier, caps q
 		resp.Timeline.Times = append(resp.Timeline.Times, b.startMs)
 		resp.Timeline.Seconds = append(resp.Timeline.Seconds, float64(b.endMs-b.startMs)/1000)
 	}
+	if isPostgres(s.kind) {
+		if !rePGQueryID.MatchString(digest) {
+			resp.Note = "Not a Postgres queryid."
+			return resp
+		}
+		return a.pgStatementDetail(ctx, prom, caps, s, schema, digest, from, to, plan, resp)
+	}
+	sel := s.target.selector + `, schema=` + promStr(schema) + `, digest=` + promStr(digest)
 	var winRes, rangeRes, totalRes []queries.PromResult
 	var winErr, rangeErr, totalErr error
 	var wg sync.WaitGroup

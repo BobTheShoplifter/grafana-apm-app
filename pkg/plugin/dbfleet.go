@@ -19,7 +19,8 @@ import (
 )
 
 // The Databases page: every database server the exporters report (mysqld_exporter,
-// redis_exporter, CloudNativePG), in the manner of an APM tool's database monitoring. One row
+// redis_exporter, CloudNativePG, postgres_exporter: dbpostgres.go), in the manner of an APM
+// tool's database monitoring. One row
 // per server with its health in words (pills), its throughput, main latency figure and
 // connections against the limit, and the services that use it where the tie is certain
 // (dbfleet_ties.go).
@@ -27,7 +28,7 @@ import (
 // A server is what its exporter targets report, grouped so that it keeps one identity over the
 // window:
 //
-//   - mysqld_exporter and redis_exporter targets are grouped by job, namespace, topology and the
+//   - mysqld_exporter, redis_exporter and postgres_exporter targets are grouped by job, namespace, topology and the
 //     pod's workload (the pod name without its ReplicaSet hash or StatefulSet ordinal). An
 //     exporter pod that restarts (new instance address) stays the same member, and the pods of
 //     a replicated Redis (one exporter sidecar per pod) are the members of one server. A target
@@ -88,9 +89,11 @@ type DBState struct {
 // DBServerRow is one database server on the Databases page.
 type DBServerRow struct {
 	// ID names the server in URLs: kind~scope~namespace~name (see serverIDs).
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	ID string `json:"id"`
+	// Kind is the database (mysql, redis, postgres); Source the exporter it is read from.
+	Kind   string `json:"kind"`
+	Source string `json:"source,omitempty"`
+	Name   string `json:"name"`
 	// Namespace is the exporter's (or the CloudNativePG cluster's) Kubernetes namespace.
 	Namespace string `json:"namespace,omitempty"`
 	// Scope is the Kubernetes cluster (or other topology label) its series carry.
@@ -270,7 +273,7 @@ func (f dbFleet) locate(kind string, m map[string]string) (*dbServer, string) {
 
 // dbExporterPorts are the ports mysqld_exporter and redis_exporter listen on. A target there is
 // the exporter pod's own address; a multi-target exporter's targets carry the database's.
-var dbExporterPorts = map[string]string{"mysql": "9104", "redis": "9121"}
+var dbExporterPorts = map[string]string{"mysql": "9104", "redis": "9121", kindPGExporter: "9187"}
 
 // podMoved: a pod scraped at several addresses that are each an IP on the exporter's own port is
 // one exporter that came back on a new address (a StatefulSet pod keeps its name across
@@ -441,7 +444,7 @@ func idSegment(s string) string {
 func serverIDs(servers []*dbServer) {
 	count := map[string]int{}
 	base := func(s *dbServer) string {
-		return s.kind + "~" + idSegment(s.scope) + "~" + idSegment(s.namespace) + "~" + idSegment(s.name)
+		return dbEngine(s.kind) + "~" + idSegment(s.scope) + "~" + idSegment(s.namespace) + "~" + idSegment(s.name)
 	}
 	for _, s := range servers {
 		count[base(s)]++
@@ -588,6 +591,7 @@ func upNowExprs() []statExpr {
 		{"up_now_mysql", leg("mysql_up")},
 		{"up_now_redis", leg("redis_up")},
 		{"up_now_postgres", leg("cnpg_collector_up")},
+		{"up_now_" + kindPGExporter, leg("pg_up")},
 	}
 }
 
@@ -683,35 +687,39 @@ func redisWindowExprs(sel, w string, anchored bool) []statExpr {
 	}
 }
 
-// postgresWindowExprs: step is the subquery step for the peaks of sums (backends).
-func postgresWindowExprs(sel, w, step string, anchored bool) []statExpr {
+// postgresWindowExprs read every Postgres target of one family (src) over w: step is the
+// subquery step for the peaks of sums (backends). The keys are postgresServerStats'.
+func postgresWindowExprs(src pgSource, sel, w, step string, anchored bool) []statExpr {
 	by := dbMemberBy
-	s := "{" + sel + "}"
-	f := func(agg, fn, metric string) string {
-		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, metric, s, w, anchored))
+	f := func(agg, fn string, m pgMetric) string {
+		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, m.name, m.braces(sel), w, anchored))
 	}
-	peak := func(metric string) string {
-		return fmt.Sprintf(`max_over_time(sum by (%s) (%s%s)[%s:%s])`, by, metric, s, w, step)
+	peak := func(m pgMetric) string {
+		return fmt.Sprintf(`max_over_time(sum by (%s) (%s)[%s:%s])`, by, m.in(sel), w, step)
 	}
-	return []statExpr{
+	exprs := []statExpr{
 		// cnpg_collector_up may carry another `cluster` label than the rest: it is found by pod and
 		// address (fleetSeriesKey), and read without the server's topology matcher.
-		{"up_min", f("min", "min_over_time", "cnpg_collector_up")},
-		{"backends_max", peak("cnpg_backends_total")},
-		{"waiting_max", peak("cnpg_backends_waiting_total")},
-		{"max_tx_s", f("max", "max_over_time", "cnpg_backends_max_tx_duration_seconds")},
-		{"max_connections", fmt.Sprintf(`max by (%s) (max_over_time(cnpg_pg_settings_setting{name="max_connections"%s}[%s]))`, by, withSel(sel), w)},
-		{"blks_hit", f("sum", "increase", "cnpg_pg_stat_database_blks_hit")},
-		{"blks_read", f("sum", "increase", "cnpg_pg_stat_database_blks_read")},
-		{"commits", f("sum", "increase", "cnpg_pg_stat_database_xact_commit")},
-		{"rollbacks", f("sum", "increase", "cnpg_pg_stat_database_xact_rollback")},
-		{"deadlocks", f("sum", "increase", "cnpg_pg_stat_database_deadlocks")},
-		{"temp_bytes", f("sum", "increase", "cnpg_pg_stat_database_temp_bytes")},
-		{"repl_lag_max", f("max", "max_over_time", "cnpg_pg_replication_lag")},
-		{"in_recovery", f("max", "last_over_time", "cnpg_pg_replication_in_recovery")},
-		{"db_size", f("sum", "last_over_time", "cnpg_pg_database_size_bytes")},
-		{"version", fmt.Sprintf(`max by (%s, full) (last_over_time(cnpg_collector_postgres_version%s[%s]))`, by, s, w)},
+		{"up_min", f("min", "min_over_time", src.up)},
+		{"backends_max", peak(src.backends)},
 	}
+	if src.waiting.name != "" {
+		exprs = append(exprs, statExpr{"waiting_max", peak(src.waiting)})
+	}
+	return append(exprs,
+		statExpr{"max_tx_s", f("max", "max_over_time", src.maxTx)},
+		statExpr{"max_connections", f("max", "max_over_time", src.maxConn)},
+		statExpr{"blks_hit", f("sum", "increase", src.blksHit)},
+		statExpr{"blks_read", f("sum", "increase", src.blksRead)},
+		statExpr{"commits", f("sum", "increase", src.commits)},
+		statExpr{"rollbacks", f("sum", "increase", src.rollbacks)},
+		statExpr{"deadlocks", f("sum", "increase", src.deadlocks)},
+		statExpr{"temp_bytes", f("sum", "increase", src.tempBytes)},
+		statExpr{"repl_lag_max", f("max", "max_over_time", src.replLag)},
+		statExpr{"in_recovery", f("max", "last_over_time", src.inRecovery)},
+		statExpr{"db_size", f("sum", "last_over_time", src.dbSize)},
+		statExpr{"version", fmt.Sprintf(`max by (%s, %s) (last_over_time(%s[%s]))`, by, src.versionLabel, src.version.in(sel), w)},
+	)
 }
 
 // fleetRangeExprs read each target's throughput and up per step (one range query for every
@@ -728,6 +736,8 @@ func fleetRangeExprs(step time.Duration, anchored bool) []statExpr {
 		{"redis_role", fmt.Sprintf(`max by (%s, role) (max_over_time(redis_instance_info%s))`, by, plain)},
 		{"pg_tp", fmt.Sprintf(`sum by (%[1]s) (increase(cnpg_pg_stat_database_xact_commit%[2]s)) + sum by (%[1]s) (increase(cnpg_pg_stat_database_xact_rollback%[2]s))`, by, inc)},
 		{"pg_up", fmt.Sprintf(`min by (%s, role) (min_over_time(cnpg_collector_up%s))`, by, plain)},
+		{"pgx_tp", fmt.Sprintf(`sum by (%[1]s) (increase(pg_stat_database_xact_commit%[2]s)) + sum by (%[1]s) (increase(pg_stat_database_xact_rollback%[2]s))`, by, inc)},
+		{"pgx_up", fmt.Sprintf(`min by (%s) (min_over_time(pg_up%s))`, by, plain)},
 	}
 }
 
@@ -740,6 +750,8 @@ func kindOfLeg(key string) string {
 		return "redis"
 	case strings.HasPrefix(key, "pg_"):
 		return "postgres"
+	case strings.HasPrefix(key, "pgx_"):
+		return kindPGExporter
 	}
 	return ""
 }
@@ -1000,7 +1012,7 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		snap.incomplete = append(snap.incomplete, what)
 		mu.Unlock()
 	}
-	wg.Add(7)
+	wg.Add(8)
 	go func() {
 		defer wg.Done()
 		f, err := dbDiscover(ctx, prom, from, to)
@@ -1031,18 +1043,19 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		snap.upNow = res
 	}()
 	for _, k := range []struct {
-		kind string
-		legs func(w string) []statExpr
+		kind, part string
+		legs       func(w string) []statExpr
 	}{
-		{"mysql", func(w string) []statExpr { return mysqlWindowExprs("", w, anchored) }},
-		{"redis", func(w string) []statExpr { return redisWindowExprs("", w, anchored) }},
-		{"postgres", func(w string) []statExpr { return postgresWindowExprs("", w, sub, anchored) }},
+		{"mysql", "mysql", func(w string) []statExpr { return mysqlWindowExprs("", w, anchored) }},
+		{"redis", "redis", func(w string) []statExpr { return redisWindowExprs("", w, anchored) }},
+		{"postgres", "postgres", func(w string) []statExpr { return postgresWindowExprs(cnpgSource, "", w, sub, anchored) }},
+		{kindPGExporter, "postgres_exporter", func(w string) []statExpr { return postgresWindowExprs(pgExporterSource, "", w, sub, anchored) }},
 	} {
 		go func() {
 			defer wg.Done()
 			res, err := dbWindowQuery(ctx, prom, func(w string) string { return dbLegs(k.legs(w)) }, statReducer(dbStatLabel, dbReducer), caps, from, to)
 			if err != nil {
-				fail(k.kind, err)
+				fail(k.part, err)
 				return
 			}
 			mu.Lock()
@@ -1132,7 +1145,7 @@ func (snap dbFleetSnapshot) accumulate() map[*dbServer]*serverAcc {
 			a := acc(s)
 			key := r.Metric[dbStatLabel]
 			if key == "version" {
-				a.version[member] = firstNonEmpty(r.Metric["version"], r.Metric["redis_version"], r.Metric["full"])
+				a.version[member] = firstNonEmpty(r.Metric["version"], r.Metric["redis_version"], r.Metric["full"], pgVersion(r.Metric))
 				continue
 			}
 			v := r.Value.Float()
@@ -1261,9 +1274,10 @@ func buildFleetRows(snap dbFleetSnapshot, env string) ([]DBServerRow, int) {
 
 // fleetRow is one server's row.
 func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64) DBServerRow {
-	row := DBServerRow{ID: s.id, Kind: s.kind, Name: s.name, Namespace: s.namespace, Scope: s.scope,
+	engine := dbEngine(s.kind)
+	row := DBServerRow{ID: s.id, Kind: engine, Source: dbSources[s.kind], Name: s.name, Namespace: s.namespace, Scope: s.scope,
 		Environment: snap.envs.envOf(s.scopeLabel, s.scope), Members: []DBMember{}, States: []DBState{}, Stats: []ServerStat{},
-		ThroughputUnit: dbThroughputUnits[s.kind], LatencyLabel: dbLatencyLabels[s.kind], ConnectionsLabel: dbConnectionLabels[s.kind],
+		ThroughputUnit: dbThroughputUnits[engine], LatencyLabel: dbLatencyLabels[engine], ConnectionsLabel: dbConnectionLabels[engine],
 		ThroughputSeries: make([]*float64, len(snap.buckets))}
 	if a == nil {
 		a = newServerAcc(s)
@@ -1317,7 +1331,7 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 		x := roundTo(*v/secs, 4)
 		row.ThroughputSeries[i] = &x
 	}
-	switch s.kind {
+	switch engine {
 	case "mysql":
 		if q, ok := vals["queries"]; ok {
 			vals["qps"] = q / windowSec
@@ -1353,7 +1367,7 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 	if row.Stats == nil {
 		row.Stats = []ServerStat{}
 	}
-	row.States = fleetStates(s.kind, vals, a.vals, row)
+	row.States = fleetStates(engine, vals, a.vals, row)
 	return row
 }
 

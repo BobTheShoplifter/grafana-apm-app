@@ -14,10 +14,14 @@ import { formatCount } from '../queues/queueModel';
 import { formatShare } from './dbModel';
 
 /**
- * A MySQL server's Top statements, from every client: each digest's share of the server's
- * statement time, calls, average time, rows examined per row returned, scans without an index,
- * temporary tables on disk, lock time and errors, sortable, with its flags as pills and the
- * services that run it where the digest match is unambiguous. A row opens the statement drawer.
+ * A server's Top statements, from every client: each statement's share of the server's statement
+ * time, calls and average time, sortable, with its flags as pills and the services that run it
+ * where the match is unambiguous. A row opens the statement drawer.
+ *
+ * MySQL (performance_schema digests) adds rows examined per row returned, scans without an index,
+ * temporary tables on disk, lock time and errors. Postgres (pg_stat_statements) adds rows per
+ * call, the shared-buffer hit share (CloudNativePG) and block I/O time per call (postgres_exporter,
+ * shown only when Postgres tracks I/O timing).
  */
 
 export type StatementSortField =
@@ -28,7 +32,18 @@ export type StatementSortField =
   | 'noIndexShare'
   | 'tmpDiskTables'
   | 'lockTimeMsPerCall'
-  | 'errors';
+  | 'errors'
+  | 'rowsPerCall'
+  | 'cacheHitShare'
+  | 'ioTimeMsPerCall';
+
+/** Which Postgres columns the statements have numbers for. Pure. */
+export function postgresColumns(rows: DBStatementRow[]): { cacheHit: boolean; io: boolean } {
+  return {
+    cacheHit: rows.some((r) => r.cacheHitShare !== undefined),
+    io: rows.some((r) => (r.ioTimeMsPerCall ?? 0) > 0),
+  };
+}
 
 const SHOWN = 25;
 
@@ -70,10 +85,16 @@ export function TopStatements({
           tmpDiskTables: s.tmpDiskTables,
           lockTimeMsPerCall: s.lockTimeMsPerCall,
           errors: s.errors,
+          rowsPerCall: s.rowsPerCall ?? 0,
+          // A statement with no block reads sorts as fully cached.
+          cacheHitShare: s.cacheHitShare ?? 1,
+          ioTimeMsPerCall: s.ioTimeMsPerCall ?? 0,
         }))
         .sort(comparator),
     [data.statements, comparator]
   );
+  const pg = data.kind === 'postgres';
+  const cols = useMemo(() => postgresColumns(data.statements), [data.statements]);
   if (data.statements.length === 0) {
     return (
       <p className={styles.muted}>{data.note ?? 'The server ran no statement the exporter reports in the window.'}</p>
@@ -87,9 +108,9 @@ export function TopStatements({
     <>
       <table className={styles.table} data-testid="db-statements">
         <colgroup>
-          <col style={{ width: '38%' }} />
+          <col style={{ width: pg ? '50%' : '38%' }} />
           <col style={{ width: '9%' }} />
-          <col span={7} />
+          <col span={pg ? 2 + Number(cols.cacheHit) + Number(cols.io) + 1 : 7} />
         </colgroup>
         <thead>
           <tr>
@@ -97,11 +118,21 @@ export function TopStatements({
             {header('timeShare', 'Time')}
             {header('calls', 'Calls')}
             {header('avgLatencyMs', 'Avg')}
-            {header('rowsExaminedPerReturned', 'Examined / row')}
-            {header('noIndexShare', 'No index')}
-            {header('tmpDiskTables', 'Tmp on disk')}
-            {header('lockTimeMsPerCall', 'Lock/call')}
-            {header('errors', 'Errors')}
+            {pg ? (
+              <>
+                {header('rowsPerCall', 'Rows/call')}
+                {cols.cacheHit && header('cacheHitShare', 'Cache hit')}
+                {cols.io && header('ioTimeMsPerCall', 'I/O/call')}
+              </>
+            ) : (
+              <>
+                {header('rowsExaminedPerReturned', 'Examined / row')}
+                {header('noIndexShare', 'No index')}
+                {header('tmpDiskTables', 'Tmp on disk')}
+                {header('lockTimeMsPerCall', 'Lock/call')}
+                {header('errors', 'Errors')}
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -127,7 +158,10 @@ export function TopStatements({
                       <Spinner inline size="xs" />
                     ) : (
                       users.length > 0 && (
-                        <span className={styles.muted} title="Services whose statements match this digest, and only it">
+                        <span
+                          className={styles.muted}
+                          title="Services whose statements match this statement, and only it"
+                        >
                           {users.map((u) => u.service).join(', ')}
                         </span>
                       )
@@ -144,17 +178,33 @@ export function TopStatements({
                 </td>
                 <td className={styles.numCell}>{formatCount(s.calls)}</td>
                 <td className={styles.numCell}>{formatMs(s.avgLatencyMs)}</td>
-                <td className={s.rowsExaminedPerReturned >= 100 ? styles.warnCell : styles.numCell}>
-                  {s.rowsExaminedPerReturned > 0 ? formatCount(s.rowsExaminedPerReturned) : '–'}
-                </td>
-                <td className={s.noIndexShare >= 0.5 ? styles.warnCell : styles.numCell}>
-                  {s.noIndexShare > 0 ? formatShare(s.noIndexShare) : '–'}
-                </td>
-                <td className={s.tmpDiskTables > 0 ? styles.warnCell : styles.numCell}>
-                  {formatCount(s.tmpDiskTables)}
-                </td>
-                <td className={styles.numCell}>{s.lockTimeMsPerCall > 0 ? formatMs(s.lockTimeMsPerCall) : '–'}</td>
-                <td className={s.errors > 0 ? styles.errorCell : styles.numCell}>{formatCount(s.errors)}</td>
+                {pg ? (
+                  <>
+                    <td className={styles.numCell}>{s.rowsPerCall !== undefined ? formatCount(s.rowsPerCall) : '–'}</td>
+                    {cols.cacheHit && (
+                      <td className={(s.cacheHitShare ?? 1) < 0.9 ? styles.warnCell : styles.numCell}>
+                        {s.cacheHitShare !== undefined ? formatShare(s.cacheHitShare) : '–'}
+                      </td>
+                    )}
+                    {cols.io && (
+                      <td className={styles.numCell}>{s.ioTimeMsPerCall ? formatMs(s.ioTimeMsPerCall) : '–'}</td>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <td className={s.rowsExaminedPerReturned >= 100 ? styles.warnCell : styles.numCell}>
+                      {s.rowsExaminedPerReturned > 0 ? formatCount(s.rowsExaminedPerReturned) : '–'}
+                    </td>
+                    <td className={s.noIndexShare >= 0.5 ? styles.warnCell : styles.numCell}>
+                      {s.noIndexShare > 0 ? formatShare(s.noIndexShare) : '–'}
+                    </td>
+                    <td className={s.tmpDiskTables > 0 ? styles.warnCell : styles.numCell}>
+                      {formatCount(s.tmpDiskTables)}
+                    </td>
+                    <td className={styles.numCell}>{s.lockTimeMsPerCall > 0 ? formatMs(s.lockTimeMsPerCall) : '–'}</td>
+                    <td className={s.errors > 0 ? styles.errorCell : styles.numCell}>{formatCount(s.errors)}</td>
+                  </>
+                )}
               </tr>
             );
           })}
@@ -172,7 +222,8 @@ export function TopStatements({
 /** The services-match line under the table. Pure. */
 export function servicesNote(
   s: DBStatementServicesResponse | null | undefined,
-  digestTextLimit?: number
+  digestTextLimit?: number,
+  kind?: string
 ): string | null {
   if (!s) {
     return null;
@@ -181,7 +232,7 @@ export function servicesNote(
     return s.note;
   }
   const parts = [
-    `Services from traces of the tied hosts (${s.hosts.join(', ') || 'none'}): ${s.matched} statement${s.matched === 1 ? '' : 's'} matched exactly one digest`,
+    `Services from traces of the tied hosts (${s.hosts.join(', ') || 'none'}): ${s.matched} statement${s.matched === 1 ? '' : 's'} matched exactly one ${kind === 'postgres' ? "of the server's statements" : 'digest'}`,
   ];
   if (s.ambiguous > 0) {
     parts.push(`${s.ambiguous} fit more than one and are left out`);
@@ -197,7 +248,7 @@ export function servicesNote(
 }
 
 export function StatementsLoading() {
-  return <LoadingPlaceholder text="Reading the server's statement digests…" />;
+  return <LoadingPlaceholder text="Reading the server's statements…" />;
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
