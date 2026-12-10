@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.37.1
+
+### Bug Fixes
+
+* **databases:** over a long window, a Redis or MySQL exporter pod that restarted on a new
+  address (a StatefulSet pod keeps its name) stays one instance of its server; before, every
+  such pod became a server of its own, not reporting and flagged.
+* **databases:** a statement's share of time in its drawer is of the server's statement time,
+  as in Top statements (it showed 100%).
+* **databases:** a server that was down earlier in the window but is up at its end reads
+  "Was down" instead of "Down"; Postgres's unnamed shared-catalogs row is no longer listed as a
+  database.
+
 ## 0.37.0
 
 ### Features
