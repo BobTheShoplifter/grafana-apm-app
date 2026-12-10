@@ -1,6 +1,5 @@
 import type { ChangeFlag } from '../../api/changes';
-import type { ReportNumbers } from '../../api/weeklyReport';
-import { reportRequest } from '../../api/weeklyReport';
+import { ReportNumbers, reportRequest } from '../../api/weeklyReport';
 import {
   endpointHref,
   errorRateDelta,
