@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -518,9 +519,14 @@ func TestPlanSeriesCoversThePartialEnds(t *testing.T) {
 	})
 	defer srv.Close()
 	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
-	var ranges []time.Duration
+	var (
+		mu     sync.Mutex
+		ranges []time.Duration
+	)
 	res, err := planSeries(ctx, queries.NewPrometheusClient(srv.URL, ""), func(rng time.Duration) string {
+		mu.Lock()
 		ranges = append(ranges, rng)
+		mu.Unlock()
 		return dbLegs([]statExpr{{"x", fmt.Sprintf("sum(increase(m[%ds]))", int(rng.Seconds()))}})
 	}, plan)
 	if err != nil {
