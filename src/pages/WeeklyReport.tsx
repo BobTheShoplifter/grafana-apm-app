@@ -66,8 +66,9 @@ function parseTarget(raw: string | null): number {
  */
 function WeeklyReport() {
   const { namespace: rawNs = '', service: rawSvc } = useParams<{ namespace: string; service?: string }>();
-  const namespace = decodeURIComponent(rawNs) === '_' ? '' : decodeURIComponent(rawNs);
-  const service = rawSvc ? decodeURIComponent(rawSvc) : undefined;
+  // react-router hands params over decoded; decoding again broke a service named like "50%off".
+  const namespace = rawNs === '_' ? '' : rawNs;
+  const service = rawSvc || undefined;
   const styles = useStyles2(getStyles);
   const appNavigate = useAppNavigate();
   const [searchParams] = useSearchParams();

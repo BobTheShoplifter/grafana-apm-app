@@ -57,7 +57,10 @@ interface Props {
  */
 export function ReportServiceCard({ service: s, report, single, latencyPending, serviceReportHref }: Props) {
   const styles = useStyles2(getStyles);
-  const [open, setOpen] = useState(opensExpanded(s, single));
+  // Null until the user toggles it: the report arrives in three reads and a service can turn
+  // "Regressed" on a later one, so the default follows the latest state.
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const open = toggled ?? opensExpanded(s, single);
   const compared = report.compared && s.state !== 'new' && !s.note;
   const env = report.environment;
   const hasDetails =
