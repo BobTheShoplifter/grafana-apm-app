@@ -32,6 +32,10 @@ const STATE_LABELS: Record<string, string> = {
 };
 
 export function stateLabel(s: DBState): string {
+  // Down earlier in the window but up at its end is informational, not an outage now.
+  if (s.kind === 'down' && s.severity === 'info') {
+    return 'Was down';
+  }
   return STATE_LABELS[s.kind] ?? s.kind;
 }
 

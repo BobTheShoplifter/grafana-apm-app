@@ -67,6 +67,8 @@ describe('dbModel', () => {
     expect(kindIcon('postgres')).toBe('postgresql');
     expect(stateLabel({ kind: 'near-max-connections', severity: 'warning', detail: '' })).toBe('Near max connections');
     expect(stateLabel({ kind: 'something-new', severity: 'info', detail: '' })).toBe('something-new');
+    expect(stateLabel({ kind: 'down', severity: 'critical', detail: '' })).toBe('Down');
+    expect(stateLabel({ kind: 'down', severity: 'info', detail: '' })).toBe('Was down');
   });
 
   it('ranks attention: critical, then warning, info does not count', () => {
