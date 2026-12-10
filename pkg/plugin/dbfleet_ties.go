@@ -519,12 +519,12 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 	plan := planSpanMetrics(from, spanMetricsEnd(from, to, now), caps.SpanMetrics.Anchored)
 
 	var (
-		wg                              sync.WaitGroup
-		data                            spanMetricsData
-		smFailed                        []string
-		fleet                           dbFleet
+		wg                                      sync.WaitGroup
+		data                                    spanMetricsData
+		smFailed                                []string
+		fleet                                   dbFleet
 		fleetErr, placesErr, envErr, digestsErr error
-		placesRes, envRes, digestsRes   []queries.PromResult
+		placesRes, envRes, digestsRes           []queries.PromResult
 	)
 	wg.Add(5)
 	go func() {
