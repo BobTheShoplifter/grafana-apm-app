@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+* **backend:** a Jobs & handlers section on the Backend tab lists a service's entry points other
+  than HTTP (cron jobs, WebSocket, RPC, RabbitMQ, event and queue handlers) from the NestJS
+  instrumentation's `nestjs_handler_*` counters: type, handler, calls and rate in the window,
+  error share (rejected calls apart), p50/p95/p99, sortable, and the exception types thrown per
+  handler type. The counters count every call, so work that is not traced (a broadcast on a
+  timer) shows too. Long windows are read in hour or day steps. Hidden when a service has none.
+  `GET /services/{namespace}/{service}/handlers` serves it.
+* **ai:** `service_overview` lists the service's jobs and handlers, compactly.
+
+### Bug Fixes
+
+* **runtime:** the Node.js heap bar measures heap used against V8's heap limit
+  (`nodejs_heap_size_limit_bytes`), not against the committed heap, which V8 keeps just above
+  use, so every healthy app read 85-90% full. The card shows Heap used, Heap limit and Committed
+  (what V8 has reserved so far, drawn lighter in the bar), and warns above 80% of the limit.
+  Without a limit series it shows the numbers and no bar.
+
 ## 0.39.0
 
 ### Features

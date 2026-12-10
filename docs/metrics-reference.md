@@ -467,7 +467,8 @@ endpoints, not from OTel span metrics. They use different labels:
 | `nodejs_eventloop_delay_mean_seconds` | Gauge | Event loop mean delay |
 | `nodejs_eventloop_utilization_ratio` | Gauge | Event loop utilization (0–1) |
 | `nodejs_heap_size_used_bytes` | Gauge | V8 heap used |
-| `nodejs_heap_size_total_bytes` | Gauge | V8 heap total |
+| `nodejs_heap_size_total_bytes` | Gauge | V8 heap committed so far (kept just above use; shown as "Committed") |
+| `nodejs_heap_size_limit_bytes` | Gauge | V8 heap size limit: the heap bar measures used against it (no bar without it) |
 | `nodejs_external_memory_bytes` | Gauge | External (C++) memory |
 | `process_resident_memory_bytes` | Gauge | Resident set size (RSS) |
 | `nodejs_gc_duration_seconds` | Histogram | GC duration (by `kind`) |
@@ -479,6 +480,19 @@ endpoints, not from OTel span metrics. They use different labels:
 | `nodejs_version_info` | Info | Node.js version (label: `version`) |
 
 **Additional labels:** `kind` (GC type: scavenge, mark_sweep_compact)
+
+### NestJS jobs and handlers
+
+Scraped with the Node.js metrics (same labels). The Backend tab's Jobs & handlers section and the
+AI's `service_overview` read them; the section is hidden when a service has none.
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `nestjs_handler_calls_total` | Counter | Calls per `type`, `controller`, `handler`, `outcome` (success, rejected, error) |
+| `nestjs_handler_duration_seconds` | Histogram | Handler duration, same labels |
+| `nestjs_exceptions_total` | Counter | Exceptions per `type`, `exception`, `expected` |
+
+**`type`:** cron, ws (WebSocket), rpc, rmq (RabbitMQ), event, queue; http too for exceptions.
 
 ### Go
 
