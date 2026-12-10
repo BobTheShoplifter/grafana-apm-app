@@ -595,14 +595,6 @@ func upNowExprs() []statExpr {
 	}
 }
 
-// withSel is a selector's matchers with a leading comma, or "".
-func withSel(sel string) string {
-	if sel == "" {
-		return ""
-	}
-	return ", " + sel
-}
-
 // windowFn is a range function over w, anchored (exact counts) for increase when asked.
 func windowFn(fn, metric, sel, w string, anchored bool) string {
 	r := "[" + w + "]"
@@ -689,8 +681,9 @@ func redisWindowExprs(sel, w string, anchored bool) []statExpr {
 
 // postgresWindowExprs read every Postgres target of one family (src) over w: step is the
 // subquery step for the peaks of sums (backends). The keys are postgresServerStats'.
-func postgresWindowExprs(src pgSource, sel, w, step string, anchored bool) []statExpr {
+func postgresWindowExprs(src pgSource, w, step string, anchored bool) []statExpr {
 	by := dbMemberBy
+	sel := ""
 	f := func(agg, fn string, m pgMetric) string {
 		return fmt.Sprintf(`%s by (%s) (%s)`, agg, by, windowFn(fn, m.name, m.braces(sel), w, anchored))
 	}
@@ -1048,8 +1041,8 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 	}{
 		{"mysql", "mysql", func(w string) []statExpr { return mysqlWindowExprs("", w, anchored) }},
 		{"redis", "redis", func(w string) []statExpr { return redisWindowExprs("", w, anchored) }},
-		{"postgres", "postgres", func(w string) []statExpr { return postgresWindowExprs(cnpgSource, "", w, sub, anchored) }},
-		{kindPGExporter, "postgres_exporter", func(w string) []statExpr { return postgresWindowExprs(pgExporterSource, "", w, sub, anchored) }},
+		{"postgres", "postgres", func(w string) []statExpr { return postgresWindowExprs(cnpgSource, w, sub, anchored) }},
+		{kindPGExporter, "postgres_exporter", func(w string) []statExpr { return postgresWindowExprs(pgExporterSource, w, sub, anchored) }},
 	} {
 		go func() {
 			defer wg.Done()

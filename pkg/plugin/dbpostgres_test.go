@@ -46,7 +46,7 @@ func TestPostgresExporterServer(t *testing.T) {
 }
 
 func TestPostgresExporterExprs(t *testing.T) {
-	legs := dbLegs(postgresWindowExprs(pgExporterSource, "", "3600s", "60s", false))
+	legs := dbLegs(postgresWindowExprs(pgExporterSource, "3600s", "60s", false))
 	for _, want := range []string{`pg_stat_activity_count{backend_type="client backend"}`, "pg_settings_max_connections{}", "pg_stat_database_xact_commit{}", "short_version)"} {
 		if !strings.Contains(legs, want) {
 			t.Errorf("window legs lack %s: %s", want, legs)
@@ -56,7 +56,7 @@ func TestPostgresExporterExprs(t *testing.T) {
 		t.Errorf("postgres_exporter reports no lock waits and no cnpg_ series: %s", legs)
 	}
 	// CloudNativePG keeps its expressions.
-	cnpg := dbLegs(postgresWindowExprs(cnpgSource, "", "3600s", "60s", false))
+	cnpg := dbLegs(postgresWindowExprs(cnpgSource, "3600s", "60s", false))
 	for _, want := range []string{`cnpg_pg_settings_setting{name="max_connections"}`, "waiting_max", "cnpg_backends_total{}", "full)"} {
 		if !strings.Contains(cnpg, want) {
 			t.Errorf("cnpg legs lack %s: %s", want, cnpg)
@@ -87,8 +87,8 @@ func TestPGStatementsQuery(t *testing.T) {
 	}
 }
 
-func pgStmtRes(stat, datname, queryid, value string, extra ...string) queries.PromResult {
-	return promRes(value, withLabels(labelsOf("stat", stat, "datname", datname, "queryid", queryid), extra...))
+func pgStmtRes(stat, datname, queryid, value string) queries.PromResult {
+	return promRes(value, labelsOf("stat", stat, "datname", datname, "queryid", queryid))
 }
 
 func TestBuildPGStatements(t *testing.T) {

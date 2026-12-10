@@ -491,7 +491,7 @@ func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) 
 	q := req.URL.Query()
 	schema, digest := q.Get("schema"), q.Get("digest")
 	prom := a.dbProm(ctx)
-	if prom == nil || id == "" || !(reDigestHex.MatchString(digest) || rePGQueryID.MatchString(digest)) || len(schema) > 256 {
+	if prom == nil || id == "" || (!reDigestHex.MatchString(digest) && !rePGQueryID.MatchString(digest)) || len(schema) > 256 {
 		writeJSON(w, DBStatementDetailResponse{Timeline: DBTimeline{Times: []int64{}, Seconds: []float64{}, Panels: []DBPanel{}},
 			Note: "metrics datasource not configured, or no valid digest"})
 		return
