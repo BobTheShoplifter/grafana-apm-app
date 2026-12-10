@@ -58,6 +58,8 @@ describe('RuntimeTab Node.js heap', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent(/heap V8 has reserved so far/);
 
     // 56 / 2240 = 2.5% (reads 3%), not 56 / 64 = 88%.
+    expect(within(memory).getByText('3%')).toBeInTheDocument();
+    expect(within(memory).queryByText('88%')).not.toBeInTheDocument();
     const bar = within(memory).getByTestId('utilization-bar');
     expect(within(bar).getByText('3%')).toBeInTheDocument();
     expect(within(memory).queryByText('88%')).not.toBeInTheDocument();
@@ -92,6 +94,20 @@ describe('RuntimeTab Node.js heap', () => {
     expect(within(memory).queryByText('Heap limit')).not.toBeInTheDocument();
     expect(within(memory).queryByTestId('utilization-bar')).not.toBeInTheDocument();
     expect(within(memory).queryByText(/%$/)).not.toBeInTheDocument();
+  });
+
+  it('shows the Node.js version with one v, whether or not the exporter sends one', async () => {
+    await renderCard(
+      nodejs({
+        versions: [
+          { version: 'v24.22.1', count: 1 },
+          { version: '22.15.0', count: 1 },
+        ],
+      })
+    );
+    expect(screen.getByText('v24.22.1')).toBeInTheDocument();
+    expect(screen.getByText('v22.15.0')).toBeInTheDocument();
+    expect(screen.queryByText(/^vv/)).not.toBeInTheDocument();
   });
 
   it('treats a missing heapLimit field like no limit series', async () => {

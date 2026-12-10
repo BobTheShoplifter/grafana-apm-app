@@ -22,6 +22,8 @@
   use, so every healthy app read 85-90% full. The card shows Heap used, Heap limit and Committed
   (what V8 has reserved so far, drawn lighter in the bar), and warns above 80% of the limit.
   Without a limit series it shows the numbers and no bar.
+* **runtime:** the Node.js version badge no longer reads "vv24.22.1" when the exporter's version
+  already starts with a v.
 
 ## 0.39.0
 

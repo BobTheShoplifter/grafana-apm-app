@@ -228,7 +228,7 @@ function NodeJSCard({ nodejs }: { nodejs: NodeJSRuntime }) {
         <span>Node.js Runtime</span>
         <Badge text={`${nodejs.podCount} pod${nodejs.podCount !== 1 ? 's' : ''}`} color="green" />
         {nodejs.versions?.map((v) => (
-          <Badge key={v.version} text={`v${v.version}`} color="purple" />
+          <Badge key={v.version} text={`v${v.version.replace(/^v/, '')}`} color="purple" />
         ))}
       </div>
 
