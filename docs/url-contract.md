@@ -19,6 +19,8 @@ alias for at least two minor releases and note the change in the CHANGELOG.
 ```
 /a/nais-apm-app/service-map                               global service map (#22)
 /a/nais-apm-app/jobs                                      cron / Naisjob inventory (#74)
+/a/nais-apm-app/queues                                    message queues
+/a/nais-apm-app/queues/{system}/{name}                    one queue (or exchange)
 ```
 
 Both fleet pages read the global `from`/`to` and `environment` params (below) and
@@ -56,6 +58,31 @@ and follow the same stability promise as the shared params above.
 | `status`    | `failing`                                                                              | When set, shows only failing jobs (the only recognized value). |
 | `sort`      | `name` \| `namespace` \| `cluster` \| `schedule` \| `lastRun` \| `nextRun` \| `streak` | Sort column (default `name`).                                  |
 | `dir`       | `asc` \| `desc`                                                                        | Sort direction (default `asc`).                                |
+
+### Queues (`/queues`)
+
+| Param          | Values                                                                                                                       | Meaning                                                             |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `environment`  | environment name                                                                                                             | Same semantics as the shared `environment` param.                   |
+| `queuesQ`      | free text                                                                                                                    | Search over queue names, messaging systems and services.            |
+| `queuesSystem` | a `messaging.system` value (`rabbitmq`, `kafka`, ...)                                                                        | Show one messaging system only.                                     |
+| `queuesView`   | `attention`                                                                                                                  | Only the queues with a critical or warning state.                   |
+| `queuesSort`   | `attention` \| `name` \| `publishRate` \| `processRate` \| `processErrorRate` \| `processP95Ms` \| `timeInQueueMs` \| `backlog` \| `consumers` | Sort column (default `attention`: needing attention first, then busiest). |
+| `queuesDir`    | `asc` \| `desc`                                                                                                              | Sort direction (default `desc`).                                    |
+
+### Queue (`/queues/{system}/{name}`)
+
+`{system}` is the span attribute `messaging.system` (`_` when the spans carry
+none) and `{name}` the queue, topic or exchange name, each URL-encoded.
+
+| Param         | Values              | Meaning                                                                                          |
+| ------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
+| `kind`        | `exchange`          | The page of a RabbitMQ exchange (a producer's destination) instead of a queue. Absent: a queue.  |
+| `environment` | environment name    | Same semantics as the shared `environment` param.                                                |
+| `qtView`      | `slowest`           | The consumer trace list shows the slowest messages instead of the newest.                        |
+| `qtSort`, `qtDir` | trace list column, `asc` \| `desc` | The trace list's sort, as on the endpoint page.                                    |
+
+The page also opens the trace drawer from `traceId`/`spanId` (below).
 
 ### Issues tab facets (`tab=issues`)
 

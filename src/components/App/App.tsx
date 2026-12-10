@@ -16,6 +16,8 @@ const Dependencies = React.lazy(() => import('../../pages/Dependencies'));
 const ServiceMap = React.lazy(() => import('../../pages/ServiceMap'));
 const DependencyDetail = React.lazy(() => import('../../pages/DependencyDetail'));
 const EndpointDetail = React.lazy(() => import('../../pages/EndpointDetail'));
+const Queues = React.lazy(() => import('../../pages/Queues'));
+const QueueDetail = React.lazy(() => import('../../pages/QueueDetail'));
 
 function FavoritesRedirect() {
   const { search } = useLocation();
@@ -156,6 +158,22 @@ function App(props: AppRootProps) {
             element={
               <ErrorBoundary label="Dependencies">
                 <Dependencies />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.QueueDetail}
+            element={
+              <ErrorBoundary label="Queue detail">
+                <QueueDetail />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.Queues}
+            element={
+              <ErrorBoundary label="Queues">
+                <Queues />
               </ErrorBoundary>
             }
           />

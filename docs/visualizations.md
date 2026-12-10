@@ -216,6 +216,21 @@ drill-down.
 **Current usage:** Backend tab (RED panels, heatmap, runtime/USE stats),
 Frontend tab (web vitals, Loki panels), Traces tab, Logs tab.
 
+### Queue state pills (`QueueStatePills`)
+
+A queue's conditions as `Badge` pills next to its name, computed by the backend
+(`queueStates` in `pkg/plugin/queues.go`) so the page and the investigation's
+`queue_detail` tool agree. The tooltip says why.
+
+| Pill | Severity | Condition |
+|------|----------|-----------|
+| No consumers | 🔴 critical | Messages wait (ready + unacknowledged > 0), no consumer now, and the queue had consumers in the window (consumer spans, or the broker counted some) |
+| No consumers | grey (info) | The same, but no consumer was seen in the window either: normal for a dead-letter or parking queue |
+| Backlog growing | 🟠 warning | The backlog's last quarter of the window averages at least 25% (and 10 messages) above its first quarter, and it is still near its peak |
+| Errors | 🔴 > 5%, 🟠 > 1%, grey otherwise | Failed consumer spans in the window |
+
+**Current usage:** Queues page, queue page, a service's Queues section (Dependencies tab).
+
 ---
 
 ### Change markers and the "What changed" list (`changeMarkers.ts`, `components/WhatChanged/`)

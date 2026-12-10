@@ -7,6 +7,9 @@ import { DepTypeIcon, formatDepType } from '../../components/DepTypeIcon';
 import { formatDuration, formatRate, formatErrorRate } from '../../utils/format';
 import { SortHeader, ImpactBar, useTableSort, getTableStyles } from '../../components/SortableTable';
 import { groupDependencies, DepGroup } from '../../utils/depGroups';
+import { QueueRow } from '../../api/queues';
+import { LoadWhenVisible } from '../../components/LoadWhenVisible';
+import { ServiceQueues } from './ServiceQueues';
 
 interface DependenciesTabProps {
   service: string;
@@ -17,6 +20,14 @@ interface DependenciesTabProps {
   depsError?: string | null;
   onNavigateService: (name: string) => void;
   onNavigateDependency?: (name: string) => void;
+  /** With these the tab lists the service's queues too (lazily, below the dependencies). */
+  queues?: {
+    namespace: string;
+    fromMs: number;
+    toMs: number;
+    environment?: string;
+    onOpenQueue: (row: QueueRow) => void;
+  };
 }
 
 export function DependenciesTab({
@@ -28,6 +39,7 @@ export function DependenciesTab({
   depsError,
   onNavigateService,
   onNavigateDependency,
+  queues,
 }: DependenciesTabProps) {
   const styles = useStyles2(getStyles);
 
@@ -36,6 +48,19 @@ export function DependenciesTab({
   const loading = callersLoading || depsLoading;
 
   const depGroups = useMemo(() => groupDependencies(depList), [depList]);
+
+  const queueSection = queues ? (
+    <LoadWhenVisible minHeight={80}>
+      <ServiceQueues
+        service={service}
+        namespace={queues.namespace}
+        fromMs={queues.fromMs}
+        toMs={queues.toMs}
+        environment={queues.environment}
+        onOpenQueue={queues.onOpenQueue}
+      />
+    </LoadWhenVisible>
+  ) : null;
 
   if (loading && callerList.length === 0 && depList.length === 0) {
     return <LoadingPlaceholder text="Loading callers and dependencies..." />;
@@ -51,10 +76,13 @@ export function DependenciesTab({
 
   if (callerList.length === 0 && depList.length === 0) {
     return (
-      <Alert severity="info" title="No callers or dependencies detected">
-        No callers or dependencies found for {service}. Callers are detected from inbound service graph edges.
-        Dependencies are detected from outbound client spans (HTTP calls, database queries, etc.) in span metrics.
-      </Alert>
+      <div className={styles.container}>
+        <Alert severity="info" title="No callers or dependencies detected">
+          No callers or dependencies found for {service}. Callers are detected from inbound service graph edges.
+          Dependencies are detected from outbound client spans (HTTP calls, database queries, etc.) in span metrics.
+        </Alert>
+        {queueSection}
+      </div>
     );
   }
 
@@ -79,6 +107,8 @@ export function DependenciesTab({
           ))}
         </div>
       )}
+
+      {queueSection}
     </div>
   );
 }

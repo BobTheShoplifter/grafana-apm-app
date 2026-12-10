@@ -18,4 +18,6 @@ export enum ROUTES {
   EndpointDetail = 'services/:namespace/:service/endpoint',
   Dependencies = 'dependencies',
   DependencyDetail = 'dependencies/:name',
+  Queues = 'queues',
+  QueueDetail = 'queues/:system/:name',
 }

@@ -102,6 +102,28 @@ as the `env` label. Check Grafana's **Preview routing** for the selected team an
 environment before saving; the mapping does not change existing alert rules or
 rules with a directly selected contact point.
 
+### Queue broker metrics
+
+The Queues page reads the message broker's own metrics when it exports them
+(RabbitMQ's Prometheus plugin: `rabbitmq_detailed_queue_messages_ready`,
+`..._messages_unacked` and `..._consumers` from `/metrics/detailed`, or the same
+`rabbitmq_queue_*` gauges with a `queue` label from per-object metrics). These
+series carry the broker's labels, not the environment of the services that use
+it. When they carry the environment label too, the page uses it. Otherwise,
+`queueBrokerSelectors` in plugin `jsonData` ties each environment to the
+broker's series with PromQL label matchers:
+
+```yaml
+queueBrokerSelectors:
+  prod: 'cluster="prod-eu"'
+  dev: 'cluster="dev-eu", namespace="rabbitmq"'
+```
+
+Without an entry, a queue's backlog and consumer count are matched by queue
+name on every broker, and the page says so. Queues only the broker knows (no
+producer or consumer spans) are listed when they hold messages or had
+consumers in the window, only for "All environments" or a scoped environment.
+
 ---
 
 ## Authentication

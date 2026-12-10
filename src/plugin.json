@@ -92,6 +92,14 @@
     },
     {
       "type": "page",
+      "name": "Queues",
+      "path": "/a/nais-apm-app/queues",
+      "icon": "exchange-alt",
+      "addToNav": true,
+      "role": "Viewer"
+    },
+    {
+      "type": "page",
       "icon": "cog",
       "name": "Configuration",
       "path": "/plugins/nais-apm-app",

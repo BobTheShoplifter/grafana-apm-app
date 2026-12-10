@@ -27,6 +27,7 @@ import { IssuesTab } from './tabs/IssuesTab';
 import { TracesTab } from './tabs/TracesTab';
 import { LogsTab } from './tabs/LogsTab';
 import { DependenciesTab } from './tabs/DependenciesTab';
+import { queuePageParams, queuePagePath } from './queues/queueModel';
 import { AlertsTab } from './tabs/AlertsTab';
 import { BackendTab } from './tabs/BackendTab';
 import { FrontendTab } from './tabs/FrontendTab';
@@ -552,6 +553,13 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   onNavigateService={onNavigateService}
                   onNavigateDependency={(name: string) => {
                     appNavigate(`dependencies/${encodeURIComponent(name)}`);
+                  }}
+                  queues={{
+                    namespace,
+                    fromMs,
+                    toMs,
+                    environment: envFilter || undefined,
+                    onOpenQueue: (row) => appNavigate(queuePagePath(row), queuePageParams(row, envFilter)),
                   }}
                 />
               </ErrorBoundary>
