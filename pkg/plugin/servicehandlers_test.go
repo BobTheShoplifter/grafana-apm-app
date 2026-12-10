@@ -59,7 +59,8 @@ func TestBuildHandlerRows(t *testing.T) {
 		callSeries("ws", "ChatGateway", "sendMessage", "success", 900),
 		callSeries("ws", "ChatGateway", "sendMessage", "rejected", 60),
 		callSeries("ws", "ChatGateway", "sendMessage", "error", 40),
-		callSeries("event", "WebhookConsumer", "startConsumer", "success", 0), // started once, before the window
+		callSeries("event", "WebhookConsumer", "startConsumer", "success", 0), // started once, before the window: hidden
+		callSeries("cron", "Reaper", "sweep", "success", 0),                   // a cron that stopped firing: kept
 		callSeries("rmq", "OrderEventsListener", "bound ", "success", 10.002255),
 	}
 	buckets := append(
@@ -73,7 +74,7 @@ func TestBuildHandlerRows(t *testing.T) {
 	if len(rows) != 4 {
 		t.Fatalf("want 4 rows, got %d: %+v", len(rows), rows)
 	}
-	order := []string{"ChatGateway.sendMessage", "PriceCacheService.refreshPrices", "OrderEventsListener", "WebhookConsumer.startConsumer"}
+	order := []string{"ChatGateway.sendMessage", "PriceCacheService.refreshPrices", "OrderEventsListener", "Reaper.sweep"}
 	for i, name := range order {
 		if rows[i].Name != name {
 			t.Errorf("row %d = %q, want %q (busiest first)", i, rows[i].Name, name)
@@ -123,7 +124,7 @@ func TestBuildHandlerRows(t *testing.T) {
 
 	idle := rows[3]
 	if idle.Calls != 0 || idle.Rate != 0 || idle.ErrorRate != 0 || idle.P50Ms != 0 {
-		t.Errorf("an idle handler is listed with zeros, got %+v", idle)
+		t.Errorf("an idle cron is listed with zeros, got %+v", idle)
 	}
 }
 

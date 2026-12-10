@@ -256,6 +256,11 @@ func buildHandlerRows(calls, buckets []queries.PromResult, windowSeconds float64
 
 	out := make([]HandlerRow, 0, len(rows))
 	for k, row := range rows {
+		// An idle handler is normal (an event nobody emitted, a consumer run once at startup),
+		// except a cron job: one with no calls in the window may have stopped firing.
+		if row.Calls <= 0 && row.Type != "cron" {
+			continue
+		}
 		if row.Calls > 0 {
 			row.ErrorRate = roundTo(row.Errors/row.Calls*100, 2)
 		}

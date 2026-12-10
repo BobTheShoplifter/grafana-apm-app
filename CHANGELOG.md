@@ -9,7 +9,9 @@
   instrumentation's `nestjs_handler_*` counters: type, handler, calls and rate in the window,
   error share (rejected calls apart), p50/p95/p99, sortable, and the exception types thrown per
   handler type. The counters count every call, so work that is not traced (a broadcast on a
-  timer) shows too. Long windows are read in hour or day steps. Hidden when a service has none.
+  timer) shows too. Handlers idle in the window are left out, except cron jobs: one with no
+  calls may have stopped firing. Long windows are read in hour or day steps. Hidden when a
+  service has none.
   `GET /services/{namespace}/{service}/handlers` serves it.
 * **ai:** `service_overview` lists the service's jobs and handlers, compactly.
 
