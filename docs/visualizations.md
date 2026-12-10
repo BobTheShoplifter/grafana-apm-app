@@ -232,6 +232,29 @@ A queue's conditions as `Badge` pills next to its name, computed by the backend
 
 **Current usage:** Queues page, queue page, a service's Queues section (Dependencies tab).
 
+### Database server state pills (`DBStatePills`)
+
+A database server's conditions as `Badge` pills, computed by the backend
+(`fleetStates` in `pkg/plugin/dbfleet.go`) so the pages and the investigation's
+`database_server` tool agree. A server that is up with no state shows a green
+**OK**. The tooltip says why.
+
+| Pill | Severity | Condition |
+|------|----------|-----------|
+| Down | 🔴 critical | Every instance's exporter says it cannot reach the database at the window's last step |
+| Down | 🟠 warning / grey | Some instances down or silent at the end / down at some point, up at the end |
+| Not reporting | 🟠 warning | No instance reported in the last step (the exporter stopped) |
+| Busy | 🟠 warning | MySQL: 12+ statements executing at once on average; Redis: the command thread at 70%+ of a core on average |
+| Locks | 🟠 warning | MySQL: 60 s+ of row-lock waits, 200 ms+ per wait (10+ waits) or 5+ waiting at once; Postgres: backends waiting on locks, or deadlocks |
+| Replica lagging | 🟠 warning / 🔴 | Replication lag past 30 s (Redis: 10 s); a Redis replica that lost its link to the primary is critical |
+| Replication stopped | 🔴 critical | A MySQL replication channel that ran and stopped, or did not run on a read-only server (an idle channel on a writable server is ignored) |
+| Near max connections | 🟠 80%+ / 🔴 95%+ | Peak connections (clients, backends) against the instance's limit |
+| Evicting | 🟠 warning | Redis evicted keys to stay under maxmemory |
+| Near max memory | 🟠 90%+ / 🔴 98%+ | Redis memory against maxmemory |
+| Ambiguous | grey (info) | A CloudNativePG cluster name in more than one Kubernetes cluster that the labels cannot tell apart: no numbers are shown |
+
+**Current usage:** Databases page, a database server's page.
+
 ---
 
 ### Change markers and the "What changed" list (`changeMarkers.ts`, `components/WhatChanged/`)

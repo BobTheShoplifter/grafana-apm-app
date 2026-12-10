@@ -124,6 +124,30 @@ name on every broker, and the page says so. Queues only the broker knows (no
 producer or consumer spans) are listed when they hold messages or had
 consumers in the window, only for "All environments" or a scoped environment.
 
+### Database exporters
+
+The Databases page and a service's Database tab read the database servers' own
+exporters when they are scraped into the metrics store: mysqld_exporter
+(`mysql_*`), redis_exporter (`redis_*`) and CloudNativePG (`cnpg_*`). Nothing
+needs configuring; a store without them simply shows no servers of that kind.
+What helps:
+
+- **Which services use a server** is only shown when certain. A label on the
+  exporter's scrape target carrying the address the apps connect to (e.g. a
+  relabel that copies the target's address into an `address` label) ties a
+  server exactly; without it, in-cluster service names and, for MySQL, the
+  statements the server ran are used, and anything else is left untied with
+  the reason.
+- **MySQL statements** come from `performance_schema` digests
+  (`--collect.perf_schema.eventsstatements`). The exporter cuts digest texts
+  at `--collect.perf_schema.eventsstatements.digest_text_limit` (120 by
+  default); long statements cut at the same point cannot be matched to the
+  services that run them, so a higher limit (e.g. 1024) matches more. Table
+  and index I/O need `--collect.perf_schema.tableiowaits` and `indexiowaits`.
+- **CloudNativePG** clusters are told apart by the Kubernetes cluster label of
+  their series. CloudNativePG sets its own `cluster` label on
+  `cnpg_collector_up`; the other series keep the store's one.
+
 ---
 
 ## Authentication

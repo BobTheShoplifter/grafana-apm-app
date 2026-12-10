@@ -378,6 +378,8 @@ export interface DatabaseServer {
   up: boolean;
   stats: ServerStat[];
   commands?: RedisCommandStat[];
+  /** The server's id on the Databases page. */
+  serverId?: string;
 }
 
 export interface StatementFlag {

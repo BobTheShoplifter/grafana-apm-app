@@ -100,6 +100,14 @@
     },
     {
       "type": "page",
+      "name": "Databases",
+      "path": "/a/nais-apm-app/databases",
+      "icon": "database",
+      "addToNav": true,
+      "role": "Viewer"
+    },
+    {
+      "type": "page",
       "icon": "cog",
       "name": "Configuration",
       "path": "/plugins/nais-apm-app",

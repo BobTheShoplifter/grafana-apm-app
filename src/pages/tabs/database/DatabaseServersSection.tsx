@@ -1,7 +1,7 @@
 import React from 'react';
 import { css, cx } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Badge, Icon, Tooltip, useStyles2 } from '@grafana/ui';
+import { Badge, Icon, TextLink, Tooltip, useStyles2 } from '@grafana/ui';
 import { DatabaseServer, DatabaseServersResponse, ServerStat } from '../../../api/analytics';
 import { DepTypeIcon } from '../../../components/DepTypeIcon';
 import { SectionLoading } from '../../endpoint/Section';
@@ -11,6 +11,8 @@ interface Props {
   data: DatabaseServersResponse | null;
   loading: boolean;
   error: string | null;
+  /** The link to a server's page on the Databases page, by its id. */
+  serverHref?: (id: string) => string;
 }
 
 /**
@@ -21,7 +23,7 @@ interface Props {
  * server's health over the window and how it was tied. A host no exporter can be tied to is
  * listed with the reason; another server's numbers are never shown in its place.
  */
-export function DatabaseServersSection({ data, loading, error }: Props) {
+export function DatabaseServersSection({ data, loading, error, serverHref }: Props) {
   const styles = useStyles2(getStyles);
   const servers = data?.servers ?? [];
   const unmatched = data?.unmatched ?? [];
@@ -41,7 +43,11 @@ export function DatabaseServersSection({ data, loading, error }: Props) {
       {servers.length > 0 && (
         <div className={styles.grid}>
           {servers.map((s) => (
-            <ServerCard key={`${s.kind}|${s.host.address}`} server={s} />
+            <ServerCard
+              key={`${s.kind}|${s.host.address}`}
+              server={s}
+              href={s.serverId && serverHref ? serverHref(s.serverId) : undefined}
+            />
           ))}
         </div>
       )}
@@ -69,7 +75,7 @@ export function DatabaseServersSection({ data, loading, error }: Props) {
   );
 }
 
-function ServerCard({ server: s }: { server: DatabaseServer }) {
+function ServerCard({ server: s, href }: { server: DatabaseServer; href?: string }) {
   const styles = useStyles2(getStyles);
   return (
     <section className={styles.card} aria-label={`${s.host.system} server ${s.host.address}`}>
@@ -93,6 +99,11 @@ function ServerCard({ server: s }: { server: DatabaseServer }) {
           <Stat key={st.key} label={st.label} value={statValue(st)} status={st.status} help={st.help} />
         ))}
       </dl>
+      {href && (
+        <TextLink href={href} icon="arrow-right" inline={false}>
+          {`The server's page: every client's load, ${s.kind === 'mysql' ? 'its statements and tables' : 'its charts'}`}
+        </TextLink>
+      )}
       {s.commands && s.commands.length > 0 && (
         <table className={styles.commands} aria-label="Server latency per command">
           <thead>

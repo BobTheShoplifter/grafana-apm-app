@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { DatabaseServersSection, statValue } from './DatabaseServersSection';
 import { DatabaseServersResponse } from '../../../api/analytics';
 
@@ -17,6 +18,7 @@ const response: DatabaseServersResponse = {
       labels: { job: 'mysql-exporter' },
       matchedBy: 'The server ran 35 of this service’s statements.',
       up: true,
+      serverId: 'mysql~east~monitoring~mysql-exporter',
       stats: [
         { key: 'threads_running', label: 'Threads running', value: 3.6, unit: 'count' },
         { key: 'slow_queries', label: 'Slow queries', value: 4, unit: 'count', status: 'warn' },
@@ -58,6 +60,23 @@ describe('DatabaseServersSection', () => {
     expect(screen.getByText('down in the window')).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Server latency per command' })).toBeInTheDocument();
     expect(screen.getByText('7µs')).toBeInTheDocument();
+  });
+
+  it('links a tied server to its page on the Databases page', () => {
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <DatabaseServersSection
+          data={response}
+          loading={false}
+          error={null}
+          serverHref={(id) => `/a/nais-apm-app/databases/${id}`}
+        />
+      </MemoryRouter>
+    );
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', '/a/nais-apm-app/databases/mysql~east~monitoring~mysql-exporter');
+    expect(links[0]).toHaveTextContent(/its statements and tables/);
   });
 
   it('lists the hosts no server could be tied to, with the reason', () => {

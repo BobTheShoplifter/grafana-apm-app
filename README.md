@@ -33,6 +33,7 @@ already operate.
 - **Frontend** — Core Web Vitals with threshold bands, per-page performance, web-vitals attribution, and a compact browser-scoped issues row
 - **User feedback** _(preview — internal pilot only)_ — `@nais/apm` `captureFeedback` joined to issues in the drawer; free-text into shared Loki, so gated on the personvernombud process and a no-personal-information input warning
 - **Jobs** — CronJob/Naisjob monitoring from kube-state-metrics (schedule, last run, failure streak)
+- **Databases** — every MySQL, Redis and CloudNativePG server from its own exporter: health pills, load, connections against the limit, the services that use it (only when the tie is certain), MySQL Top statements from every client with the services that run them, hottest tables and unused indexes, Redis command latency, Postgres databases
 - **Profiling** — Pyroscope flame graphs, capability-gated (appears only when a Pyroscope datasource exists)
 
 ### Topology & navigation

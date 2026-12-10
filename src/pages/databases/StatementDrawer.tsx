@@ -1,0 +1,248 @@
+import React from 'react';
+import { css } from '@emotion/css';
+import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
+import { Alert, Badge, Drawer, LoadingPlaceholder, TextLink, useStyles2 } from '@grafana/ui';
+import {
+  DBStatementDetailResponse,
+  DBStatementRow,
+  DBStatementService,
+  getDatabaseStatement,
+} from '../../api/databases';
+import { useFetch } from '../../utils/useFetch';
+import { getTableStyles } from '../../components/SortableTable';
+import { formatMs } from '../endpoint/format';
+import { useStableScene } from '../endpoint/useStableScene';
+import { formatCount } from '../queues/queueModel';
+import { queryTracesUrl } from '../tabs/database/queryLinks';
+import { buildDbScene, DbSceneInput, sceneKey, updateDbScene } from './dbScene';
+import { formatShare } from './dbModel';
+
+/**
+ * One MySQL statement digest: its full text, its numbers over the window, the charts of its
+ * calls, time and rows per call, and the services that run it (where the digest match is
+ * unambiguous) with a link to their traces that ran it.
+ */
+export function StatementDrawer({
+  serverId,
+  schema,
+  digest,
+  listed,
+  services,
+  servicesWindow,
+  tracesUid,
+  fromMs,
+  toMs,
+  from,
+  to,
+  onClose,
+}: {
+  serverId: string;
+  schema: string;
+  digest: string;
+  /** The row from the Top statements table, shown until the drawer's own answer comes. */
+  listed?: DBStatementRow;
+  services: DBStatementService[];
+  /** The hour (unix ms) the services were read over. */
+  servicesWindow?: { from: number; to: number };
+  tracesUid: string;
+  fromMs: number;
+  toMs: number;
+  from: string;
+  to: string;
+  onClose: () => void;
+}) {
+  const styles = useStyles2(getStyles);
+  const detail = useFetch<DBStatementDetailResponse>(
+    () => getDatabaseStatement(serverId, schema, digest, fromMs, toMs),
+    [serverId, schema, digest, fromMs, toMs]
+  );
+  const d = detail.data;
+  const s = d?.statement ?? listed;
+  const input: DbSceneInput | undefined =
+    d && d.timeline.panels.length > 0 ? { timeline: d.timeline, from, to, loading: detail.stale } : undefined;
+  const scene = useStableScene(
+    d ? `${serverId}|${digest}|${sceneKey(d.timeline)}` : null,
+    input,
+    buildDbScene,
+    updateDbScene
+  );
+  const tracesFrom = servicesWindow?.from ?? fromMs;
+  const tracesTo = servicesWindow?.to ?? toMs;
+
+  return (
+    <Drawer
+      title="Statement"
+      subtitle={schema ? `Schema ${schema} · digest ${digest.slice(0, 12)}` : digest}
+      onClose={onClose}
+      size="lg"
+    >
+      <div className={styles.container}>
+        {s && (
+          <pre className={styles.sql}>
+            {s.statement}
+            {s.truncated ? '…' : ''}
+          </pre>
+        )}
+        {s?.truncated && (
+          <p className={styles.muted}>The exporter cut this text; the digest itself covers the whole statement.</p>
+        )}
+        {detail.error && !d && (
+          <Alert severity="error" title="Could not load the statement">
+            {detail.error}
+          </Alert>
+        )}
+        {d && !d.found && (
+          <Alert severity="info" title="Not in this window">
+            {d.note}
+          </Alert>
+        )}
+        {s && (
+          <>
+            <div className={styles.flags}>
+              {(s.flags ?? []).map((f) => (
+                <Badge
+                  key={f.kind}
+                  text={f.text}
+                  color={f.kind === 'errors' || f.kind === 'full_scan' ? 'red' : 'orange'}
+                />
+              ))}
+            </div>
+            <dl className={styles.stats}>
+              <StatItem label="Share of statement time" value={formatShare(s.timeShare)} />
+              <StatItem label="Calls" value={formatCount(s.calls)} />
+              <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
+              <StatItem label="Rows examined / call" value={formatCount(s.rowsExaminedPerCall)} />
+              <StatItem label="Rows sent / call" value={formatCount(s.rowsSentPerCall)} />
+              <StatItem
+                label="Examined per row returned"
+                value={s.rowsExaminedPerReturned > 0 ? formatCount(s.rowsExaminedPerReturned) : '–'}
+              />
+              <StatItem label="Scans without an index" value={formatShare(s.noIndexShare)} />
+              <StatItem
+                label="Temp tables on disk"
+                value={`${formatCount(s.tmpDiskTables)} of ${formatCount(s.tmpTables)}`}
+              />
+              <StatItem label="Lock time / call" value={formatMs(s.lockTimeMsPerCall)} />
+              <StatItem label="Errors" value={formatCount(s.errors)} />
+            </dl>
+          </>
+        )}
+        {detail.loading && !d && <LoadingPlaceholder text="Reading the statement over the window…" />}
+        {scene && (
+          <div className={styles.charts}>
+            <scene.Component model={scene} />
+          </div>
+        )}
+        <h4 className={styles.heading}>Services that run it</h4>
+        {services.length === 0 ? (
+          <p className={styles.muted}>
+            No service is matched to this digest with certainty: none of the tied services&apos; statements fits it, or
+            more than one digest fits theirs.
+          </p>
+        ) : (
+          <>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th>Calls (traces)</th>
+                  <th>Traces</th>
+                </tr>
+              </thead>
+              <tbody>
+                {services.map((u) => (
+                  <tr key={`${u.service}|${u.namespace ?? ''}`}>
+                    <td>
+                      {u.service}
+                      {u.namespace && <span className={styles.muted}> · {u.namespace}</span>}
+                    </td>
+                    <td className={styles.numCell}>{formatCount(u.calls)}</td>
+                    <td className={styles.numCell}>
+                      {u.traceQL && tracesUid ? (
+                        <TextLink href={queryTracesUrl(tracesUid, u.traceQL, tracesFrom, tracesTo)} external={false}>
+                          Traces
+                        </TextLink>
+                      ) : (
+                        '–'
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {servicesWindow && (
+              <p className={styles.muted}>
+                Calls and traces from {dateTimeFormat(servicesWindow.from, { format: 'MMM DD HH:mm' })} to{' '}
+                {dateTimeFormat(servicesWindow.to, { format: 'HH:mm' })}, the hour the ties are read over.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </Drawer>
+  );
+}
+
+function StatItem({ label, value }: { label: string; value: string }) {
+  const styles = useStyles2(getStyles);
+  return (
+    <div className={styles.stat}>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  ...getTableStyles(theme),
+  container: css`
+    display: flex;
+    flex-direction: column;
+    gap: ${theme.spacing(1.5)};
+  `,
+  sql: css`
+    font-family: ${theme.typography.fontFamilyMonospace};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    padding: ${theme.spacing(1, 1.5)};
+    background: ${theme.colors.background.secondary};
+    border-radius: ${theme.shape.radius.default};
+  `,
+  flags: css`
+    display: flex;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(0.5)};
+  `,
+  stats: css`
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: ${theme.spacing(1, 1.5)};
+    margin: 0;
+  `,
+  stat: css`
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    dt {
+      font-size: ${theme.typography.bodySmall.fontSize};
+      color: ${theme.colors.text.secondary};
+    }
+    dd {
+      margin: 0;
+      font-variant-numeric: tabular-nums;
+    }
+  `,
+  charts: css`
+    min-height: 220px;
+  `,
+  heading: css`
+    margin: ${theme.spacing(1, 0, 0)};
+    font-size: ${theme.typography.h5.fontSize};
+  `,
+  muted: css`
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+});

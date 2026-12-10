@@ -20,6 +20,7 @@ import { NPlusOneSection, NPLUSONE_SECTION_ID, useNPlusOne } from './database/NP
 import { NPlusOneChip } from './database/NPlusOneChip';
 import { DatabaseServersSection } from './database/DatabaseServersSection';
 import { useInView } from '../../utils/useInView';
+import { databaseServerHref } from '../databases/dbModel';
 
 interface DatabaseTabProps {
   service: string;
@@ -308,7 +309,12 @@ export function DatabaseTab({
         )}
 
         {traceSections && (
-          <DatabaseServersSection data={servers.data} loading={servers.loading} error={servers.error} />
+          <DatabaseServersSection
+            data={servers.data}
+            loading={servers.loading}
+            error={servers.error}
+            serverHref={(id) => databaseServerHref(id, { from, to, environment })}
+          />
         )}
 
         {hasDbPool && dbPool && (

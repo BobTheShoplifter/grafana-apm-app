@@ -22,4 +22,6 @@ export enum ROUTES {
   DependencyDetail = 'dependencies/:name',
   Queues = 'queues',
   QueueDetail = 'queues/:system/:name',
+  Databases = 'databases',
+  DatabaseServer = 'databases/:id',
 }

@@ -23,6 +23,8 @@ alias for at least two minor releases and note the change in the CHANGELOG.
 /a/nais-apm-app/jobs                                      cron / Naisjob inventory (#74)
 /a/nais-apm-app/queues                                    message queues
 /a/nais-apm-app/queues/{system}/{name}                    one queue (or exchange)
+/a/nais-apm-app/databases                                 database servers (MySQL, Redis, PostgreSQL)
+/a/nais-apm-app/databases/{id}                            one database server
 ```
 
 Both fleet pages read the global `from`/`to` and `environment` params (below) and
@@ -85,6 +87,30 @@ none) and `{name}` the queue, topic or exchange name, each URL-encoded.
 | `qtSort`, `qtDir` | trace list column, `asc` \| `desc` | The trace list's sort, as on the endpoint page.                                    |
 
 The page also opens the trace drawer from `traceId`/`spanId` (below).
+
+### Databases (`/databases`)
+
+| Param         | Values                                                                      | Meaning                                                                  |
+| ------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `environment` | environment name                                                            | Same semantics as the shared `environment` param. A server whose environment is unknown is listed under every environment. |
+| `dbQ`         | free text                                                                   | Search over server names, namespaces, hosts and the services using them. |
+| `dbKind`      | `mysql` \| `redis` \| `postgres`                                            | Show one kind of server only.                                            |
+| `dbView`      | `attention`                                                                 | Only the servers with a critical or warning state.                       |
+| `dbSort`      | `attention` \| `name` \| `users` \| `throughput` \| `latency` \| `connections` | Sort column (default `attention`: needing attention first, then busiest). |
+| `dbDir`       | `asc` \| `desc`                                                             | Sort direction (default `desc`).                                         |
+
+### Database server (`/databases/{id}`)
+
+`{id}` is the server's id from the list, `kind~scope~namespace~name` (`_` for an
+empty part; a fifth part tells apart two servers that would share the rest),
+e.g. `mysql~prod-eu~monitoring~orders-db`. It is built from the exporter's
+labels, so it stays the same across exporter restarts.
+
+| Param               | Values                          | Meaning                                                                     |
+| ------------------- | ------------------------------- | --------------------------------------------------------------------------- |
+| `environment`       | environment name                | Same semantics as the shared `environment` param.                           |
+| `stmt`              | `{schema}:{digest}`             | Opens the statement drawer for a MySQL statement digest.                    |
+| `stmtSort`, `stmtDir` | Top statements column, `asc` \| `desc` | The Top statements table's sort (default `timeShare`, `desc`).        |
 
 ### Issues tab facets (`tab=issues`)
 

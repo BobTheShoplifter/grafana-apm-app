@@ -49,6 +49,11 @@ import { ErrorGroups } from './endpoint/EndpointTables';
 import { TraceScatter } from './endpoint/TraceViews';
 import { formatMs } from './endpoint/format';
 import { withExplain } from '../components/Explain/ExplainChartAction';
+import { DBTiesResponse, getDatabaseTies } from '../api/databases';
+import { serverOfHost, serverPagePath, serverTitleOfId } from './databases/dbModel';
+
+/** Dependency types whose server an exporter may report (the Databases page). */
+const DB_DEPENDENCY_TYPES = new Set(['mysql', 'redis', 'postgresql', 'database']);
 
 /**
  * Build a PromQL regex that matches the normalized address and its raw forms.
@@ -122,6 +127,14 @@ function DependencyDetail() {
     const ns = serviceNsMap.get(svc);
     appNavigate(`services/${encodeURIComponent(ns || '_')}/${encodeURIComponent(svc)}`);
   };
+  // A database host's server on the Databases page, when the host ties to one with certainty.
+  const isDatabase = !!data && DB_DEPENDENCY_TYPES.has(data.dependency.type);
+  const ties = useFetch<DBTiesResponse>(
+    () => getDatabaseTies(fromMs, toMs, tracesUid, envFilter || undefined),
+    [fromMs, toMs, tracesUid, envFilter],
+    { skip: !isDatabase }
+  );
+  const dbServer = isDatabase ? serverOfHost(ties.data, name) : undefined;
   const a = analysis.data;
   // A partial answer (some Tempo queries failed) falls back to the span-metrics header.
   const traceBased = a?.mode === 'traceql' && !a.partial;
@@ -313,6 +326,29 @@ function DependencyDetail() {
                   )}
                 </div>
               </div>
+
+              {dbServer?.serverId && (
+                <div className={styles.dbServerLink}>
+                  <Icon name="database" />
+                  <span>
+                    The database server behind this host:{' '}
+                    <a
+                      className={styles.link}
+                      title={dbServer.matchedBy}
+                      onClick={() =>
+                        appNavigate(
+                          serverPagePath(dbServer.serverId!),
+                          envFilter ? { environment: envFilter } : undefined
+                        )
+                      }
+                    >
+                      {serverTitleOfId(dbServer.serverId)}
+                    </a>{' '}
+                    (its own numbers, every client&apos;s load
+                    {data.dependency.type === 'mysql' ? ' and its statements' : ''})
+                  </span>
+                </div>
+              )}
 
               {/* Charts: every call from TraceQL metrics when Tempo has them, else span metrics. */}
               {summaryScene && a?.mode !== 'unavailable' ? (
@@ -532,6 +568,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     align-items: center;
     justify-content: space-between;
     gap: ${theme.spacing(2)};
+  `,
+  dbServerLink: css`
+    display: flex;
+    align-items: center;
+    gap: ${theme.spacing(1)};
+    color: ${theme.colors.text.secondary};
+    margin-bottom: ${theme.spacing(2)};
+  `,
+  link: css`
+    color: ${theme.colors.text.link};
+    cursor: pointer;
   `,
   summaryCard: css`
     background: ${theme.colors.background.secondary};

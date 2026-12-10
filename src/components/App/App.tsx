@@ -18,6 +18,8 @@ const DependencyDetail = React.lazy(() => import('../../pages/DependencyDetail')
 const EndpointDetail = React.lazy(() => import('../../pages/EndpointDetail'));
 const Queues = React.lazy(() => import('../../pages/Queues'));
 const QueueDetail = React.lazy(() => import('../../pages/QueueDetail'));
+const Databases = React.lazy(() => import('../../pages/Databases'));
+const DatabaseServer = React.lazy(() => import('../../pages/DatabaseServer'));
 const WeeklyReport = React.lazy(() => import('../../pages/WeeklyReport'));
 
 function FavoritesRedirect() {
@@ -191,6 +193,22 @@ function App(props: AppRootProps) {
             element={
               <ErrorBoundary label="Queues">
                 <Queues />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.DatabaseServer}
+            element={
+              <ErrorBoundary label="Database server">
+                <DatabaseServer />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.Databases}
+            element={
+              <ErrorBoundary label="Databases">
+                <Databases />
               </ErrorBoundary>
             }
           />
