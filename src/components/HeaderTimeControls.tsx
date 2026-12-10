@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo } from 'react';
-import { TimeRangePicker } from '@grafana/ui';
-import { rangeUtil, isDateTime, DateTime, TimeRange } from '@grafana/data';
+import { css } from '@emotion/css';
+import { TimeRangePicker, useStyles2 } from '@grafana/ui';
+import { GrafanaTheme2, rangeUtil, isDateTime, DateTime, TimeRange } from '@grafana/data';
 import { TimeZone } from '@grafana/schema';
 import { useTimeRange } from '../utils/timeRange';
 import { useUrlParams } from '../utils/useUrlState';
@@ -26,6 +27,7 @@ function rawToUrlValue(v: DateTime | string): string {
 }
 
 export function HeaderTimeControls() {
+  const styles = useStyles2(getStyles);
   const { from, to, fromMs, toMs, refresh } = useTimeRange();
   const setParams = useUrlParams();
 
@@ -72,8 +74,10 @@ export function HeaderTimeControls() {
   // viewer's browser zone. Accept the callback to satisfy the API, no-op it.
   const onChangeTimeZone = useCallback((_tz: TimeZone) => {}, []);
 
+  // One row of its own: the picker is a block-level flex group, so beside it in a plain block
+  // (the detail pages' right-hand header slot) the refresh control dropped below it.
   return (
-    <>
+    <div className={styles.row} data-testid="header-time-controls">
       <TimeRangePicker
         value={value}
         onChange={onChange}
@@ -83,6 +87,15 @@ export function HeaderTimeControls() {
         onZoom={onZoom}
       />
       <RefreshControl onRefresh={refresh} />
-    </>
+    </div>
   );
 }
+
+const getStyles = (theme: GrafanaTheme2) => ({
+  row: css`
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: ${theme.spacing(1)};
+  `,
+});

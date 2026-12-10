@@ -136,10 +136,10 @@ export const getTableStyles = (theme: GrafanaTheme2) => ({
       font-size: ${theme.typography.bodySmall.fontSize};
       font-weight: ${theme.typography.fontWeightMedium};
       border-bottom: 1px solid ${theme.colors.border.medium};
-      white-space: nowrap;
+      /* Wrap rather than cut a header that does not fit its column ("Examined / row"). */
+      white-space: normal;
+      vertical-align: bottom;
       user-select: none;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
     th:nth-child(n + 3) {
       text-align: right;
@@ -165,9 +165,7 @@ export const getTableStyles = (theme: GrafanaTheme2) => ({
     font: inherit;
     color: inherit;
     text-align: inherit;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
     cursor: pointer;
     user-select: none;
     &:hover {
