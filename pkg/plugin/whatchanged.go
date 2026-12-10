@@ -486,8 +486,7 @@ func (a *App) changeSourceReport(avail changeAvailability, stream *k8sEventStrea
 			Note: "Argo CD's metrics carry no revision or commit, so a sync is not tied to a commit."},
 	}
 	for i := range out {
-		switch out[i].Kind {
-		case changeKindEvent:
+		if out[i].Kind == changeKindEvent {
 			if stream != nil {
 				out[i].Available = true
 				out[i].Source = fmt.Sprintf("Kubernetes events in Loki (%s)", stream.selector)

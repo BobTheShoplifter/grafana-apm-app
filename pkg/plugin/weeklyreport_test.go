@@ -133,7 +133,7 @@ func reportModel(prevFrom, from int64) map[string][]fakeSeries {
 	return m
 }
 
-func TestWeeklyReportFromSpanMetrics(t *testing.T) {
+func TestWeeklyReportFromSpanMetrics(t *testing.T) { //nolint:gocyclo // one scenario, many independent assertions
 	to := time.Now().UTC().Truncate(reportDay)
 	from := to.Add(-reportWeek)
 	prevFrom := from.Add(-reportWeek)

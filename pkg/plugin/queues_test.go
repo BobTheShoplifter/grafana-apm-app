@@ -115,13 +115,13 @@ func queueSteady(p smPlan, labels map[string]string, v float64) smSeries {
 	return s
 }
 
-func callLabels(service, ns, span, kind, system, status string) map[string]string {
-	return map[string]string{"service": service, "service_namespace": ns, "span_name": span, "span_kind": kind,
+func callLabels(service, span, kind, system, status string) map[string]string {
+	return map[string]string{"service": service, "service_namespace": "shop", "span_name": span, "span_kind": kind,
 		"messaging_system": system, "status_code": status}
 }
 
-func latencyLabels(service, ns, span, system, le string) map[string]string {
-	return map[string]string{"service": service, "service_namespace": ns, "span_name": span, "messaging_system": system, "le": le}
+func latencyLabels(service, span, system, le string) map[string]string {
+	return map[string]string{"service": service, "service_namespace": "shop", "span_name": span, "messaging_system": system, "le": le}
 }
 
 // queueTestSnapshot: a RabbitMQ producer publishing through an exchange to a queue with a
@@ -131,18 +131,18 @@ func queueTestSnapshot() queueSnapshot {
 	const prod, cons = "SPAN_KIND_PRODUCER", "SPAN_KIND_CONSUMER"
 	s := queueSnapshot{plan: p, unit: "s"}
 	s.calls = []smSeries{
-		queueSteady(p, callLabels("checkout", "shop", "publish orders.exchange", prod, "rabbitmq", "STATUS_CODE_UNSET"), 60),
-		queueSteady(p, callLabels("fulfilment", "shop", "orders process", cons, "rabbitmq", "STATUS_CODE_UNSET"), 57),
-		queueSteady(p, callLabels("fulfilment", "shop", "orders process", cons, "rabbitmq", "STATUS_CODE_ERROR"), 3),
-		queueSteady(p, callLabels("billing", "shop", "publish payments", prod, "kafka", "STATUS_CODE_UNSET"), 30),
-		queueSteady(p, callLabels("ledger", "shop", "payments process", cons, "kafka", "STATUS_CODE_UNSET"), 30),
+		queueSteady(p, callLabels("checkout", "publish orders.exchange", prod, "rabbitmq", "STATUS_CODE_UNSET"), 60),
+		queueSteady(p, callLabels("fulfilment", "orders process", cons, "rabbitmq", "STATUS_CODE_UNSET"), 57),
+		queueSteady(p, callLabels("fulfilment", "orders process", cons, "rabbitmq", "STATUS_CODE_ERROR"), 3),
+		queueSteady(p, callLabels("billing", "publish payments", prod, "kafka", "STATUS_CODE_UNSET"), 30),
+		queueSteady(p, callLabels("ledger", "payments process", cons, "kafka", "STATUS_CODE_UNSET"), 30),
 	}
 	s.latency = []smSeries{
-		queueSteady(p, latencyLabels("fulfilment", "shop", "orders process", "rabbitmq", "0.01"), 30),
-		queueSteady(p, latencyLabels("fulfilment", "shop", "orders process", "rabbitmq", "0.1"), 57),
-		queueSteady(p, latencyLabels("fulfilment", "shop", "orders process", "rabbitmq", "+Inf"), 60),
-		queueSteady(p, latencyLabels("ledger", "shop", "payments process", "kafka", "0.05"), 30),
-		queueSteady(p, latencyLabels("ledger", "shop", "payments process", "kafka", "+Inf"), 30),
+		queueSteady(p, latencyLabels("fulfilment", "orders process", "rabbitmq", "0.01"), 30),
+		queueSteady(p, latencyLabels("fulfilment", "orders process", "rabbitmq", "0.1"), 57),
+		queueSteady(p, latencyLabels("fulfilment", "orders process", "rabbitmq", "+Inf"), 60),
+		queueSteady(p, latencyLabels("ledger", "payments process", "kafka", "0.05"), 30),
+		queueSteady(p, latencyLabels("ledger", "payments process", "kafka", "+Inf"), 30),
 	}
 	n := len(p.buckets())
 	series := func(f func(i int) float64) []*float64 {
@@ -196,7 +196,7 @@ func stateKinds(r QueueRow) []string {
 	return out
 }
 
-func TestAssembleQueues(t *testing.T) {
+func TestAssembleQueues(t *testing.T) { //nolint:gocyclo // one scenario, many independent assertions
 	a := queueTestApp()
 	snap := queueTestSnapshot()
 	as := a.assembleQueues(snap, "")
@@ -372,7 +372,7 @@ func pairTrace(id string, atMs, delayMs float64, prodSvc, prodOp, consSvc, consO
 	}}
 }
 
-func TestQueuePairsAndPatches(t *testing.T) {
+func TestQueuePairsAndPatches(t *testing.T) { //nolint:gocyclo // one scenario, many independent assertions
 	a := queueTestApp()
 	snap := queueTestSnapshot()
 	as := a.assembleQueues(snap, "")
@@ -455,7 +455,7 @@ func TestQueuePairsAndPatches(t *testing.T) {
 	}
 }
 
-func TestQueueTimelineAndDetailText(t *testing.T) {
+func TestQueueTimelineAndDetailText(t *testing.T) { //nolint:gocyclo // one scenario, many independent assertions
 	a := queueTestApp()
 	snap := queueTestSnapshot()
 	as := a.assembleQueues(snap, "")
@@ -603,8 +603,8 @@ func queueStore(t *testing.T, p smPlan) *httptest.Server {
 	}
 	return mockPromServer(t, map[string][]queries.PromResult{
 		`"apm_q", "qCalls"`: {
-			{Metric: withQ(callLabels("checkout", "shop", "publish orders.exchange", "SPAN_KIND_PRODUCER", "rabbitmq", "STATUS_CODE_UNSET"), "qCalls"), Values: spanVals},
-			{Metric: withQ(callLabels("fulfilment", "shop", "orders process", "SPAN_KIND_CONSUMER", "rabbitmq", "STATUS_CODE_UNSET"), "qCalls"), Values: spanVals},
+			{Metric: withQ(callLabels("checkout", "publish orders.exchange", "SPAN_KIND_PRODUCER", "rabbitmq", "STATUS_CODE_UNSET"), "qCalls"), Values: spanVals},
+			{Metric: withQ(callLabels("fulfilment", "orders process", "SPAN_KIND_CONSUMER", "rabbitmq", "STATUS_CODE_UNSET"), "qCalls"), Values: spanVals},
 		},
 		"rabbitmq_(detailed_)?queue": {
 			broker("rabbitmq_detailed_queue_messages_ready", "25"),

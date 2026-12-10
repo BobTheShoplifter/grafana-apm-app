@@ -67,8 +67,11 @@ func runQueueDetailTool(ctx context.Context, inv *investigation, raw json.RawMes
 	if name == "" {
 		rows := as.rows
 		if svc := strings.TrimSpace(args.Service); svc != "" {
-			rows = append(serviceQueues(QueuesResponse{Queues: rows}, "", svc).Consumes, serviceQueues(QueuesResponse{Queues: rows}, "", svc).Produces...)
-			rows = dedupeRows(rows)
+			sq := serviceQueues(QueuesResponse{Queues: rows}, "", svc)
+			both := make([]QueueRow, 0, len(sq.Consumes)+len(sq.Produces))
+			both = append(both, sq.Consumes...)
+			both = append(both, sq.Produces...)
+			rows = dedupeRows(both)
 		}
 		return formatQueueList(rows, as.scope, snap.incomplete, start, end), nil
 	}
