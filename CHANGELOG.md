@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.36.2
+
+### Bug Fixes
+
+* "What changed" keeps showing the whole window's scaling, rollouts, restarts, ConfigMap edits
+  and syncs: after the first request it showed only the last half hour's, because reading an
+  answer edited the hours kept for the next request.
+
 ## 0.36.1
 
 ### Bug Fixes
