@@ -12,6 +12,7 @@ Contents:
 - [`GET /operations`](#get-operations)
 - [`GET /endpoints`](#get-endpoints)
 - [`GET /runtime`](#get-runtime)
+- [`GET /handlers`](#get-handlers)
 - [Other experimental endpoints](#other-experimental-endpoints)
 
 > **Point-in-time endpoints.** `operations`, `endpoints`, `runtime` (and `jobs`)
@@ -206,7 +207,7 @@ Each category is a nullable object present only when detected:
 | --- | --- | --- |
 | `container` | object? | CPU/memory usage vs requests/limits, restarts, pod count. |
 | `jvm` | object? | Heap/non-heap, GC, threads, memory pools, GC types, versions. |
-| `nodejs` | object? | Event-loop lag/utilization, heap, GC, handles. |
+| `nodejs` | object? | Event-loop lag/utilization, heap (`heapUsed`, `heapTotal` = committed by V8 so far, `heapLimit` = V8's heap size limit, 0 when not exported), GC, handles. |
 | `go` | object? | Goroutines, threads, mem alloc/sys, GC, fds. |
 | `dbPool` | object? | `{ status, pools: [DBPool] }`. |
 | `kafka` | object? | `{ status, topics: [KafkaTopic] }`. |
@@ -243,6 +244,41 @@ curl -s ".../services/teamsykmelding/syk-dig-backend/runtime?from=1783176000&to=
     "cpuCount": 16,
     "podCount": 3
   }
+}
+```
+
+---
+
+## `GET /handlers`
+
+`GET /services/{namespace}/{service}/handlers`
+
+The service's jobs and handlers other than HTTP (cron jobs, WebSocket, RPC, RabbitMQ, event and
+queue handlers) from the NestJS instrumentation's counters, `nestjs_handler_calls_total` and
+`nestjs_handler_duration_seconds_bucket`, selected like the runtime metrics (`app`, `namespace`,
+environment). They count every call, so they cover work that is not traced. Params:
+`namespace`, `service` (path), `environment`, `from`, `to`. A window up to six hours is one
+instant query; a longer one is read in hour (up to two days) or day steps. Cached 30 s unless
+`incomplete`.
+
+### Response — `ServiceHandlersResponse`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `handlers` | array | One row per (`type`, `controller`, `handler`), busiest first: `name`, `calls`, `rate` (per second), `errors` (outcome `error`), `rejected` (outcome `rejected`, not counted as errors), `errorRate` (%), `p50Ms`, `p95Ms`, `p99Ms`, `latencyCapMs`. Empty when the service exports no such series. |
+| `exceptions` | array | `{ type, exception, expected, count }` from `nestjs_exceptions_total`, per handler type (the counter has no handler label), five per type. |
+| `windowSeconds` | number | The time the counts cover. |
+| `incomplete` | string[]? | Parts the metrics store did not answer (`latency`, `exceptions`). |
+
+```json
+{
+  "handlers": [
+    { "type": "cron", "controller": "ReportScheduler", "handler": "runOnce", "name": "ReportScheduler.runOnce",
+      "calls": 120, "rate": 0.0333, "errors": 0, "rejected": 0, "errorRate": 0,
+      "p50Ms": 60.7, "p95Ms": 96.7, "p99Ms": 99.9, "latencyCapMs": 300000 }
+  ],
+  "exceptions": [],
+  "windowSeconds": 3600
 }
 ```
 

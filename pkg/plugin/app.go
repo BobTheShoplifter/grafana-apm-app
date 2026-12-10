@@ -440,6 +440,7 @@ func (a *App) routes() []appRoute {
 		{"/services/{namespace}/{service}/graphql", a.handleGraphQLMetrics},
 		{"/services/{namespace}/{service}/runtime", a.handleRuntime},
 		{"/services/{namespace}/{service}/runtime/timeline", a.handleRuntimeTimeline},
+		{"/services/{namespace}/{service}/handlers", a.handleServiceHandlers},
 		{"/services/{namespace}/{service}/deploys", a.handleDeploys},
 		{"/services/{namespace}/{service}/changes", a.handleServiceChangeEvents},
 		{"/services/{namespace}/{service}/custom-metrics", a.handleCustomMetrics},

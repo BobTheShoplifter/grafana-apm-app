@@ -943,6 +943,34 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RuntimeTimeline" }
 
+  /services/{namespace}/{service}/handlers:
+    get:
+      tags: [experimental]
+      summary: The service's jobs and handlers other than HTTP, from the NestJS instrumentation's counters.
+      description: >
+        Cron jobs, WebSocket, RPC, RabbitMQ, event and queue handlers, one row per (type,
+        controller, handler), from nestjs_handler_calls_total and
+        nestjs_handler_duration_seconds_bucket (and the exception types from
+        nestjs_exceptions_total, per handler type: that counter has no handler label). The series
+        are selected like the runtime metrics (app, namespace, environment). The counters count
+        every call, traced or not. A window up to six hours is one instant query; a longer one is
+        read in hour (up to two days) or day steps, anchored when the metrics store takes it.
+        `handlers` is empty when the service exports no such series. A partial answer names the
+        missing parts in `incomplete` and is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The service's handlers, busiest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceHandlersResponse" }
+        "400": { $ref: "#/components/responses/MissingService" }
+
   /services/{namespace}/{service}/deploys:
     get:
       tags: [experimental]
@@ -3259,6 +3287,41 @@ components:
         go: { type: object }
         dbPool: { type: object }
         kafka: { type: object }
+
+    ServiceHandlersResponse:
+      type: object
+      properties:
+        handlers:
+          type: array
+          description: Busiest first. Handlers not called in the window are listed with zeros.
+          items:
+            type: object
+            properties:
+              type: { type: string, description: "cron, ws, rpc, rmq, event or queue." }
+              controller: { type: string }
+              handler: { type: string }
+              name: { type: string, description: '"Controller.handler" for display (a bound function loses its "bound " prefix).' }
+              calls: { type: number, description: Calls in the window, every outcome. }
+              rate: { type: number, description: Calls per second over the window. }
+              errors: { type: number, description: Calls with outcome="error". }
+              rejected: { type: number, description: Calls with outcome="rejected" (expected client errors, not counted as errors). }
+              errorRate: { type: number, description: errors as a percentage of calls. }
+              p50Ms: { type: number }
+              p95Ms: { type: number }
+              p99Ms: { type: number }
+              latencyCapMs: { type: number, description: The histogram's highest finite bucket; a percentile there means at least. }
+        exceptions:
+          type: array
+          description: Exception types thrown in the window per handler type (not http), most first, five per type.
+          items:
+            type: object
+            properties:
+              type: { type: string }
+              exception: { type: string }
+              expected: { type: boolean }
+              count: { type: number }
+        windowSeconds: { type: number, description: The time the counts cover. }
+        incomplete: { type: array, items: { type: string }, description: "Parts the metrics store did not answer: latency, exceptions." }
 
     RuntimeTimeline:
       type: object

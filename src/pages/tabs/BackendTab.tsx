@@ -9,6 +9,7 @@ import { ServiceSummary } from './backend/ServiceSummary';
 import { EndpointKind } from '../../api/client';
 import { RuntimeTab } from './RuntimeTab';
 import { RuntimeTimeline } from './backend/RuntimeTimeline';
+import { JobsAndHandlers } from './backend/JobsAndHandlers';
 
 interface BackendTabProps {
   service: string;
@@ -29,6 +30,9 @@ interface BackendTabProps {
  * two clearly-labeled sections, ordered symptom → cause (docs/ia-review-2.md,
  * rules 1/2/4). Reuses ServerTab and RuntimeTab verbatim — no panel logic is
  * reimplemented here, this component only adds section chrome around them.
+ *
+ * Jobs & handlers (cron jobs, WebSocket, RPC, RabbitMQ, event and queue handlers, from the
+ * service's own counters) sits between them, and only when the service exports such counters.
  *
  * Endpoints is always expanded (it's the primary reason someone opens this
  * tab). Runtime is collapsed by default (rule 6: content-gate rather than
@@ -77,6 +81,16 @@ export function BackendTab({
           />
         </LoadWhenVisible>
       </section>
+
+      <LoadWhenVisible minHeight={0}>
+        <JobsAndHandlers
+          service={service}
+          namespace={namespace}
+          fromMs={fromMs}
+          toMs={toMs}
+          environment={environment}
+        />
+      </LoadWhenVisible>
 
       <section className={styles.section}>
         <CollapsibleSection label="Runtime and infrastructure — container and process resources" defaultOpen>

@@ -25,6 +25,13 @@ jest.mock('./backend/ServiceSummary', () => ({
 jest.mock('./backend/RuntimeTimeline', () => ({
   RuntimeTimeline: () => <div>runtime over time</div>,
 }));
+jest.mock('./backend/JobsAndHandlers', () => ({
+  JobsAndHandlers: ({ service, environment }: { service: string; environment?: string }) => (
+    <div>
+      jobs and handlers of {service} in {environment}
+    </div>
+  ),
+}));
 
 jest.mock('../../api/client', () => ({
   getEndpoints: jest.fn(),
@@ -96,6 +103,7 @@ describe('BackendTab', () => {
     expect(await screen.findByText('/health')).toBeInTheDocument();
     expect(screen.getByText('Runtime and infrastructure — container and process resources')).toBeInTheDocument();
     expect(screen.getByText('runtime over time')).toBeInTheDocument();
+    expect(screen.getByText('jobs and handlers of checkout in prod')).toBeInTheDocument();
   });
 
   it('shows the runtime section open, like an APM service page', async () => {

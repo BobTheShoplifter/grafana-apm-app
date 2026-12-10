@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
 // The investigation's APM tools: the same exact numbers the service, endpoint and dependency
@@ -28,7 +29,7 @@ func apmInvestigationTools() []investigationTool {
 				"(databases, caches, HTTP hosts, queues) with calls per request, error rate, p95 and share of request " +
 				"time; its callers; deployed versions with first/last seen, error rate and p95; and error groups with " +
 				"their newest message and trace id. Good first call. Defaults to the service under investigation." +
-				trafficShapeToolNote,
+				handlersToolNote + trafficShapeToolNote,
 			properties: withTimeProps(map[string]any{
 				"service":   map[string]any{"type": "string", "description": "Another service to look at instead (its name in resource.service.name)."},
 				"namespace": map[string]any{"type": "string", "description": "That service's namespace (resource.service.namespace). Omitted, it is the investigated service's namespace when service is the investigated service, else any namespace."},
@@ -124,8 +125,9 @@ func runServiceOverviewTool(ctx context.Context, inv *investigation, raw json.Ra
 	ns, svc := inv.serviceArg(args)
 	shape := inv.startTrafficShape(ctx, api, trafficScope{namespace: ns, service: svc}, start, end)
 	ctx, src := inv.detailSources(ctx, api)
+	handlers := inv.app.startServiceHandlers(ctx, src.prom, queries.ParseNamespace(ns), queries.MustSanitizeLabel(svc), inv.env, start, end)
 	resp := inv.app.detail(ctx, src, detailTarget{namespace: ns, service: svc, env: inv.env}, detailScope{service: true, errorGroups: true}, start, end, log.DefaultLogger)
-	return withTrafficShape(formatRequestDetail("Service "+svc, resp, start, end), shape()), nil
+	return withServiceHandlers(withTrafficShape(formatRequestDetail("Service "+svc, resp, start, end), shape()), handlers()), nil
 }
 
 // detailSources are the investigation's Tempo and metrics store for a detail, and a context

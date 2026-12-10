@@ -1,4 +1,4 @@
-import { formatDuration, formatRate, formatErrorRate } from './format';
+import { formatDuration, formatRate, formatErrorRate, formatPerTime } from './format';
 
 describe('formatRate', () => {
   it('formats with 2 decimal places and req/s suffix', () => {
@@ -80,5 +80,23 @@ describe('formatDuration', () => {
     it('handles boundary at 1000ms exactly', () => {
       expect(formatDuration(1000, 'ms')).toBe('1.0s');
     });
+  });
+});
+
+describe('formatPerTime', () => {
+  it('reads per second, minute or hour, whichever is at least 0.1', () => {
+    expect(formatPerTime(2.5)).toBe('2.50/s');
+    expect(formatPerTime(25)).toBe('25.0/s');
+    expect(formatPerTime(0.1)).toBe('0.10/s');
+    expect(formatPerTime(1 / 60)).toBe('1.0/min');
+    expect(formatPerTime(30 / 60)).toBe('0.50/s');
+    expect(formatPerTime(1 / 3600)).toBe('1.0/h');
+    expect(formatPerTime(1 / 86400)).toBe('1.0/day');
+    expect(formatPerTime(1 / (7 * 86400))).toBe('0.1/day');
+  });
+
+  it('reads a dash for nothing', () => {
+    expect(formatPerTime(0)).toBe('–');
+    expect(formatPerTime(NaN)).toBe('–');
   });
 });

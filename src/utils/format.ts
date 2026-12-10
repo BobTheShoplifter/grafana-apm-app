@@ -49,3 +49,26 @@ export function formatDuration(value: number, unit: string): string {
   }
   return `${value.toFixed(1)}s`;
 }
+
+/**
+ * How often something happens, from a per-second rate: "2.50/s", "1.2/min" or "0.5/h", whichever
+ * reads at least 0.1, so a job that runs hourly reads "1.0/h" rather than "0.00/s". "–" for none.
+ */
+export function formatPerTime(perSecond: number): string {
+  if (!isFinite(perSecond) || perSecond <= 0) {
+    return '–';
+  }
+  if (perSecond >= 0.1) {
+    return `${perSecond.toFixed(perSecond < 10 ? 2 : 1)}/s`;
+  }
+  const perMin = perSecond * 60;
+  if (perMin >= 0.1) {
+    return `${perMin.toFixed(perMin < 10 ? 1 : 0)}/min`;
+  }
+  const perHour = perSecond * 3600;
+  if (perHour >= 0.1) {
+    return `${perHour.toFixed(perHour < 10 ? 1 : 0)}/h`;
+  }
+  const perDay = perSecond * 86400;
+  return `${perDay.toFixed(perDay < 10 ? 1 : 0)}/day`;
+}
