@@ -17,7 +17,7 @@ import { useStableScene } from '../endpoint/useStableScene';
 import { formatCount } from '../queues/queueModel';
 import { queryTracesUrl } from '../tabs/database/queryLinks';
 import { buildDbScene, DbSceneInput, sceneKey, updateDbScene } from './dbScene';
-import { formatShare } from './dbModel';
+import { flagColor, formatShare } from './dbModel';
 
 /**
  * One statement of a server (a MySQL digest or a Postgres queryid): its full text, its numbers
@@ -118,11 +118,7 @@ export function StatementDrawer({
           <>
             <div className={styles.flags}>
               {(s.flags ?? []).map((f) => (
-                <Badge
-                  key={f.kind}
-                  text={f.text}
-                  color={f.kind === 'errors' || f.kind === 'full_scan' ? 'red' : 'orange'}
-                />
+                <Badge key={f.kind} text={f.text} color={flagColor(f.kind)} />
               ))}
             </div>
             {pg ? (
@@ -131,6 +127,7 @@ export function StatementDrawer({
                 <StatItem label="Calls" value={formatCount(s.calls)} />
                 <StatItem label="Avg time" value={formatMs(s.avgLatencyMs)} />
                 <StatItem label="Rows / call" value={s.rowsPerCall !== undefined ? formatCount(s.rowsPerCall) : '–'} />
+                {s.roles && s.roles.length > 0 && <StatItem label="Run by" value={s.roles.join(', ')} />}
                 {s.cacheHitShare !== undefined && (
                   <StatItem label="Shared-buffer hits" value={formatShare(s.cacheHitShare)} />
                 )}

@@ -130,6 +130,10 @@ func TestBuildPGStatements(t *testing.T) {
 	// CloudNativePG: texts per database, the shared-buffer hit share.
 	cn := buildPGStatements(cnpgSource, []queries.PromResult{
 		pgStmtRes("calls", "app", "7", "10"), pgStmtRes("seconds", "app", "7", "2"),
+		promRes("1", labelsOf("stat", "role", "datname", "app", "queryid", "7", "username", "shop")),
+		promRes("1", labelsOf("stat", "role", "datname", "app", "queryid", "7", "username", "admin")),
+		pgStmtRes("calls", "app", "8", "10"), pgStmtRes("seconds", "app", "8", "1"),
+		promRes("1", labelsOf("stat", "role", "datname", "app", "queryid", "8", "username", "cnpg_metrics_exporter")),
 		pgStmtRes("hit", "app", "7", "1000"), pgStmtRes("read", "app", "7", "3000"),
 		promRes("1", labelsOf("stat", "text", "datname", "app", "queryid", "7", "query", "SELECT 1")),
 	}, 10)
@@ -137,8 +141,11 @@ func TestBuildPGStatements(t *testing.T) {
 	if s.Statement != "SELECT 1" || s.CacheHitShare == nil || *s.CacheHitShare != 0.25 || *s.BlocksReadPerCall != 300 || s.IOTimeMsPerCall != nil {
 		t.Errorf("cnpg row %+v", s)
 	}
-	if len(s.Flags) != 1 || s.Flags[0].Kind != "cache_miss" {
-		t.Errorf("cnpg flags %+v", s.Flags)
+	if len(s.Flags) != 1 || s.Flags[0].Kind != "cache_miss" || strings.Join(s.Roles, ",") != "admin,shop" {
+		t.Errorf("cnpg flags %+v roles %v", s.Flags, s.Roles)
+	}
+	if m := cn.Statements[1]; len(m.Flags) != 1 || m.Flags[0].Kind != "monitoring" {
+		t.Errorf("the exporter's own statement: %+v", m)
 	}
 }
 

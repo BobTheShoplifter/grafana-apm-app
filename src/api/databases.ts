@@ -209,6 +209,8 @@ export interface DBStatementRow extends MySQLStatementStats {
   truncated?: boolean;
   /** Postgres: rows returned or changed per call. */
   rowsPerCall?: number;
+  /** Postgres: the roles that ran it. */
+  roles?: string[];
   /** Postgres (CloudNativePG): the part (0..1) of block reads served by shared buffers. */
   cacheHitShare?: number;
   /** Postgres (CloudNativePG): blocks read outside shared buffers per call. */

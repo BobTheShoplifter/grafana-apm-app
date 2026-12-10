@@ -55,7 +55,9 @@ type DBStatementRow struct {
 	// Postgres (dbfleet_pgstatements.go): rows returned or changed per call; the part of the
 	// block reads served by shared buffers and blocks read outside them per call (CloudNativePG);
 	// block I/O time per call (postgres_exporter, 0 unless Postgres tracks I/O timing).
-	RowsPerCall       *float64 `json:"rowsPerCall,omitempty"`
+	RowsPerCall *float64 `json:"rowsPerCall,omitempty"`
+	// Roles are the Postgres roles that ran the statement.
+	Roles             []string `json:"roles,omitempty"`
 	CacheHitShare     *float64 `json:"cacheHitShare,omitempty"`
 	BlocksReadPerCall *float64 `json:"blocksReadPerCall,omitempty"`
 	IOTimeMsPerCall   *float64 `json:"ioTimeMsPerCall,omitempty"`

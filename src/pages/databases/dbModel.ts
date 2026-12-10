@@ -226,6 +226,14 @@ export function whereText(row: DBServerRow): string {
 }
 
 /** The id of a statement in the URL: schema and digest. */
+/** A statement flag's pill colour: what is wrong red, what costs orange, what only informs blue. */
+export function flagColor(kind: string): 'red' | 'orange' | 'blue' {
+  if (kind === 'errors' || kind === 'full_scan') {
+    return 'red';
+  }
+  return kind === 'monitoring' ? 'blue' : 'orange';
+}
+
 export function statementParam(schema: string, digest: string): string {
   return `${schema}:${digest}`;
 }

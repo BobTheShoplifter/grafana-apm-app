@@ -82,6 +82,8 @@ func pgStatementsQuery(src pgSource, serverSel, datname, queryid, w string, anch
 			legs = append(legs, leg(o.key, o.m))
 		}
 	}
+	legs = append(legs, tagSeries(fmt.Sprintf(`group by (datname, queryid, %s) (%s)`, src.stmtRoleLabel,
+		windowFn("last_over_time", src.stmtCalls.name, src.stmtCalls.braces(sel), w, false)), "stat", "role"))
 	if src.stmtText.name == "" {
 		legs = append(legs, tagSeries(fmt.Sprintf(`max by (datname, queryid, query) (%s)`,
 			windowFn("last_over_time", src.stmtCalls.name, src.stmtCalls.braces(sel), w, false)), "stat", "text"))
@@ -99,17 +101,24 @@ func pgStatementTimeTotalQuery(src pgSource, serverSel, w string, anchored bool)
 	return "sum(" + windowFn("increase", src.stmtSeconds.name, src.stmtSeconds.braces(serverSel+`, queryid!=""`), w, anchored) + ")"
 }
 
-// parsePGStatements reads pgStatementsQuery's answer: counters and texts by database and
+// parsePGStatements reads pgStatementsQuery's answer: counters, texts and roles by database and
 // queryid ("\x00"+queryid for a text without a database). Pure.
-func parsePGStatements(res []queries.PromResult) (map[string]*pgStatementStats, map[string]string) {
+func parsePGStatements(src pgSource, res []queries.PromResult) (map[string]*pgStatementStats, map[string]string, map[string][]string) {
 	stats := map[string]*pgStatementStats{}
 	texts := map[string]string{}
+	roles := map[string][]string{}
 	for _, r := range res {
 		m := r.Metric
 		k := m["datname"] + "\x00" + m["queryid"]
-		if m["stat"] == "text" {
+		switch m["stat"] {
+		case "text":
 			if q := m["query"]; q != "" {
 				texts[k] = q
+			}
+			continue
+		case "role":
+			if role := m[src.stmtRoleLabel]; role != "" && !containsString(roles[k], role) {
+				roles[k] = append(roles[k], role)
 			}
 			continue
 		}
@@ -136,7 +145,10 @@ func parsePGStatements(res []queries.PromResult) (map[string]*pgStatementStats, 
 			st.ioWrite += v
 		}
 	}
-	return stats, texts
+	for _, r := range roles {
+		sort.Strings(r)
+	}
+	return stats, texts, roles
 }
 
 // pgText is a statement's text: its database's, else the queryid's.
@@ -145,8 +157,8 @@ func pgText(texts map[string]string, datname, queryid string) string {
 }
 
 // pgStatementRow is one statement's row. total is the seconds of every statement of the
-// server (0: unknown). Pure.
-func pgStatementRow(src pgSource, datname, queryid, text string, st pgStatementStats, total float64) DBStatementRow {
+// server (0: unknown); roles are the roles that ran it. Pure.
+func pgStatementRow(src pgSource, datname, queryid, text string, roles []string, st pgStatementStats, total float64) DBStatementRow {
 	stmt := text
 	if stmt == "" {
 		stmt = "queryid " + queryid + " (the exporter reported no text for it)"
@@ -155,6 +167,10 @@ func pgStatementRow(src pgSource, datname, queryid, text string, st pgStatementS
 		MySQLStatementStats: MySQLStatementStats{Statement: stmt, DBSystem: "postgresql", Schema: datname, Digest: queryid, Calls: roundTo(st.calls, 0)},
 		TotalTimeMs:         roundTo(st.seconds*1000, 3),
 		Truncated:           src.stmtTextLimit > 0 && len([]rune(text)) >= src.stmtTextLimit,
+		Roles:               roles,
+	}
+	if monitoringOnly(roles, src.monitorRoles) {
+		row.Flags = append(row.Flags, StatementFlag{Kind: "monitoring", Text: "The exporter's own query"})
 	}
 	if total > 0 {
 		row.TimeShare = roundTo(min(1, st.seconds/total), 4)
@@ -184,9 +200,22 @@ func pgStatementRow(src pgSource, datname, queryid, text string, st pgStatementS
 	return row
 }
 
+// monitoringOnly: every role that ran a statement is one the exporter runs as. Pure.
+func monitoringOnly(roles, monitor []string) bool {
+	if len(roles) == 0 || len(monitor) == 0 {
+		return false
+	}
+	for _, r := range roles {
+		if !containsString(monitor, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // buildPGStatements turns a server's statement counters into rows, by time. Pure.
 func buildPGStatements(src pgSource, res []queries.PromResult, limit int) DBStatementsResponse {
-	stats, texts := parsePGStatements(res)
+	stats, texts, roles := parsePGStatements(src, res)
 	var total float64
 	for _, st := range stats {
 		total += st.seconds
@@ -197,7 +226,7 @@ func buildPGStatements(src pgSource, res []queries.PromResult, limit int) DBStat
 			continue
 		}
 		datname, queryid, _ := strings.Cut(k, "\x00")
-		rows = append(rows, pgStatementRow(src, datname, queryid, pgText(texts, datname, queryid), *st, total))
+		rows = append(rows, pgStatementRow(src, datname, queryid, pgText(texts, datname, queryid), roles[k], *st, total))
 	}
 	sortStatementRows(rows)
 	resp := DBStatementsResponse{Kind: "postgres", Digests: len(rows), TotalTimeMs: roundTo(total*1000, 3)}
@@ -245,7 +274,7 @@ func pgMatchText(text string) string {
 // pgDigests are a server's statements as digests for the services match: the text normalized,
 // cut where the exporter cuts it. Pure.
 func pgDigests(src pgSource, res []queries.PromResult) []mysqlDigest {
-	stats, texts := parsePGStatements(res)
+	stats, texts, _ := parsePGStatements(src, res)
 	out := make([]mysqlDigest, 0, len(stats))
 	for k, st := range stats {
 		datname, queryid, _ := strings.Cut(k, "\x00")

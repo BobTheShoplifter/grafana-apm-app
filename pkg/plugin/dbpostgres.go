@@ -65,6 +65,10 @@ type pgSource struct {
 	stmtText pgMetric
 	// stmtTextLimit is where the exporter cuts statement texts.
 	stmtTextLimit int
+	// stmtRoleLabel is the counters' label naming the role that ran a statement; monitorRoles
+	// are the roles the exporter itself runs as (its own statements are marked, not hidden).
+	stmtRoleLabel string
+	monitorRoles  []string
 }
 
 // cnpgSource: CloudNativePG's default metrics, and pg_stat_statements through the extra
@@ -93,6 +97,8 @@ var cnpgSource = pgSource{
 	stmtHit:       pgMetric{name: "cnpg_pg_stat_statements_shared_blks_hit"},
 	stmtRead:      pgMetric{name: "cnpg_pg_stat_statements_shared_blks_read"},
 	stmtTextLimit: 1024,
+	stmtRoleLabel: "username",
+	monitorRoles:  []string{"cnpg_metrics_exporter"},
 }
 
 // pgExporterSource: postgres_exporter's default collectors and its stat_statements collector
@@ -122,6 +128,9 @@ var pgExporterSource = pgSource{
 	stmtIOWrite:   pgMetric{name: "pg_stat_statements_block_write_seconds_total"},
 	stmtText:      pgMetric{name: "pg_stat_statements_query_id"},
 	stmtTextLimit: 1024,
+	// The exporter's login may be an app's too (a managed server's admin), so its own statements
+	// cannot be told by role.
+	stmtRoleLabel: "user",
 }
 
 // pgSourceOf is the metrics a Postgres kind is read from.

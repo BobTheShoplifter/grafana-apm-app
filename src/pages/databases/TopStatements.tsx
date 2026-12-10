@@ -11,7 +11,7 @@ import {
 import { SortHeader, getTableStyles, useTableSort } from '../../components/SortableTable';
 import { formatMs } from '../endpoint/format';
 import { formatCount } from '../queues/queueModel';
-import { formatShare } from './dbModel';
+import { flagColor, formatShare } from './dbModel';
 
 /**
  * A server's Top statements, from every client: each statement's share of the server's statement
@@ -147,12 +147,13 @@ export function TopStatements({
                   </div>
                   <div className={styles.stmtMeta}>
                     {s.schema && <span className={styles.muted}>{s.schema}</span>}
+                    {s.roles && s.roles.length > 0 && (
+                      <span className={styles.muted} title="The roles that ran it">
+                        as {s.roles.join(', ')}
+                      </span>
+                    )}
                     {(s.flags ?? []).map((f) => (
-                      <Badge
-                        key={f.kind}
-                        text={f.text}
-                        color={f.kind === 'errors' || f.kind === 'full_scan' ? 'red' : 'orange'}
-                      />
+                      <Badge key={f.kind} text={f.text} color={flagColor(f.kind)} />
                     ))}
                     {servicesPending ? (
                       <Spinner inline size="xs" />
