@@ -430,8 +430,8 @@ func TestRedisCommandsAndPostgresDatabases(t *testing.T) {
 		t.Errorf("keyspaces: %+v", ks)
 	}
 	dbs := postgresDatabases(map[string]map[string]float64{
-		"db_size": {"orders": 2e9, "app": 1e6}, "commits": {"orders": 600}, "rollbacks": {"orders": 6},
-		"blks_hit": {"orders": 99}, "blks_read": {"orders": 1},
+		"db_size": {"orders": 2e9, "app": 1e6}, "commits": {"orders": 600, "": 0}, "rollbacks": {"orders": 6},
+		"blks_hit": {"orders": 99, "": 40}, "blks_read": {"orders": 1},
 	}, 60)
 	if len(dbs) != 2 || dbs[0].Name != "orders" || dbs[0].Transactions != 10.1 || dbs[0].CacheHitPct != 99 {
 		t.Errorf("databases: %+v", dbs)

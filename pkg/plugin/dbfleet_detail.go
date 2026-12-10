@@ -605,6 +605,8 @@ func postgresDatabases(w map[string]map[string]float64, secs float64) []DBPostgr
 			names[n] = true
 		}
 	}
+	// pg_stat_database's row for the shared catalogs has no database name: not a database.
+	delete(names, "")
 	out := make([]DBPostgresDatabase, 0, len(names))
 	for n := range names {
 		d := DBPostgresDatabase{Name: n, SizeBytes: w["db_size"][n], Commits: math.Round(w["commits"][n]), Rollbacks: math.Round(w["rollbacks"][n]),
