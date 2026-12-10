@@ -45,6 +45,9 @@ import { withExplain } from '../components/Explain/ExplainChartAction';
 import { CodeHotspots } from '../components/Profiles/CodeHotspots';
 import { TrafficShapeSections, WeekChange, useTrafficShape } from './endpoint/TrafficShape';
 import { useWeekComparison } from './endpoint/weekComparison';
+import { useDeployMarkers } from './endpoint/deployMarkers';
+import { ChangesBar } from '../components/WhatChanged/ChangesBar';
+import { WhatChangedDrawer } from '../components/WhatChanged/WhatChangedDrawer';
 
 function Stat({ label, value, error }: { label: string; value: string; error?: boolean }) {
   const styles = useStyles2(getStyles);
@@ -180,18 +183,20 @@ function EndpointDetail() {
     }),
     [namespace, service, envFilter, kind, name]
   );
+  // The service's deploys and other changes, marked on every chart.
+  const mark = useDeployMarkers(namespace, service, envFilter || undefined);
   // Span-metric scenes: built once per endpoint, every new answer put into them in place.
   const longId = tracesUid && name ? `long|${namespace}|${service}|${kind}|${name}|${envFilter}` : null;
   const longSummary = useStableScene(
     longId,
     longInput,
-    (i) => withExplain(buildLongSummaryScene(i), explain),
+    (i) => withExplain(mark(buildLongSummaryScene(i)), explain),
     updateLongSummaryScene
   );
   const longVersions = useStableScene(
     longId,
     longInput,
-    (i) => withExplain(buildLongVersionScene(i), explain),
+    (i) => withExplain(mark(buildLongVersionScene(i)), explain),
     updateLongVersionScene
   );
   // TraceQL scenes (no span metrics): their own queries, so Grafana shows their loading.
@@ -200,15 +205,15 @@ function EndpointDetail() {
     () =>
       traceql && week.ready
         ? withExplain(
-            buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs }),
+            mark(buildSummaryScene({ sel, tracesUid, service, from, to, comparison: week.comparison, windowMs })),
             explain
           )
         : null,
-    [sel, tracesUid, service, from, to, week, traceql, windowMs, explain]
+    [sel, tracesUid, service, from, to, week, traceql, windowMs, explain, mark]
   );
   const shortVersions = useMemo(
-    () => (traceql ? withExplain(buildVersionScene({ sel, tracesUid, service, from, to }), explain) : null),
-    [sel, tracesUid, service, from, to, traceql, explain]
+    () => (traceql ? withExplain(mark(buildVersionScene({ sel, tracesUid, service, from, to })), explain) : null),
+    [sel, tracesUid, service, from, to, traceql, explain, mark]
   );
   const summaryScene = longInput ? longSummary : shortSummary;
   const versionScene = longInput ? longVersions : shortVersions;
@@ -299,6 +304,13 @@ function EndpointDetail() {
         <WeekChange shape={shape.data} status={shapeStatus} />
 
         <Section title="Endpoint summary" icon="chart-line" status={detailStatus}>
+          <ChangesBar
+            namespace={namespace}
+            service={service}
+            environment={envFilter || undefined}
+            fromMs={fromMs}
+            toMs={toMs}
+          />
           {summaryScene && <summaryScene.Component model={summaryScene} />}
         </Section>
 
@@ -420,6 +432,7 @@ function EndpointDetail() {
         </Section>
       </div>
 
+      <WhatChangedDrawer namespace={namespace} service={service} environment={envFilter || undefined} />
       <TraceDrawer
         tracesUid={ds.tracesUid}
         logsUid={datasourceStatus(caps?.lokiByEnv, caps?.loki, envFilter)?.available !== false ? ds.logsUid : undefined}

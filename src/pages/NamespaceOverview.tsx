@@ -30,6 +30,7 @@ import { NeedsAttention } from './namespace/NeedsAttention';
 import { NamespaceServicesTable } from './namespace/NamespaceServicesTable';
 import { NamespaceDependencies } from './namespace/NamespaceDependencies';
 import { NamespaceAlerts } from './namespace/NamespaceAlerts';
+import { NamespaceChanges } from './namespace/NamespaceChanges';
 
 function NamespaceOverview() {
   const { namespace = '' } = useParams<{ namespace: string }>();
@@ -272,6 +273,15 @@ function NamespaceOverview() {
 
           {/* Alert rules */}
           {alertsResult && <NamespaceAlerts rules={alertsResult.rules} unavailable={alertsResult.unavailable} />}
+
+          {/* What changed: deploys, scaling, restarts, nodes, events, config */}
+          <NamespaceChanges
+            namespace={decodedNs}
+            fromMs={fromMs}
+            toMs={toMs}
+            environment={envFilters.length === 1 ? envFilters[0] : undefined}
+            ready={!servicesLoading}
+          />
 
           {/* Topology graph */}
           {graphNodes.length > 0 && (

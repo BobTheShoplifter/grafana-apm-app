@@ -11,19 +11,29 @@ import {
 } from '@grafana/scenes';
 import { merge, Unsubscribable } from 'rxjs';
 import { DeployMarker, getDeploys } from '../../api/client';
+import {
+  ChangeMarkersLayer,
+  addChangesLinks,
+  hiddenChangeKinds,
+  kindColor,
+  subscribeHiddenChangeKinds,
+} from './changeMarkers';
 
 /**
  * Deploy markers for any Scenes chart: a vertical line wherever a new version of the service
  * rolled out (a new ReplicaSet of its workload, backend deploys.go), with the version in the
- * tooltip. Add them to a scene with withDeployMarkers(scene, { namespace, service }); every
- * time series panel in it that queries through a SceneQueryRunner shows them. A panel of
- * static data needs LayeredDataNode instead of SceneDataNode.
+ * tooltip; a rollout with the previous image is a config change. Add them to a scene with
+ * withDeployMarkers(scene, { namespace, service }); every time series panel in it that queries
+ * through a SceneQueryRunner shows them, with the other changes (changeMarkers.ts) beside them.
+ * A panel of static data needs LayeredDataNode instead of SceneDataNode.
  */
 
 /** Whose rollouts to mark. */
 export interface DeployRef {
   namespace: string;
   service: string;
+  /** Picks the datasources and Kubernetes events of the change markers. */
+  environment?: string;
 }
 
 const SHARE_MS = 30_000;
@@ -64,23 +74,42 @@ export function clearDeployLoads() {
 
 /** The marker's tooltip text: the version and the ReplicaSet, or the ReplicaSet alone. */
 export function deployText(d: DeployMarker): string {
-  return d.version ? `Deploy ${d.version} (${d.replicaSet})` : `Deploy ${d.replicaSet}`;
+  if (d.change === 'config') {
+    return `Config change${d.version ? `, same image ${d.version}` : ''} (${d.replicaSet})`;
+  }
+  const text = d.version ? `Deploy ${d.version} (${d.replicaSet})` : `Deploy ${d.replicaSet}`;
+  return d.previous && d.previous !== d.version ? `${text}, replacing ${d.previous}` : text;
+}
+
+/** A rollout's kind in the legend: a config change when it kept the previous image. */
+export function deployKind(d: DeployMarker): 'deploy' | 'config' {
+  return d.change === 'config' ? 'config' : 'deploy';
 }
 
 /** The rollouts as an annotation frame, the shape time series panels draw as markers. */
-export function deployAnnotationFrame(deploys: DeployMarker[], color: string): DataFrame {
-  const each = <T>(v: T) => deploys.map(() => v);
+export function deployAnnotationFrame(deploys: DeployMarker[], color: string, configColor = color): DataFrame {
+  const config = (d: DeployMarker) => deployKind(d) === 'config';
   return {
     name: 'Deploys',
     meta: { dataTopic: DataTopic.Annotations },
     length: deploys.length,
     fields: [
       { name: 'time', type: FieldType.time, config: {}, values: deploys.map((d) => d.time * 1000) },
-      { name: 'title', type: FieldType.string, config: {}, values: each('Deploy') },
+      {
+        name: 'title',
+        type: FieldType.string,
+        config: {},
+        values: deploys.map((d) => (config(d) ? 'Config change' : 'Deploy')),
+      },
       { name: 'text', type: FieldType.string, config: {}, values: deploys.map(deployText) },
-      { name: 'tags', type: FieldType.other, config: {}, values: each(['deploy']) },
-      { name: 'color', type: FieldType.string, config: {}, values: each(color) },
-      { name: 'isRegion', type: FieldType.boolean, config: {}, values: each(false) },
+      { name: 'tags', type: FieldType.other, config: {}, values: deploys.map((d) => [deployKind(d)]) },
+      {
+        name: 'color',
+        type: FieldType.string,
+        config: {},
+        values: deploys.map((d) => (config(d) ? configColor : color)),
+      },
+      { name: 'isRegion', type: FieldType.boolean, config: {}, values: deploys.map(() => false) },
     ],
   };
 }
@@ -100,6 +129,8 @@ interface DeployMarkersLayerState extends SceneDataLayerProviderState {
 /** A data layer that loads the rollouts in its scene's time range. */
 export class DeployMarkersLayer extends SceneDataLayerBase<DeployMarkersLayerState> {
   private timeSub?: Unsubscribable;
+  private hiddenUnsub?: () => void;
+  private latest?: DeployMarker[];
 
   public constructor(ref: DeployRef) {
     super({ name: 'Deploys', description: 'New versions rolling out', isEnabled: true, ref });
@@ -111,11 +142,15 @@ export class DeployMarkersLayer extends SceneDataLayerBase<DeployMarkersLayerSta
         this.runLayer();
       }
     });
+    // The legend hides deploys or config changes on every chart.
+    this.hiddenUnsub = subscribeHiddenChangeKinds(() => this.latest && this.publish(this.latest));
   }
 
   public onDisable() {
     this.timeSub?.unsubscribe();
     this.timeSub = undefined;
+    this.hiddenUnsub?.();
+    this.hiddenUnsub = undefined;
   }
 
   protected runLayer() {
@@ -125,35 +160,47 @@ export class DeployMarkersLayer extends SceneDataLayerBase<DeployMarkersLayerSta
     this.querySub = { unsubscribe: () => (live = false) };
     loadDeploys(this.state.ref, range.from.valueOf(), range.to.valueOf()).then((deploys) => {
       if (live) {
-        this.publishResults({
-          state: LoadingState.Done,
-          series: [deployAnnotationFrame(deploys, markerColor())],
-          timeRange: range,
-        });
+        this.latest = deploys;
+        this.publish(deploys);
       }
+    });
+  }
+
+  private publish(deploys: DeployMarker[]) {
+    const hidden = hiddenChangeKinds();
+    const shown = deploys.filter((d) => !hidden.has(deployKind(d)));
+    this.publishResults({
+      state: LoadingState.Done,
+      series: [deployAnnotationFrame(shown, markerColor(), kindColor('config'))],
+      timeRange: sceneGraph.getTimeRange(this).state.value,
     });
   }
 }
 
 /**
- * Adds deploy markers to every time series panel of a scene (one built with its own time range,
- * like the endpoint scenes). Returns the scene, so it wraps a builder call.
+ * Adds deploy markers, and the other changes' markers beside them, to every time series panel of
+ * a scene (one built with its own time range, like the endpoint scenes), and a "What changed
+ * around here" link on their points. Returns the scene, so it wraps a builder call.
  */
 export function withDeployMarkers<T extends SceneObject>(scene: T, ref: DeployRef): T {
-  const layer = new DeployMarkersLayer(ref);
+  const layers = [new DeployMarkersLayer(ref), new ChangeMarkersLayer(ref)];
   const existing = scene.state.$data;
   let set: SceneDataLayerSet;
   if (!existing) {
-    set = new SceneDataLayerSet({ name: 'Deploys', layers: [layer] });
+    set = new SceneDataLayerSet({ name: 'Deploys', layers });
     scene.setState({ $data: set });
   } else if (existing instanceof SceneDataLayerSet) {
-    existing.setState({ layers: [...existing.state.layers, layer] });
+    existing.setState({ layers: [...existing.state.layers, ...layers] });
     set = existing;
   } else {
     return scene;
   }
-  // A scene does not render its data layers, so nothing else would activate this one.
-  set.addActivationHandler(() => layer.activate());
+  // A scene does not render its data layers, so nothing else would activate these.
+  set.addActivationHandler(() => {
+    const deactivate = layers.map((l) => l.activate());
+    return () => deactivate.forEach((d) => d());
+  });
+  addChangesLinks(scene);
   return scene;
 }
 
@@ -183,10 +230,14 @@ export class LayeredDataNode extends SceneDataNode {
   }
 }
 
-/** A stable function that adds the service's deploy markers to a scene, for scene-building memos. */
-export function useDeployMarkers(namespace: string, service: string): <T extends SceneObject>(scene: T) => T {
+/** A stable function that adds the service's deploy and change markers to a scene, for scene-building memos. */
+export function useDeployMarkers(
+  namespace: string,
+  service: string,
+  environment?: string
+): <T extends SceneObject>(scene: T) => T {
   return useCallback(
-    <T extends SceneObject>(scene: T) => withDeployMarkers(scene, { namespace, service }),
-    [namespace, service]
+    <T extends SceneObject>(scene: T) => withDeployMarkers(scene, { namespace, service, environment }),
+    [namespace, service, environment]
   );
 }

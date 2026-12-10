@@ -1281,6 +1281,10 @@ export interface DeployMarker {
   replicaSet: string;
   /** Image tag or short digest, when known. */
   version?: string;
+  /** `image`: a new version; `config`: the previous ReplicaSet's image (an env, config or spec change). */
+  change?: 'image' | 'config';
+  /** The previous ReplicaSet's version, when known. */
+  previous?: string;
 }
 
 export interface DeploysResponse {

@@ -158,6 +158,31 @@ Rules for maintainers:
   Trace IDs remain visible as field values, and links to other traces remain
   available. The page's regular Logs tab keeps its trace links.
 
+## What changed drawer (Backend tab, endpoint page, namespace page)
+
+Everything that changed around a moment, nearest first: deploys, config-only rollouts, Rollout
+phases, scaling, restarts, node changes, evictions, Kubernetes Warning events, ConfigMap edits and
+Argo CD syncs, for the service, its namespace and the nodes its pods ran on (on the namespace page,
+every workload's). It opens from URL state: a click on a chart's point ("What changed around
+here"), or the "What changed" button:
+
+```
+/a/nais-apm-app/services/{namespace}/{service}?tab=backend&changesAt={unix ms}
+/a/nais-apm-app/services/{namespace}/{service}/endpoint?name={name}&changesAt={unix ms}
+/a/nais-apm-app/namespaces/{namespace}?changesAt={unix ms}
+```
+
+| Param       | Meaning                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `changesAt` | The moment to look around, in unix milliseconds (10 to 14 digits; anything else is ignored). Closing the drawer removes it. |
+
+Rules for maintainers:
+
+- A chart's link sets `changesAt` with one `locationService.partial` call (`openChangesAt()` in
+  `src/pages/endpoint/changeMarkers.ts`), pushing a history entry so Back closes the drawer.
+- The window around the moment (±15m to ±6h) and the namespace-wide switch are drawer state,
+  not URL state. Which kinds of change are hidden is kept in the browser, for every chart and list.
+
 ## Deployment comparison drawer (Backend tab)
 
 One deploy, before against after: requests, error rate and p50/p95/p99 in

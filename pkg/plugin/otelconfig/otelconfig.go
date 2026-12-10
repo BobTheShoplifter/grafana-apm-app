@@ -311,6 +311,38 @@ type KubeMetrics struct {
 	ReplicaSetCreated    string // kube_replicaset_created — gauge (unix seconds)
 	ReplicaSetOwner      string // kube_replicaset_owner — gauge (owner_kind, owner_name labels)
 	OOMKilledReason      string // "OOMKilled" — reason label value
+
+	// The "What changed" list reads these too. Each is optional: a missing one hides its kind.
+	LastTerminatedTimestamp string // kube_pod_container_status_last_terminated_timestamp — gauge (unix seconds)
+	LastTerminatedExitCode  string // kube_pod_container_status_last_terminated_exitcode — gauge
+	WaitingReason           string // kube_pod_container_status_waiting_reason — gauge (reason label)
+	PodDisruptionReason     string // kube_pod_status_disruption_reason — gauge (reason label: evicted, preempted)
+	PodInfo                 string // kube_pod_info — gauge (node label: where the pod runs)
+	HPADesired              string // kube_horizontalpodautoscaler_status_desired_replicas — gauge
+	NodeInfo                string // kube_node_info — gauge (one series per node)
+	NodeCreated             string // kube_node_created — gauge (unix seconds)
+	NodeUnschedulable       string // kube_node_spec_unschedulable — gauge (1 while cordoned)
+	NodeTaint               string // kube_node_spec_taint — gauge (key, effect labels)
+	ConfigMapVersion        string // kube_configmap_metadata_resource_version — gauge (the resource version)
+	ConfigMapCreated        string // kube_configmap_created — gauge (unix seconds)
+	NodeLabel               string // "node"
+	ReasonLabel             string // "reason"
+}
+
+// ArgoMetrics names the Argo Rollouts and Argo CD metrics the "What changed" list reads. Both
+// controllers expose the object's namespace as `namespace`; a scrape that keeps its own
+// namespace label renames it to ExportedNamespaceLabel, so both are matched.
+type ArgoMetrics struct {
+	RolloutPhase           string // rollout_phase — gauge (phase label, 1 for the current phase)
+	RolloutDesired         string // rollout_info_replicas_desired — gauge
+	RolloutNameLabel       string // "name" — the Rollout's name
+	PhaseLabel             string // "phase"
+	ExportedNamespaceLabel string // "exported_namespace"
+	AppInfo                string // argocd_app_info — gauge (dest_namespace, health_status labels)
+	AppSync                string // argocd_app_sync_total — counter (phase label)
+	AppNameLabel           string // "name" — the Argo CD Application's name
+	AppDestNamespaceLabel  string // "dest_namespace"
+	AppHealthLabel         string // "health_status"
 }
 
 // RuntimeMetrics groups all runtime metric naming conventions.
@@ -323,6 +355,7 @@ type RuntimeMetrics struct {
 	Kafka     KafkaMetrics
 	Container ContainerMetrics
 	Kube      KubeMetrics
+	Argo      ArgoMetrics
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +619,33 @@ func Default() Config {
 				ReplicaSetCreated:    "kube_replicaset_created",
 				ReplicaSetOwner:      "kube_replicaset_owner",
 				OOMKilledReason:      "OOMKilled",
+
+				LastTerminatedTimestamp: "kube_pod_container_status_last_terminated_timestamp",
+				LastTerminatedExitCode:  "kube_pod_container_status_last_terminated_exitcode",
+				WaitingReason:           "kube_pod_container_status_waiting_reason",
+				PodDisruptionReason:     "kube_pod_status_disruption_reason",
+				PodInfo:                 "kube_pod_info",
+				HPADesired:              "kube_horizontalpodautoscaler_status_desired_replicas",
+				NodeInfo:                "kube_node_info",
+				NodeCreated:             "kube_node_created",
+				NodeUnschedulable:       "kube_node_spec_unschedulable",
+				NodeTaint:               "kube_node_spec_taint",
+				ConfigMapVersion:        "kube_configmap_metadata_resource_version",
+				ConfigMapCreated:        "kube_configmap_created",
+				NodeLabel:               "node",
+				ReasonLabel:             "reason",
+			},
+			Argo: ArgoMetrics{
+				RolloutPhase:           "rollout_phase",
+				RolloutDesired:         "rollout_info_replicas_desired",
+				RolloutNameLabel:       "name",
+				PhaseLabel:             "phase",
+				ExportedNamespaceLabel: "exported_namespace",
+				AppInfo:                "argocd_app_info",
+				AppSync:                "argocd_app_sync_total",
+				AppNameLabel:           "name",
+				AppDestNamespaceLabel:  "dest_namespace",
+				AppHealthLabel:         "health_status",
 			},
 		},
 	}

@@ -45,7 +45,7 @@ func TestBuildDeployMarkers(t *testing.T) {
 	got := buildDeployMarkers(created, images, from, to)
 	want := []DeployMarker{
 		{Time: 11_000, ReplicaSet: "checkout-5c6b7", Version: "sha256:0123456789ab"},
-		{Time: 15_000, ReplicaSet: "checkout-7d9f8", Version: "1.4.3"},
+		{Time: 15_000, ReplicaSet: "checkout-7d9f8", Version: "1.4.3", Change: deployChangeImage, Previous: "sha256:0123456789ab"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("deploys = %+v, want %+v", got, want)

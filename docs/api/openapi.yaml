@@ -896,6 +896,37 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/DeploysResponse" }
 
+  /services/{namespace}/{service}/changes:
+    get:
+      tags: [experimental]
+      summary: What changed around the service in the window (change tracking).
+      description: >-
+        Every change to the service, its namespace and the nodes its pods ran on,
+        oldest first: deploys and config-only rollouts (a new ReplicaSet with the
+        same image), Argo Rollouts phases, autoscaling ("Scaled up 3 → 6"),
+        container restarts with their reason and exit code, containers that
+        cannot start, evictions, node cordons, additions, removals and taints,
+        ConfigMap edits, Argo CD syncs and app health, and Kubernetes Warning
+        events from an event stream in Loki. Each source is optional and found
+        on its own; sources says which exist. A change seen between two query
+        points has approx set to the step. Warning events are read for at most
+        the last 7 days of a window (eventsFrom). A partial answer lists what is
+        missing in incomplete and is not cached; a settled window is kept.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The changes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangesResponse" }
+        "400":
+          description: Missing service, or from is not before to.
+
   /services/{namespace}/{service}/custom-metrics:
     get:
       tags: [experimental]
@@ -1342,6 +1373,27 @@ paths:
                   rules: { type: array, items: { type: object } }
                   unavailable: { type: boolean }
                   errorMessage: { type: string }
+
+  /namespaces/{namespace}/changes:
+    get:
+      tags: [experimental]
+      summary: What changed in the namespace in the window, every workload's.
+      description: >-
+        The same changes as the service's, for every workload in the namespace
+        (workload names whose change it is) and the nodes their pods ran on.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The changes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangesResponse" }
+        "400":
+          description: Missing namespace, or from is not before to.
 
   /alert-templates/{kind}:
     get:
@@ -2049,7 +2101,44 @@ components:
               time: { type: integer, format: int64, description: Unix seconds the ReplicaSet was created. }
               replicaSet: { type: string }
               version: { type: string, description: Image tag, or a short digest. }
+              change: { type: string, enum: [image, config], description: "image: a new version; config: the previous ReplicaSet's image (an env, config or spec change)." }
+              previous: { type: string, description: The previous ReplicaSet's version. }
         incomplete: { type: array, items: { type: string } }
+
+    ChangesResponse:
+      type: object
+      properties:
+        from: { type: integer, format: int64 }
+        to: { type: integer, format: int64 }
+        step: { type: integer, description: Seconds between query points. }
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              time: { type: integer, format: int64, description: Unix seconds. }
+              approx: { type: integer, description: "When set, the change happened in the approx seconds up to time." }
+              kind: { type: string, enum: [deploy, config, rollout, scaling, restart, node, event, sync] }
+              scope: { type: string, enum: [service, node, namespace] }
+              workload: { type: string }
+              object: { type: string, description: The pod, ReplicaSet, node, ConfigMap or Argo CD app. }
+              title: { type: string }
+              detail: { type: string }
+              severity: { type: string, enum: [info, warning, critical] }
+              count: { type: integer }
+              source: { type: string, enum: [replicasets, kube-state-metrics, argo-rollouts, argocd, kubernetes-events], description: The data it came from. Deploy markers draw the replicasets ones. }
+        sources:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string }
+              available: { type: boolean }
+              source: { type: string }
+              note: { type: string }
+        incomplete: { type: array, items: { type: string } }
+        eventsTruncated: { type: boolean }
+        eventsFrom: { type: integer, format: int64 }
 
     AlertTemplateResponse:
       type: object

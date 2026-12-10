@@ -34,7 +34,7 @@ export function RuntimeTimeline({ service, namespace, environment }: Props) {
 
   const charts = useMemo(() => (data ? timelineCharts(data) : []), [data]);
   const step = data?.step ?? 60;
-  const deployRef = useMemo(() => ({ namespace, service }), [namespace, service]);
+  const deployRef = useMemo(() => ({ namespace, service, environment }), [namespace, service, environment]);
   const runtimeScene = useMemo(
     () => buildTimelineScene(charts, 'runtime', from, to, step, deployRef),
     [charts, from, to, step, deployRef]

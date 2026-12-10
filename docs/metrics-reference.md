@@ -510,6 +510,28 @@ Source: kubelet cAdvisor / kube-state-metrics
 
 **Additional labels:** `container`, `namespace`, `pod`, `resource`
 
+### Change tracking ("What changed")
+
+The "What changed" markers and list (`/changes`, backend `whatchanged*.go`) read these when they
+exist. Each is optional: a missing one hides its kind of change, and the response's `sources`
+says which are there.
+
+| Metric | Source | Change |
+|--------|--------|--------|
+| `kube_replicaset_created`, `kube_replicaset_owner`, `kube_pod_container_info` | kube-state-metrics | Deploys; a new ReplicaSet with the previous image is a config change |
+| `kube_pod_container_status_restarts_total`, `..._last_terminated_reason`, `..._last_terminated_exitcode`, `..._last_terminated_timestamp` | kube-state-metrics | Restarts, with reason, exit code and exact time |
+| `kube_pod_container_status_waiting_reason` | kube-state-metrics | Containers that cannot start (image pull, config errors) |
+| `kube_pod_status_disruption_reason` | kube-state-metrics | Evictions and preemptions |
+| `kube_horizontalpodautoscaler_status_desired_replicas` (or `_current_replicas`), `kube_horizontalpodautoscaler_info` | kube-state-metrics | Autoscaling ("Scaled up 3 → 6") |
+| `kube_deployment_spec_replicas`, `rollout_info_replicas_desired` | kube-state-metrics, Argo Rollouts | Replica changes of workloads without an autoscaler |
+| `kube_pod_info`, `kube_node_info`, `kube_node_created`, `kube_node_spec_unschedulable`, `kube_node_spec_taint` | kube-state-metrics | Nodes the pods ran on: added, removed, cordoned, tainted (not ready, pressure, autoscaler removal) |
+| `kube_configmap_metadata_resource_version`, `kube_configmap_created` | kube-state-metrics | ConfigMap edits and creations (Secrets are not covered) |
+| `rollout_phase` | Argo Rollouts | Rollout progressing, paused, aborted, completed |
+| `argocd_app_sync_total`, `argocd_app_info` | Argo CD | Syncs and app health of apps deploying into the namespace (no revision) |
+
+Kubernetes Warning events come from an event stream in Loki, found by its `job` label (for
+example `kubernetes-events` from Grafana Alloy's `loki.source.kubernetes_events`).
+
 ### Database Connection Pools
 
 **HikariCP** (Spring Boot / Ktor):

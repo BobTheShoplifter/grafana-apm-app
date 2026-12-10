@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
@@ -22,10 +23,16 @@ func changeInvestigationTools() []investigationTool {
 				"last week (span metrics) and against the hour before the latest deploy, plus error types that are new " +
 				"(traces). Flags only clear changes in p95 latency, error rate and request volume, for the service and its " +
 				"endpoints, and says so when nothing changed. Also names the latest deploy (version, time, previous " +
-				"version) and lists each window's numbers. Call it early, after service_overview.",
+				"version) and lists each window's numbers. Then lists every change to the service, its namespace and the " +
+				"nodes its pods ran on in the window: deploys and config-only rollouts, Argo Rollouts state, autoscaling " +
+				"(3 → 6), container restarts with their reason and exit code, containers that cannot start, node drains, " +
+				"additions and removals, evictions, Kubernetes Warning events, ConfigMap edits and Argo CD syncs; nearest " +
+				"to `at` first when given. Call it early, after service_overview, and again with start/end and `at` around " +
+				"a spike you found.",
 			properties: withTimeProps(map[string]any{
 				"service":   map[string]any{"type": "string", "description": "Another service to look at instead (its name in resource.service.name)."},
 				"namespace": map[string]any{"type": "string", "description": "That service's namespace."},
+				"at":        map[string]any{"type": "string", "description": "RFC3339 time of a spike: changes are listed nearest to it first."},
 			}),
 			run: runWhatChangedTool,
 		},
@@ -71,7 +78,10 @@ func (inv *investigation) changeServiceArg(a apmServiceArgs) (string, string, er
 }
 
 func runWhatChangedTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
-	var args apmServiceArgs
+	var args struct {
+		At string `json:"at"`
+		apmServiceArgs
+	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
@@ -79,7 +89,13 @@ func runWhatChangedTool(ctx context.Context, inv *investigation, raw json.RawMes
 	if err != nil {
 		return "", err
 	}
-	ns, svc, err := inv.changeServiceArg(args)
+	var at time.Time
+	if args.At != "" {
+		if at, err = time.Parse(time.RFC3339, args.At); err != nil {
+			return "", fmt.Errorf("at is not an RFC3339 time: %v", err)
+		}
+	}
+	ns, svc, err := inv.changeServiceArg(args.apmServiceArgs)
 	if err != nil {
 		return "", err
 	}
@@ -87,8 +103,22 @@ func runWhatChangedTool(ctx context.Context, inv *investigation, raw json.RawMes
 	if src.prom == nil {
 		return "", errors.New("no metrics datasource is configured")
 	}
-	resp := inv.app.serviceChanges(ctx, src, ns, svc, inv.env, start, end)
-	return formatServiceChanges(svc, resp, start, end), nil
+	var flags ServiceChangesResponse
+	var events ChangesResponse
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		flags = inv.app.serviceChanges(ctx, src, ns, svc, inv.env, start, end)
+	}()
+	go func() {
+		defer wg.Done()
+		evSrc := changeEventSources{prom: src.prom, loki: inv.app.changeLoki(inv.headers, inv.token, inv.env)}
+		events = inv.app.changeEvents(ctx, evSrc, changeTarget{namespace: ns, service: svc}, inv.env, start, end)
+	}()
+	wg.Wait()
+	text := formatServiceChanges(svc, flags, start, end) + "\n" + formatChangeEvents(events, at)
+	return truncate(text, maxToolResultChars), nil
 }
 
 func runDeploymentCompareTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {

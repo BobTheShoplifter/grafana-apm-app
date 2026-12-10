@@ -27,7 +27,18 @@ type DeployMarker struct {
 	Time       int64  `json:"time"` // unix seconds, when the ReplicaSet was created
 	ReplicaSet string `json:"replicaSet"`
 	Version    string `json:"version,omitempty"` // image tag or short digest, when known
+	// Change is "image" when the image differs from the previous ReplicaSet's, "config" when it
+	// is the same (an env, config or other spec change); empty when the previous one is unknown.
+	Change string `json:"change,omitempty"`
+	// Previous is the previous ReplicaSet's version, when known.
+	Previous string `json:"previous,omitempty"`
 }
+
+// Deploy change kinds.
+const (
+	deployChangeImage  = "image"
+	deployChangeConfig = "config"
+)
 
 // DeploysResponse lists the rollouts in a window, oldest first.
 type DeploysResponse struct {
@@ -122,24 +133,28 @@ func (a *App) deployMarkers(ctx context.Context, client *queries.PrometheusClien
 }
 
 // buildDeployMarkers joins ReplicaSet creation times with their images, keeping the ReplicaSets
-// created in [from, to], oldest first.
+// created in [from, to], oldest first. Each is compared with the ReplicaSet created before it
+// (one that existed in the window, so its pods ran): a different image is a new version, the
+// same image a change to the rest of the pod spec.
 func buildDeployMarkers(created, images []queries.PromResult, from, to time.Time) []DeployMarker {
-	versions := make(map[string]string)
+	refs := make(map[string]string)
 	for _, r := range images {
 		rs := r.Metric["replicaset"]
-		if rs == "" || versions[rs] != "" {
+		if rs == "" || refs[rs] != "" {
 			continue
 		}
-		v := imageVersion(r.Metric["image_spec"])
-		if v == "" {
-			v = imageVersion(r.Metric["image"])
-		}
-		if v != "" {
-			versions[rs] = v
+		if ref := strings.TrimSpace(r.Metric["image_spec"]); ref != "" {
+			refs[rs] = ref
+		} else if ref := strings.TrimSpace(r.Metric["image"]); ref != "" {
+			refs[rs] = ref
 		}
 	}
 
-	out := []DeployMarker{}
+	type replicaSet struct {
+		name string
+		at   int64
+	}
+	var all []replicaSet
 	for _, r := range created {
 		rs := r.Metric["replicaset"]
 		var at float64
@@ -148,18 +163,39 @@ func buildDeployMarkers(created, images []queries.PromResult, from, to time.Time
 				at = f
 			}
 		}
-		t := int64(at)
-		if rs == "" || t < from.Unix() || t > to.Unix() {
+		if rs != "" && at > 0 {
+			all = append(all, replicaSet{name: rs, at: int64(at)})
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].at != all[j].at {
+			return all[i].at < all[j].at
+		}
+		return all[i].name < all[j].name
+	})
+
+	out := []DeployMarker{}
+	for i, rs := range all {
+		if rs.at < from.Unix() || rs.at > to.Unix() {
 			continue
 		}
-		out = append(out, DeployMarker{Time: t, ReplicaSet: rs, Version: versions[rs]})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Time != out[j].Time {
-			return out[i].Time < out[j].Time
+		d := DeployMarker{Time: rs.at, ReplicaSet: rs.name, Version: imageVersion(refs[rs.name])}
+		if ref := refs[rs.name]; ref != "" {
+			for j := i - 1; j >= 0; j-- {
+				prev := refs[all[j].name]
+				if prev == "" {
+					continue
+				}
+				d.Previous = imageVersion(prev)
+				d.Change = deployChangeImage
+				if prev == ref {
+					d.Change = deployChangeConfig
+				}
+				break
+			}
 		}
-		return out[i].ReplicaSet < out[j].ReplicaSet
-	})
+		out = append(out, d)
+	}
 	return out
 }
 

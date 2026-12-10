@@ -55,6 +55,8 @@ import { AllQueriesLink, SlowQueries } from './SlowQueries';
 import { ErrorTracking } from './ErrorTracking';
 import { LoadWhenVisible } from '../../../components/LoadWhenVisible';
 import { useInView } from '../../../utils/useInView';
+import { ChangesBar } from '../../../components/WhatChanged/ChangesBar';
+import { WhatChangedDrawer } from '../../../components/WhatChanged/WhatChangedDrawer';
 
 interface Props {
   service: string;
@@ -163,7 +165,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
     () => ({ namespace, service, environment, page: `service "${service}"` }),
     [namespace, service, environment]
   );
-  const mark = useDeployMarkers(namespace, service); // deploy markers on every chart
+  const mark = useDeployMarkers(namespace, service, environment); // deploy and change markers on every chart
   // Span-metric scenes: built once per page, every new answer put into them in place.
   const longId = tracesUid ? `long|${namespace}|${service}|${environment ?? ''}` : null;
   const longSummary = useStableScene(
@@ -240,6 +242,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         tracesUid={tracesUid}
         onOpenEndpoint={onOpenEndpoint}
       />
+      <WhatChangedDrawer namespace={namespace} service={service} environment={environment} />
       {d?.mode === 'unavailable' && (
         <Alert severity="warning" title="Tempo did not answer">
           {d.note || 'TraceQL metrics are unavailable.'}
@@ -262,6 +265,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
           </div>
         )}
         <WeekChange shape={shape.data} status={overviewStatus ? undefined : shapeStatus} />
+        <ChangesBar namespace={namespace} service={service} environment={environment} fromMs={fromMs} toMs={toMs} />
         {summaryScene && <summaryScene.Component model={summaryScene} />}
       </Section>
 
