@@ -40,7 +40,9 @@ import { useTimeRange } from '../../../../utils/timeRange';
 import { buildExceptionTracesExploreUrl } from '../../../../utils/explore';
 import { openTraceOnClick, traceDrawerHref, validTraceId } from '../../../../components/TraceDrawer/traceLinks';
 import { StackTraceView, isConsoleCaptureValue } from './StackTraceView';
-import { stackLooksMinified, firstScriptUrl } from '../frames';
+import { stackLooksMinified, firstScriptUrl, parseStackFrame } from '../frames';
+import { anySourcePath, onlyCompiledPaths } from '../../../../utils/sourceLinks';
+import { useCodeVersions } from '../../../../utils/useCodeVersions';
 import { useIssueOccurrences, msToNs, ParsedException } from '../useIssueOccurrences';
 import {
   parseLogfmt,
@@ -456,6 +458,26 @@ export function ExceptionDrawer({
   // the stack string so they don't recompute on every unrelated re-render.
   const stacktrace = exception?.stacktrace;
   const looksMinified = useMemo(() => (stacktrace ? stackLooksMinified(stacktrace) : false), [stacktrace]);
+  // The in-app frames' files: they open the source at the commit the occurrence's version ran,
+  // asked only when one of them can link.
+  const inAppFiles = useMemo(
+    () =>
+      (stacktrace ?? '')
+        .split('\n')
+        .map(parseStackFrame)
+        .filter((f) => f.isFrame && f.inApp)
+        .map((f) => f.path),
+    [stacktrace]
+  );
+  const codeVersion = exception?.appVersion;
+  const codeByVersion = useCodeVersions(namespace, service, [codeVersion], {
+    enabled: Boolean(codeVersion) && anySourcePath(inAppFiles),
+    fromMs,
+    toMs,
+    tracesUid: ds.tracesUid || undefined,
+  });
+  const code = codeVersion ? codeByVersion.get(codeVersion) : undefined;
+  const compiledStack = isServer && onlyCompiledPaths(inAppFiles);
   const scriptUrl = useMemo(() => (stacktrace ? firstScriptUrl(stacktrace) : undefined), [stacktrace]);
 
   // Reset the doctor + dismissal when the shown stack changes.
@@ -604,7 +626,14 @@ export function ExceptionDrawer({
                   stack={exception.stacktrace}
                   isConsoleCapture={isConsoleCaptureValue(exception.value)}
                   className={styles.stacktrace}
+                  code={code}
                 />
+                {compiledStack && (
+                  <p className={styles.codeHint}>
+                    These frames point at compiled JavaScript (dist/), so they cannot open the source: run Node with
+                    --enable-source-maps and ship the source maps in the image.
+                  </p>
+                )}
               </div>
             )}
 
@@ -1292,6 +1321,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
   captureBadge: css`
     margin-left: ${theme.spacing(1)};
     vertical-align: middle;
+  `,
+  codeHint: css`
+    margin: ${theme.spacing(1, 0, 0)};
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
   `,
   stacktrace: css`
     background: ${theme.colors.background.secondary};

@@ -78,9 +78,13 @@ type ErrorTrackingGroup struct {
 	// StatusCode is the HTTP status of the request it failed (from the newest traces).
 	StatusCode string `json:"statusCode,omitempty"`
 	// Frames are the top in-app stack frames, innermost first, as "function (file)".
-	Frames  []string  `json:"frames,omitempty"`
-	Count   float64   `json:"count"`
-	Buckets []float64 `json:"buckets"`
+	Frames []string `json:"frames,omitempty"`
+	// Stack is the same frames with their lines, from the busiest stack variant, and
+	// StackVersion the service version that recorded it: the code they link to.
+	Stack        []fingerprint.StackFrame `json:"stack,omitempty"`
+	StackVersion string                   `json:"stackVersion,omitempty"`
+	Count        float64                  `json:"count"`
+	Buckets      []float64                `json:"buckets"`
 	// FirstSeen looks back up to 7 days before the window; FirstSeenBeyond says the group was
 	// already there when that lookback starts. LastSeen is within the window.
 	FirstSeen       int64 `json:"firstSeen"`
@@ -487,10 +491,13 @@ func groupErrorSeries(series []tmSeries, from, to time.Time, step time.Duration)
 		if ver := se.Labels["resource.service.version"]; ver != "" {
 			acc.versions[ver] = true
 		}
-		// The busiest stack variant names the frames and the message.
+		// The busiest stack variant names the frames and the message. A series is one variant on
+		// one version, so its lines are that version's code.
 		if id.stack != "" && count > acc.stackCount {
 			acc.stackCount = count
-			acc.g.Frames = frameStrings(id.stack)
+			acc.g.Stack = fingerprint.GroupFrames(fingerprint.ParseStack(id.stack))
+			acc.g.StackVersion = se.Labels["resource.service.version"]
+			acc.g.Frames = frameStrings(acc.g.Stack)
 			if msg := fingerprint.StackMessage(id.stack); msg != "" {
 				acc.g.Message = fingerprint.Normalize(msg)
 			}
@@ -533,8 +540,7 @@ func stackType(stack string) string {
 	return typ
 }
 
-func frameStrings(stack string) []string {
-	frames := fingerprint.GroupFrames(fingerprint.ParseStack(stack))
+func frameStrings(frames []fingerprint.StackFrame) []string {
 	out := make([]string, 0, len(frames))
 	for _, f := range frames {
 		out = append(out, f.String())

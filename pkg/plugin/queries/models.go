@@ -109,6 +109,29 @@ type PluginSettings struct {
 	// span metrics have; without an entry the Queues page matches queues by name across every
 	// broker and says so.
 	QueueBrokerSelectors map[string]string `json:"queueBrokerSelectors,omitempty"`
+
+	// SourceCode names the repositories of services whose telemetry does not, so stack frames
+	// and profile functions can link to the code that was running.
+	SourceCode SourceCodeSettings `json:"sourceCode,omitempty"`
+}
+
+// SourceCodeSettings is the repository of a service that does not name its own (the
+// vcs.repository.url.full resource attribute, or service_repository on its profiles). The
+// commit always comes from the data; a repository alone never makes a link.
+type SourceCodeSettings struct {
+	// RepositoryTemplate is the repository of every service not listed in Repositories, with
+	// {service} and {namespace} replaced, e.g. https://github.com/example/{service}.
+	RepositoryTemplate string `json:"repositoryTemplate,omitempty"`
+	// Repositories maps a service ("service" or "namespace/service") to its repository.
+	Repositories map[string]SourceRepository `json:"repositories,omitempty"`
+}
+
+// SourceRepository is one service's repository and the directory its code is in.
+type SourceRepository struct {
+	URL string `json:"url"`
+	// Path is the service's directory in the repository (a monorepo), when the paths in its
+	// stack traces start below it.
+	Path string `json:"path,omitempty"`
 }
 
 // InvestigationSettings tunes the AI investigation. Every field is optional.

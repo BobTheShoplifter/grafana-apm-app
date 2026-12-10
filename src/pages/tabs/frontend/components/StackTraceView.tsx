@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Icon } from '@grafana/ui';
 import { css, cx } from '@emotion/css';
 import { parseStackFrame, StackFrame } from '../frames';
+import { CodeVersion, frameUrl, shortCommit } from '../../../../utils/sourceLinks';
 
 interface StackTraceViewProps {
   stack: string;
@@ -9,6 +10,8 @@ interface StackTraceViewProps {
   isConsoleCapture?: boolean;
   /** Styling for the outer <pre> (the drawer passes its themed stacktrace box). */
   className?: string;
+  /** The code of the version that threw: in-app frames link to their file and line in it. */
+  code?: CodeVersion;
 }
 
 /** Marker prefix Faro's console instrumentation puts on exception values. */
@@ -34,7 +37,7 @@ interface FrameEntry {
  * creates its synthetic Error inside the SDK, so the top frames of
  * console-captured stacks are always Faro internals, never the error origin.
  */
-export function StackTraceView({ stack, isConsoleCapture = false, className }: StackTraceViewProps) {
+export function StackTraceView({ stack, isConsoleCapture = false, className, code }: StackTraceViewProps) {
   const segments = useMemo(() => buildSegments(stack), [stack]);
 
   return (
@@ -52,7 +55,7 @@ export function StackTraceView({ stack, isConsoleCapture = false, className }: S
               }
             />
           ) : (
-            segment.frames.map((entry) => <FrameLine key={entry.index} entry={entry} />)
+            segment.frames.map((entry) => <FrameLine key={entry.index} entry={entry} code={code} />)
           )
         )}
       </code>
@@ -123,7 +126,7 @@ function CollapsedFrames({ frames, label }: { frames: FrameEntry[]; label: strin
   );
 }
 
-function FrameLine({ entry, dimmed = false }: { entry: FrameEntry; dimmed?: boolean }) {
+function FrameLine({ entry, dimmed = false, code }: { entry: FrameEntry; dimmed?: boolean; code?: CodeVersion }) {
   const { frame } = entry;
   if (!frame.isFrame) {
     return <div className={styles.message}>{frame.raw}</div>;
@@ -157,12 +160,33 @@ function FrameLine({ entry, dimmed = false }: { entry: FrameEntry; dimmed?: bool
     // keep the raw path
   }
 
+  const line = lineCol ? parseInt(lineCol.split(':')[1], 10) : undefined;
+  const url = entry.frame.inApp ? frameUrl(fileClean, line, code) : null;
+  const location = (
+    <>
+      <span className={styles.file}>{displayFile}</span>
+      <span className={styles.lineCol}>{lineCol}</span>
+    </>
+  );
+
   return (
     <div className={cx(styles.frame, dimmed && styles.dimFrame, entry.isFirstInApp && styles.firstInApp)}>
       <span className={styles.at}>at </span>
       {funcName && <span className={styles.func}>{funcName} </span>}
-      <span className={styles.file}>({displayFile}</span>
-      <span className={styles.lineCol}>{lineCol}</span>
+      <span className={styles.file}>(</span>
+      {url && code ? (
+        <a
+          className={styles.codeLink}
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`Open at ${shortCommit(code.commit)}, the commit ${code.version} ran`}
+        >
+          {location}
+        </a>
+      ) : (
+        location
+      )}
       <span className={styles.file}>)</span>
       {entry.isFirstInApp && <span className={styles.originHint}> ← first in-app frame</span>}
     </div>
@@ -211,6 +235,12 @@ const styles = {
   lineCol: css`
     color: #f43f5e;
     font-weight: bold;
+  `,
+  codeLink: css`
+    text-decoration: underline dotted;
+    &:hover {
+      text-decoration: underline;
+    }
   `,
   collapseToggle: css`
     background: none;

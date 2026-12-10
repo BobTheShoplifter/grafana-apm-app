@@ -178,6 +178,10 @@ export interface ErrorTrackingGroup {
   statusCode?: string;
   /** Top in-app stack frames, innermost first: "function (file)". */
   frames?: string[];
+  /** The same frames with their lines, from the busiest stack variant. */
+  stack?: ErrorStackFrame[];
+  /** The service.version that recorded that variant: the code the frames link to. */
+  stackVersion?: string;
   count: number;
   buckets: number[];
   /** Unix ms. First seen looks back up to 7 days before the window. */
@@ -192,6 +196,16 @@ export interface ErrorTrackingGroup {
   endpoints?: string[];
   traceId?: string;
   spanId?: string;
+}
+
+/** One parsed stack frame (pkg/plugin/fingerprint StackFrame). */
+export interface ErrorStackFrame {
+  function?: string;
+  /** The path as the runtime wrote it. */
+  file?: string;
+  /** 0 or absent when the stack trace does not say. */
+  line?: number;
+  inApp: boolean;
 }
 
 export interface ErrorDeploy {

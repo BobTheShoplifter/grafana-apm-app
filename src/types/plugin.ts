@@ -58,6 +58,20 @@ export interface AppPluginSettings {
   opsWatchlist?: OpsWatchlistEntry[];
   /** AI investigation settings. The Anthropic API key is secureJsonData.anthropicApiKey. */
   investigation?: InvestigationSettings;
+  /** Repositories of services whose telemetry names none, for links to the code that ran. */
+  sourceCode?: SourceCodeSettings;
+}
+
+/**
+ * The repository of a service whose telemetry does not name its own. The commit always comes
+ * from the data (vcs.ref.head.revision, Pyroscope's service_git_ref, or a service.version that
+ * is a full commit sha); a repository alone never makes a link.
+ */
+export interface SourceCodeSettings {
+  /** Every unlisted service's repository, {service} and {namespace} replaced. */
+  repositoryTemplate?: string;
+  /** "service" or "namespace/service" → its repository, and its directory in it (monorepos). */
+  repositories?: Record<string, { url: string; path?: string }>;
 }
 
 export interface InvestigationSettings {

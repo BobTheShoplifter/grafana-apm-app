@@ -38,7 +38,7 @@ func profileInvestigationTools() []investigationTool {
 			"limit":        map[string]any{"type": "integer", "description": fmt.Sprintf("Functions per list, 1-%d. Default %d.", maxHotspotLimit, defaultHotspotLimit)},
 		}),
 		run: runProfileHotspotsTool,
-	}}
+	}, profileDiffTool()}
 }
 
 func runProfileHotspotsTool(ctx context.Context, inv *investigation, raw json.RawMessage) (string, error) {
@@ -184,6 +184,6 @@ func (a *App) profilePromptNote(ctx context.Context) string {
 	if a.pyroscopeUID(ctx) == "" {
 		return ""
 	}
-	return fmt.Sprintf("- Continuous profiles (Pyroscope), labelled %s, %s, %s and %s: profile_hotspots shows which functions use the time.\n",
+	return fmt.Sprintf("- Continuous profiles (Pyroscope), labelled %s, %s, %s and %s: profile_hotspots shows which functions use the time, profile_diff which got more expensive with a deploy.\n",
 		pyroServiceLabel, pyroNamespaceLabel, pyroPodLabel, pyroVersionLabel)
 }

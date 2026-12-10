@@ -9,6 +9,12 @@ jest.mock('../../api/profiles', () => ({
   getProfileHotspots: (...args: unknown[]) => getHotspots(...args),
 }));
 
+const getCodeVersions = jest.fn();
+jest.mock('../../api/code', () => ({
+  MAX_CODE_VERSIONS: 10,
+  getCodeVersions: (...args: unknown[]) => getCodeVersions(...args),
+}));
+
 let pyroscopeUid = 'pyro';
 jest.mock('./profileTypes', () => ({
   ...jest.requireActual('./profileTypes'),
@@ -106,6 +112,28 @@ describe('CodeHotspots', () => {
     const { container } = renderIt();
     await waitFor(() => expect(getHotspots).toHaveBeenCalled());
     await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it('opens a function at the commit of the only version in the window', async () => {
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    getHotspots.mockResolvedValue({ ...answer, versions: [sha] });
+    getCodeVersions.mockResolvedValue([
+      { version: sha, repository: 'https://github.com/example/checkout', commit: sha, provider: 'github' },
+    ]);
+    renderIt();
+    expect(await screen.findByRole('link', { name: 'app/orders.js:12' })).toHaveAttribute(
+      'href',
+      `https://github.com/example/checkout/blob/${sha}/app/orders.js#L12`
+    );
+    expect(getCodeVersions.mock.calls[0][2]).toEqual([sha]);
+  });
+
+  it('asks to pick a version when the window has several, and for no commit', async () => {
+    getCodeVersions.mockReset();
+    getHotspots.mockResolvedValue(answer);
+    renderIt();
+    expect(await screen.findByText(/Pick a version to open the functions/)).toBeInTheDocument();
+    expect(getCodeVersions).not.toHaveBeenCalled();
   });
 
   it('renders nothing and asks nothing without Pyroscope', () => {

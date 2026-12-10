@@ -17,10 +17,10 @@ func TestParseStackNode(t *testing.T) {
 		t.Fatalf("got %d frames: %+v", len(frames), frames)
 	}
 	want := []StackFrame{
-		{Function: "OrderService.get", File: "/app/dist/src/orders/order.service.js", InApp: true},
-		{Function: "process.processTicksAndRejections", File: "node:internal/process/task_queues", InApp: false},
-		{Function: "OrderController.get", File: "/app/dist/src/orders/order.controller.js", InApp: true},
-		{File: "/app/node_modules/.pnpm/@nestjs+core@11.2.10/node_modules/@nestjs/core/router/router-execution-context.js", InApp: false},
+		{Function: "OrderService.get", File: "/app/dist/src/orders/order.service.js", Line: 38, InApp: true},
+		{Function: "process.processTicksAndRejections", File: "node:internal/process/task_queues", Line: 104, InApp: false},
+		{Function: "OrderController.get", File: "/app/dist/src/orders/order.controller.js", Line: 30, InApp: true},
+		{File: "/app/node_modules/.pnpm/@nestjs+core@11.2.10/node_modules/@nestjs/core/router/router-execution-context.js", Line: 63, InApp: false},
 	}
 	for i, w := range want {
 		if frames[i] != w {

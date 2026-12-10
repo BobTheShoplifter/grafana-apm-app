@@ -10,6 +10,7 @@ import { useFetch } from '../../../utils/useFetch';
 import { useUrlParams } from '../../../utils/useUrlState';
 import { formatMs, timeAgo } from '../../endpoint/format';
 import { DEPLOY_COMPARE_PARAM, shortDeployVersion } from './changeLinks';
+import { CodeChanges } from './CodeChanges';
 
 interface Props {
   service: string;
@@ -79,6 +80,9 @@ function DeploymentCompareContent({
         )}
         {/* Opening an endpoint leaves the page; Back returns here with the drawer open. */}
         {d && <DeploymentComparisonView data={d} onOpenEndpoint={onOpenEndpoint} />}
+        {d?.mode === 'ok' && (
+          <CodeChanges namespace={namespace} service={service} environment={environment} comparison={d} />
+        )}
       </div>
     </Drawer>
   );

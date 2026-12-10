@@ -12,8 +12,12 @@ import {
 } from '@grafana/scenes';
 import { ProfileFunction, ProfileHotspotsResponse, getProfileHotspots } from '../../api/profiles';
 import { Section } from '../../pages/endpoint/Section';
+import { usePluginDatasources } from '../../utils/datasources';
 import { useAppNavigate } from '../../utils/navigation';
+import { CodeVersion, anySourcePath, frameUrl, onlyCompiledPaths, profileFrameLocation } from '../../utils/sourceLinks';
+import { useCodeVersions } from '../../utils/useCodeVersions';
 import { useFetch } from '../../utils/useFetch';
+import { CodeLocation } from '../CodeLink';
 import { PYROSCOPE_DS_TYPE, nativeWorkHint, profileTypeLabel, usePyroscopeUid } from './profileTypes';
 
 const ROWS = 15;
@@ -94,6 +98,19 @@ function CodeHotspotsSection({
     [namespace, service, fromMs, toMs, version, profileType]
   );
   const d = res.data;
+  const ds = usePluginDatasources(environment || undefined);
+
+  // Functions open the source at the commit of the version they ran: the picked one, or the
+  // only one in the window (several versions have several commits, and a line is one commit's).
+  const codeVersion = version || (d?.versions.length === 1 ? d.versions[0] : '');
+  const files = d ? profileFiles([...d.functions, ...d.byTotal]) : [];
+  const codeByVersion = useCodeVersions(namespace, service, [codeVersion], {
+    enabled: Boolean(codeVersion) && anySourcePath(files),
+    fromMs,
+    toMs,
+    tracesUid: ds.tracesUid || undefined,
+  });
+  const code = codeVersion ? codeByVersion.get(codeVersion) : undefined;
 
   // A service that never pushed a profile gets no section, rather than an empty one on every page.
   if (d && d.available !== false && d.profileTypes.length === 0 && !version && !res.loading) {
@@ -164,7 +181,16 @@ function CodeHotspotsSection({
       {res.error && <p className={styles.note}>Could not read the profiles: {res.error}</p>}
       {d && d.total === 0 && <p className={styles.note}>{d.note || 'No samples in the window.'}</p>}
       {d && d.total > 0 && rows.length > 0 && (
-        <HotspotsTable rows={rows} total={d.total} unit={d.unit} sortBy={sortBy} />
+        <HotspotsTable rows={rows} total={d.total} unit={d.unit} sortBy={sortBy} code={code} />
+      )}
+      {d && d.total > 0 && !codeVersion && (d.versions.length ?? 0) > 1 && anySourcePath(files) && (
+        <p className={styles.note}>Pick a version to open the functions in the source at the commit it ran.</p>
+      )}
+      {d && d.total > 0 && onlyCompiledPaths(files) && (
+        <p className={styles.note}>
+          The functions point at compiled JavaScript (dist/), so they cannot open the source: give the Pyroscope Node
+          SDK a source mapper (SourceMapper.create) and ship the source maps in the image.
+        </p>
       )}
       {d && processCpu && (
         <p className={styles.note}>
@@ -203,16 +229,27 @@ function CodeHotspotsSection({
   );
 }
 
+/** The files of the profile frames that carry a path, for deciding whether they can link. */
+export function profileFiles(rows: Array<{ name: string }>): string[] {
+  return rows.flatMap((r) => {
+    const loc = profileFrameLocation(r.name);
+    return loc ? [loc.file] : [];
+  });
+}
+
 export function HotspotsTable({
   rows,
   total,
   unit,
   sortBy,
+  code,
 }: {
   rows: ProfileFunction[];
   total: number;
   unit?: string;
   sortBy: 'self' | 'total';
+  /** The code of the version the profiles are of: functions link to their file and line in it. */
+  code?: CodeVersion;
 }) {
   const styles = useStyles2(getStyles);
   const max = Math.max(1, ...rows.map((r) => (sortBy === 'self' ? r.self : r.total)));
@@ -233,7 +270,7 @@ export function HotspotsTable({
               <td className={styles.fn}>
                 <div className={styles.bar} style={{ width: `${(v / max) * 100}%` }} />
                 <span className={styles.fnName}>{r.function}</span>
-                {r.file && <span className={styles.file}>{r.file}</span>}
+                {r.file && <FunctionFile row={r} code={code} className={styles.file} />}
               </td>
               <td className={styles.num}>
                 {profileShare(r.self, total)} <span className={styles.abs}>{formatProfileValue(r.self, unit)}</span>
@@ -247,6 +284,23 @@ export function HotspotsTable({
       </tbody>
     </table>
   );
+}
+
+/** The function's file and line, linked to the source when the version's code is known. */
+export function FunctionFile({
+  row,
+  code,
+  className,
+}: {
+  row: { name: string; file?: string };
+  code?: CodeVersion;
+  className?: string;
+}) {
+  const loc = profileFrameLocation(row.name);
+  if (loc && code && frameUrl(loc.file, loc.line, code)) {
+    return <CodeLocation file={loc.file} line={loc.line} code={code} className={className} />;
+  }
+  return <span className={className}>{row.file}</span>;
 }
 
 function InlineFlameGraph({

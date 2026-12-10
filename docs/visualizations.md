@@ -26,6 +26,7 @@ principles, and visual design rules — see [design-philosophy.md](design-philos
 | Network of dependencies | "How do services connect?" | **Topology graph** | Service map |
 | Tabular data with sorting | "Compare services side by side" | **Sortable table** | Services table, dependencies |
 | Latency distribution | "What does the latency shape look like?" | **Heatmap** (Scenes) | Duration heatmap on the Backend tab |
+| Code cost across a deploy | "Which functions got more expensive?" | **Flame graph diff** (Scenes flamegraph panel fed a diff frame) + ranked list | "What changed in the code" in the deployment drawer |
 
 ---
 

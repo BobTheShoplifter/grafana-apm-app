@@ -18,6 +18,7 @@ import {
 import { testIds } from '../testIds';
 import { Capabilities, getCapabilities, OpsWatchlistEntry } from '../../api/client';
 import { AppPluginSettings, DsRef, EnvAwareDs, LabelOverrides } from '../../types/plugin';
+import { formatRepositoryLines, parseRepositoryLines } from '../../utils/sourceLinks';
 
 interface GrafanaDataSource {
   uid: string;
@@ -63,6 +64,8 @@ type State = {
   investigationEffort: string;
   investigationMaxRounds: string;
   investigationContext: string;
+  sourceRepositoryTemplate: string;
+  sourceRepositories: string;
 };
 
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'].map((v) => ({ label: v, value: v }));
@@ -126,6 +129,8 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
     investigationEffort: jsonData?.investigation?.effort || '',
     investigationMaxRounds: jsonData?.investigation?.maxRounds ? String(jsonData.investigation.maxRounds) : '',
     investigationContext: jsonData?.investigation?.context || '',
+    sourceRepositoryTemplate: jsonData?.sourceCode?.repositoryTemplate || '',
+    sourceRepositories: formatRepositoryLines(jsonData?.sourceCode?.repositories),
   });
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -400,6 +405,11 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
       maxRounds: Number.isFinite(maxRounds) && maxRounds > 0 ? maxRounds : undefined,
       context: state.investigationContext.trim() || undefined,
     };
+    const repositories = parseRepositoryLines(state.sourceRepositories);
+    const sourceCode = {
+      repositoryTemplate: state.sourceRepositoryTemplate.trim() || undefined,
+      repositories: Object.keys(repositories).length > 0 ? repositories : undefined,
+    };
 
     updatePluginAndReload(plugin.meta.id, {
       enabled,
@@ -429,6 +439,7 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
         opsWatchlist: opsWatchlist.length > 0 ? opsWatchlist : undefined,
         naisApiUrl: state.naisApiUrl || undefined,
         investigation: Object.values(investigation).some((v) => v !== undefined) ? investigation : undefined,
+        sourceCode: Object.values(sourceCode).some((v) => v !== undefined) ? sourceCode : undefined,
       },
       secureJsonData: Object.keys(secureJsonData).length > 0 ? secureJsonData : undefined,
     } as any);
@@ -787,6 +798,40 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
             onChange={(e) => {
               const value = e.currentTarget.value;
               setState((prev) => ({ ...prev, investigationContext: value }));
+            }}
+          />
+        </Field>
+      </FieldSet>
+
+      <FieldSet label="Source code links (optional)" className={s.marginTop}>
+        <p className={s.description}>
+          Stack frames and profile functions open the file and line in the repository at the commit that ran. The commit
+          comes from the telemetry: the vcs.ref.head.revision resource attribute, Pyroscope&apos;s service_git_ref
+          label, or a service.version that is a full commit sha. When the telemetry names no repository
+          (vcs.repository.url.full, service_repository), it is taken from here. GitHub and GitLab.
+        </p>
+        <Field
+          label="Repository template"
+          description="Every service not listed below. {service} and {namespace} are replaced, e.g. https://github.com/example/{service}."
+        >
+          <Input
+            width={60}
+            value={state.sourceRepositoryTemplate}
+            placeholder="https://github.com/example/{service}"
+            onChange={onChange('sourceRepositoryTemplate')}
+          />
+        </Field>
+        <Field
+          label="Repositories per service"
+          description="One a line: service (or namespace/service) = repository URL, then the service's directory in a monorepo if its paths start below it."
+        >
+          <TextArea
+            rows={4}
+            value={state.sourceRepositories}
+            placeholder="orders = https://github.com/example/shop services/orders"
+            onChange={(e) => {
+              const value = e.currentTarget.value;
+              setState((prev) => ({ ...prev, sourceRepositories: value }));
             }}
           />
         </Field>

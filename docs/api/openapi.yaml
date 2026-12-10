@@ -462,6 +462,13 @@ paths:
                         peer: { type: string }
                         statusCode: { type: string }
                         frames: { type: array, items: { type: string } }
+                        stack:
+                          type: array
+                          description: >-
+                            The same frames with their lines, from the busiest stack variant: what they
+                            link to in the source.
+                          items: { $ref: "#/components/schemas/StackFrame" }
+                        stackVersion: { type: string, description: The service.version that recorded the stack variant. }
                         count: { type: number }
                         buckets: { type: array, items: { type: number } }
                         firstSeen: { type: integer }
@@ -1205,6 +1212,115 @@ paths:
         "400": { description: Invalid profileType or time range. }
         "500": { description: Pyroscope did not answer. }
 
+  /services/{namespace}/{service}/profiles/diff:
+    get:
+      tags: [experimental]
+      summary: What changed in the code with a deploy, from continuous profiles (Pyroscope).
+      description: |
+        The CPU profile (or profileType) of the window after deployedAt against the equally long
+        window before it, merged by Pyroscope's render-diff into one call tree. Each side is
+        narrowed to its version's processes when the profiles carry service_version (before:
+        previous, after: version), else it is every version in its window. slower and faster are
+        the functions whose self share of the busy time (total without the idle frame) grew or
+        shrank clearly; tree is the merged tree depth first, as Grafana's flame graph draws a diff.
+        Without a Pyroscope datasource the answer is empty with `available: false`.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - name: version
+          in: query
+          required: true
+          description: The version deployed.
+          schema: { type: string, maxLength: 256 }
+        - name: previous
+          in: query
+          description: The version it replaced.
+          schema: { type: string, maxLength: 256 }
+        - name: deployedAt
+          in: query
+          required: true
+          description: When the version first served a request (Unix seconds).
+          schema: { type: integer }
+        - name: window
+          in: query
+          description: Length of each side in seconds (default 3600, at most 86400, shortened to the time since the deploy).
+          schema: { type: integer }
+        - name: profileType
+          in: query
+          description: Profile type id. Default CPU time.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The comparison.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  note: { type: string }
+                  profileType: { type: string }
+                  profileTypes: { type: array, items: { type: string } }
+                  unit: { type: string }
+                  before: { $ref: "#/components/schemas/ProfileDiffSide" }
+                  after: { $ref: "#/components/schemas/ProfileDiffSide" }
+                  slower: { type: array, items: { $ref: "#/components/schemas/ProfileFunctionChange" } }
+                  faster: { type: array, items: { $ref: "#/components/schemas/ProfileFunctionChange" } }
+                  tree:
+                    type: object
+                    description: >-
+                      One entry per node, depth first: levels are depths, labels index names, values and
+                      self are the side before, valuesRight and selfRight the side after.
+                    properties:
+                      names: { type: array, items: { type: string } }
+                      labels: { type: array, items: { type: integer } }
+                      levels: { type: array, items: { type: integer } }
+                      values: { type: array, items: { type: integer, format: int64 } }
+                      self: { type: array, items: { type: integer, format: int64 } }
+                      valuesRight: { type: array, items: { type: integer, format: int64 } }
+                      selfRight: { type: array, items: { type: integer, format: int64 } }
+        "400": { description: Missing version or deployedAt, or an invalid profileType. }
+        "500": { description: Pyroscope did not answer. }
+
+  /services/{namespace}/{service}/code:
+    get:
+      tags: [experimental]
+      summary: Where a deployed version's code is - the repository and the exact commit.
+      description: |
+        For each version: the commit from the version's spans (vcs.ref.head.revision and
+        vcs.repository.url.full resource attributes, one span asked), from Pyroscope's
+        service_git_ref, service_repository and service_root_path labels on its profiles, or
+        service.version itself when it is a full commit sha (bare or sha-<sha>). The repository
+        is the data's, else the plugin setting (jsonData.sourceCode). Without a commit there is
+        no repository either, and missing says why. What the telemetry says is cached for a day
+        per version (a found nothing for 15 minutes).
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: version
+          in: query
+          required: true
+          description: A service.version; repeat for several (at most 10).
+          schema: { type: array, items: { type: string, maxLength: 256 } }
+          style: form
+          explode: true
+        - name: tracesUid
+          in: query
+          description: Tempo datasource to ask for the vcs.* attributes; without it only the profiles and settings are used.
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: One entry per version, in the order asked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  versions: { type: array, items: { $ref: "#/components/schemas/CodeVersion" } }
+        "400": { description: No version, or to is not after from. }
+
   /investigate/status:
     get:
       tags: [experimental]
@@ -1789,6 +1905,42 @@ components:
             Span metrics: the charts per bucket (times, seconds; requests, errors per second; latency, errorsByStatus,
             callTime, versionRequests, versionErrors, versionP95, topRequests, topP95, topErrors as named series), so
             the page draws them without queries of its own.
+    StackFrame:
+      type: object
+      properties:
+        function: { type: string }
+        file: { type: string, description: The path as the runtime wrote it. }
+        line: { type: integer, description: 0 when the stack trace does not say. }
+        inApp: { type: boolean }
+    CodeVersion:
+      type: object
+      properties:
+        version: { type: string }
+        repository: { type: string, description: "scheme://host/org/repo; set together with commit." }
+        commit: { type: string }
+        rootPath: { type: string, description: The service's directory in the repository, when its paths start below it. }
+        provider: { type: string, enum: [github, gitlab] }
+        source: { type: string, enum: [vcs, profiles, version], description: Where the commit came from. }
+        missing: { type: string, description: Why there is no link, for people. }
+    ProfileFunctionChange:
+      type: object
+      properties:
+        name: { type: string }
+        function: { type: string }
+        file: { type: string }
+        selfBefore: { type: integer, format: int64 }
+        selfAfter: { type: integer, format: int64 }
+        totalBefore: { type: integer, format: int64 }
+        totalAfter: { type: integer, format: int64 }
+    ProfileDiffSide:
+      type: object
+      properties:
+        from: { type: integer, description: Unix ms. }
+        to: { type: integer, description: Unix ms. }
+        version: { type: string, description: The version the side is narrowed to; empty when it is every version in the window. }
+        total: { type: integer, format: int64 }
+        idle: { type: integer, format: int64 }
+        busy: { type: integer, format: int64 }
     ProfileFunction:
       type: object
       properties:

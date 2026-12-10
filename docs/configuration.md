@@ -174,6 +174,52 @@ plugin configuration is required; markers appear as soon as annotations exist.
 
 ---
 
+## Source Code Links
+
+Stack frames (error tracking on the Backend tab, the exception drawer) and profile functions
+(code hotspots, a deploy's "What changed in the code") open the file and line in the
+repository **at the commit that ran**, on GitHub or GitLab. A frame links only when all of
+this is known; otherwise it stays plain text — never a branch, never a guess.
+
+**The commit** comes from the telemetry of the version (`service.version`), first match wins:
+
+1. the OpenTelemetry resource attributes `vcs.ref.head.revision` (and
+   `vcs.repository.url.full`) on its spans, e.g.
+   `OTEL_RESOURCE_ATTRIBUTES=vcs.ref.head.revision=<sha>,vcs.repository.url.full=https://github.com/example/orders`;
+2. Pyroscope's source-code labels on its profiles: `service_git_ref`, `service_repository`
+   and `service_root_path` (the service's directory in a monorepo);
+3. `service.version` itself, when it is a full 40-character commit sha (bare, or `sha-<sha>`).
+   An image digest (`sha256:…`, `sha-<12 hex>`) is not a commit and gives no link.
+
+**The repository** is the telemetry's when it names one, else the plugin setting
+(`jsonData.sourceCode`, under *Source code links* on the configuration page):
+
+```json
+"sourceCode": {
+  "repositoryTemplate": "https://github.com/example/{service}",
+  "repositories": {
+    "orders": { "url": "https://github.com/example/shop", "path": "services/orders" },
+    "payments/refunds": { "url": "https://gitlab.com/example/refunds" }
+  }
+}
+```
+
+**The path** is the frame's file mapped into the repository: the usual container app
+directories (`/app/`, `/usr/src/app/`, `/workspace/`, …) and paths relative to the working
+directory are repository paths; Go module paths under the repository's own path are too.
+Dependencies, the runtime and **compiled output** (`dist/`, `build/`, `.next/`) never link:
+their lines are not the source's. For Node services that means:
+
+- stack traces: start Node with `--enable-source-maps` (e.g. `NODE_OPTIONS=--enable-source-maps`)
+  and ship the `.map` files in the image, so frames name `src/*.ts` and its lines;
+- profiles: give the Pyroscope Node SDK a source mapper
+  (`sourceMapper: await SourceMapper.create(['.'])`), with the same `.map` files.
+
+The views say so when a service's frames are compiled JavaScript. A version's commit is
+looked up once (one span of the version, one Pyroscope label query) and kept for a day.
+
+---
+
 ## Framework Detection Troubleshooting
 
 The service list shows a **type badge** (Ktor, Spring, Node.js, Go) next to

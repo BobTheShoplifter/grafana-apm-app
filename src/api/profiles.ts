@@ -84,3 +84,81 @@ export async function getProfileHotspots(
   );
   return res.data;
 }
+
+/** One function's time before and after a deploy, in the profile's unit. */
+export interface ProfileFunctionChange {
+  name: string;
+  function: string;
+  file?: string;
+  selfBefore: number;
+  selfAfter: number;
+  totalBefore: number;
+  totalAfter: number;
+}
+
+/** One side of a profile comparison. */
+export interface ProfileDiffSide {
+  /** Unix ms. */
+  from: number;
+  to: number;
+  /** The version the side is narrowed to; empty when it is every process in the window. */
+  version?: string;
+  total: number;
+  idle: number;
+  /** Total without the idle frame: what the shares are of. */
+  busy: number;
+}
+
+/** The merged call tree depth first: values/self before, valuesRight/selfRight after. */
+export interface ProfileDiffTree {
+  names: string[];
+  labels: number[];
+  levels: number[];
+  values: number[];
+  self: number[];
+  valuesRight: number[];
+  selfRight: number[];
+}
+
+export interface ProfileDiffResponse {
+  available: boolean;
+  note?: string;
+  profileType?: string;
+  profileTypes: string[];
+  unit?: string;
+  before: ProfileDiffSide;
+  after: ProfileDiffSide;
+  /** Functions whose share of the busy time grew, most first. */
+  slower: ProfileFunctionChange[];
+  /** And shrank. */
+  faster: ProfileFunctionChange[];
+  tree?: ProfileDiffTree;
+}
+
+/** What changed in the code with a deploy: the profile after it against before it. */
+export async function getProfileDiff(
+  namespace: string,
+  service: string,
+  opts: { version: string; previous?: string; deployedAtMs: number; windowSec: number; profileType?: string }
+): Promise<ProfileDiffResponse> {
+  const params: Record<string, string> = {
+    version: opts.version,
+    deployedAt: String(Math.floor(opts.deployedAtMs / 1000)),
+    window: String(Math.floor(opts.windowSec)),
+  };
+  if (opts.previous) {
+    params.previous = opts.previous;
+  }
+  if (opts.profileType) {
+    params.profileType = opts.profileType;
+  }
+  const path = `/services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}/profiles/diff`;
+  const res = await lastValueFrom(
+    getBackendSrv().fetch<ProfileDiffResponse>({
+      url: `${BASE_URL}${path}?${new URLSearchParams(params).toString()}`,
+      method: 'GET',
+      showErrorAlert: false,
+    })
+  );
+  return res.data;
+}

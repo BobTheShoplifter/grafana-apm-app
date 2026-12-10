@@ -76,3 +76,34 @@ describe('StackTraceView', () => {
     expect(screen.getByRole('button', { name: /^4 SDK\/vendor frames$/ })).toBeInTheDocument();
   });
 });
+
+describe('StackTraceView source links', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const stack = [
+    'TypeError: x is undefined',
+    '    at OrderService.get (/app/src/orders/order.service.ts:38:19)',
+    '    at /app/node_modules/express/lib/router.js:12:3',
+    '    at Compiled.run (/app/dist/main.js:9:1)',
+  ].join('\n');
+
+  it('links in-app source frames to the file and line at the commit, nothing else', () => {
+    render(
+      <StackTraceView
+        stack={stack}
+        code={{ version: sha, repository: 'https://gitlab.com/example/orders', commit: sha, provider: 'gitlab' }}
+      />
+    );
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute(
+      'href',
+      `https://gitlab.com/example/orders/-/blob/${sha}/src/orders/order.service.ts#L38`
+    );
+    expect(links[0]).toHaveAttribute('target', '_blank');
+  });
+
+  it('links nothing without the code', () => {
+    render(<StackTraceView stack={stack} />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+});

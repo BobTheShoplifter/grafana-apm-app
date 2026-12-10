@@ -85,6 +85,10 @@ func TestGroupErrorSeries(t *testing.T) {
 	if ex.g.Message != "No order <num>" || len(ex.g.Frames) != 2 || !strings.HasPrefix(ex.g.Frames[0], "OrderService.get (") {
 		t.Errorf("message %q frames %v", ex.g.Message, ex.g.Frames)
 	}
+	// The frames' lines are the busiest variant's (4 on v1 against 3 on v2), and so is the version.
+	if len(ex.g.Stack) != 2 || ex.g.Stack[0].Line != 38 || ex.g.Stack[1].Line != 30 || ex.g.StackVersion != "v1" {
+		t.Errorf("stack %+v on %q", ex.g.Stack, ex.g.StackVersion)
+	}
 	if st.g.Count != 3 || st.g.Where != "GET /orders/:id" || st.g.SpanKind != "server" {
 		t.Errorf("failed request group = %+v", st.g)
 	}

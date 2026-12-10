@@ -2,11 +2,16 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import * as analytics from '../../../api/analytics';
+import * as codeApi from '../../../api/code';
 import { ErrorTrackingGroup, ErrorTrackingResponse } from '../../../api/analytics';
+import { resetCodeVersionCache } from '../../../utils/useCodeVersions';
 import { ERROR_GROUP_ROWS, ErrorTracking, whereText } from './ErrorTracking';
 
 jest.mock('../../../api/analytics');
+jest.mock('../../../api/code');
 const mockGetServiceErrors = analytics.getServiceErrors as jest.MockedFunction<typeof analytics.getServiceErrors>;
+const mockGetCodeVersions = codeApi.getCodeVersions as jest.MockedFunction<typeof codeApi.getCodeVersions>;
+const SHA = '0123456789abcdef0123456789abcdef01234567';
 
 const now = Date.now();
 
@@ -40,7 +45,10 @@ const renderErrors = () =>
   );
 
 describe('ErrorTracking', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetCodeVersionCache();
+  });
 
   it('lists groups with message, frame, endpoints, new flag and first seen', async () => {
     mockGetServiceErrors.mockResolvedValue(
@@ -97,6 +105,61 @@ describe('ErrorTracking', () => {
     await waitFor(() => expect(screen.getByText('No errors in the window.')).toBeInTheDocument());
     expect(screen.getByText(/no deploy in the last day/)).toBeInTheDocument();
     expect(screen.getByText(/first seen before the window/)).toBeInTheDocument();
+  });
+
+  it('opens each frame at the commit its version ran', async () => {
+    mockGetServiceErrors.mockResolvedValue(
+      response([
+        group(0, {
+          frames: [
+            'OrderService.get (/app/src/order.service.ts)',
+            'OrderController.get (/app/src/order.controller.ts)',
+          ],
+          stack: [
+            { function: 'OrderService.get', file: '/app/src/order.service.ts', line: 38, inApp: true },
+            { function: 'OrderController.get', file: '/app/src/order.controller.ts', line: 30, inApp: true },
+          ],
+          stackVersion: SHA,
+        }),
+      ])
+    );
+    mockGetCodeVersions.mockResolvedValue([
+      {
+        version: SHA,
+        repository: 'https://github.com/example/orders',
+        commit: SHA,
+        provider: 'github',
+        source: 'version',
+      },
+    ]);
+    renderErrors();
+
+    const link = await screen.findByRole('link', { name: 'src/order.service.ts:38' });
+    expect(link).toHaveAttribute('href', `https://github.com/example/orders/blob/${SHA}/src/order.service.ts#L38`);
+    expect(screen.getByRole('link', { name: 'src/order.controller.ts:30' })).toHaveAttribute(
+      'href',
+      `https://github.com/example/orders/blob/${SHA}/src/order.controller.ts#L30`
+    );
+    expect(mockGetCodeVersions).toHaveBeenCalledTimes(1);
+    expect(mockGetCodeVersions.mock.calls[0][2]).toEqual([SHA]);
+  });
+
+  it('asks for no commit when the frames are compiled, and says what the app needs', async () => {
+    mockGetServiceErrors.mockResolvedValue(
+      response([
+        group(0, {
+          frames: ['OrderService.get (/app/dist/src/order.service.js)'],
+          stack: [{ function: 'OrderService.get', file: '/app/dist/src/order.service.js', line: 38, inApp: true }],
+          stackVersion: SHA,
+        }),
+      ])
+    );
+    renderErrors();
+
+    await waitFor(() => expect(screen.getByText(/--enable-source-maps/)).toBeInTheDocument());
+    expect(screen.getByText('/app/dist/src/order.service.js:38')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /order\.service/ })).not.toBeInTheDocument();
+    expect(mockGetCodeVersions).not.toHaveBeenCalled();
   });
 
   it('describes failed requests and calls without an exception', () => {

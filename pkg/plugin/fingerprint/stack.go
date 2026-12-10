@@ -2,6 +2,7 @@ package fingerprint
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -21,10 +22,12 @@ const stackGroupFrames = 3
 // maxStackInput bounds the text parsed per stack trace.
 const maxStackInput = 32 << 10
 
-// StackFrame is one frame of a parsed stack trace, without line or column.
+// StackFrame is one frame of a parsed stack trace. Line is the line in File (0 when the trace
+// does not say); it never takes part in a group's identity, which has to survive edits.
 type StackFrame struct {
 	Function string `json:"function,omitempty"`
 	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
 	InApp    bool   `json:"inApp"`
 }
 
@@ -47,16 +50,16 @@ var (
 	// JVM: "\tat com.example.Foo.bar(Foo.java:42)"; no space before the parenthesis.
 	reJVM = regexp.MustCompile(`^at ([^\s()]+)\(([^)]*)\)$`)
 	// .NET: "   at Ns.Type.Method(Args) in /src/File.cs:line 42".
-	reDotNet = regexp.MustCompile(`^at ([^\s(]+)\([^)]*\)(?: in (.+?):line \d+)?$`)
+	reDotNet = regexp.MustCompile(`^at ([^\s(]+)\([^)]*\)(?: in (.+?):line (\d+))?$`)
 	// Python: '  File "/app/x.py", line 12, in handler'.
-	rePython = regexp.MustCompile(`^File "(.+?)", line \d+, in (.+)$`)
+	rePython = regexp.MustCompile(`^File "(.+?)", line (\d+), in (.+)$`)
 	// Ruby: "/app/x.rb:12:in 'method'" (or a backtick before the method).
-	reRuby = regexp.MustCompile("^(.+?):\\d+:in [`'](.+)'$")
+	reRuby = regexp.MustCompile("^(.+?):(\\d+):in [`'](.+)'$")
 	// Go (runtime.Stack): a function line, then "\t/path/file.go:12 +0x1d".
 	reGoFunc = regexp.MustCompile(`^(\S+)\([^()]*\)$`)
-	reGoFile = regexp.MustCompile(`^\t(\S+?):\d+(?: \+0x[0-9a-f]+)?$`)
-	// A trailing ":line" or ":line:col".
-	reLineCol = regexp.MustCompile(`(?::\d+){1,2}$`)
+	reGoFile = regexp.MustCompile(`^\t(\S+?):(\d+)(?: \+0x[0-9a-f]+)?$`)
+	// A trailing ":line" or ":line:col"; the group is the line.
+	reLineCol = regexp.MustCompile(`:(\d+)(?::\d+)?$`)
 )
 
 // ParseStack reads the frames of a stack trace as OpenTelemetry SDKs record it, innermost
@@ -77,7 +80,7 @@ func ParseStack(stack string) []StackFrame {
 		}
 		if m := rePython.FindStringSubmatch(line); m != nil {
 			python = true
-			frames = append(frames, pathFrame(m[2], m[1]))
+			frames = append(frames, withLine(pathFrame(m[3], m[1]), m[2]))
 			continue
 		}
 		if f, ok := parseAtFrame(line); ok {
@@ -85,13 +88,13 @@ func ParseStack(stack string) []StackFrame {
 			continue
 		}
 		if m := reRuby.FindStringSubmatch(line); m != nil {
-			frames = append(frames, pathFrame(m[2], m[1]))
+			frames = append(frames, withLine(pathFrame(m[3], m[1]), m[2]))
 			continue
 		}
 		if i+1 < len(lines) && !strings.HasPrefix(raw, "\t") {
 			if fm := reGoFunc.FindStringSubmatch(line); fm != nil {
 				if pm := reGoFile.FindStringSubmatch(lines[i+1]); pm != nil {
-					frames = append(frames, goFrame(fm[1], pm[1]))
+					frames = append(frames, withLine(goFrame(fm[1], pm[1]), pm[2]))
 					i++
 				}
 			}
@@ -115,27 +118,41 @@ func parseAtFrame(line string) (StackFrame, bool) {
 		return jvmFrame(m[1]), true
 	}
 	if m := reDotNet.FindStringSubmatch(line); m != nil && (m[2] != "" || strings.Contains(m[1], ".")) && !strings.Contains(line, " (") {
-		f := StackFrame{Function: m[1], File: m[2]}
+		f := withLine(StackFrame{Function: m[1], File: m[2]}, m[3])
 		f.InApp = !hasAnyPrefix(m[1], dotNetLibraryPrefixes) && (m[2] == "" || isInAppPath(m[2]))
 		return f, true
 	}
 	if m := reV8Call.FindStringSubmatch(line); m != nil {
-		return pathFrame(m[1], stripLocation(m[2])), true
+		file, ln := splitLocation(m[2])
+		return withLine(pathFrame(m[1], file), ln), true
 	}
 	if m := reV8Location.FindStringSubmatch(line); m != nil {
-		return pathFrame("", stripLocation(m[1])), true
+		file, ln := splitLocation(m[1])
+		return withLine(pathFrame("", file), ln), true
 	}
 	return StackFrame{}, false
 }
 
-func stripLocation(loc string) string {
+// splitLocation separates "file:line:col" into the file and the line ("" when it has none).
+func splitLocation(loc string) (file, line string) {
 	loc = strings.TrimSpace(loc)
 	// "eval at fn (file:1:2), <anonymous>:3:4" — keep the outer location.
 	if i := strings.LastIndex(loc, "("); i >= 0 && strings.HasSuffix(loc, ")") {
 		loc = loc[i+1 : len(loc)-1]
 	}
 	loc = strings.TrimPrefix(loc, "file://")
-	return reLineCol.ReplaceAllString(loc, "")
+	if m := reLineCol.FindStringSubmatchIndex(loc); m != nil {
+		return loc[:m[0]], loc[m[2]:m[3]]
+	}
+	return loc, ""
+}
+
+// withLine sets the frame's line from its decimal text; anything else leaves it 0.
+func withLine(f StackFrame, line string) StackFrame {
+	if n, err := strconv.Atoi(line); err == nil && n > 0 {
+		f.Line = n
+	}
+	return f
 }
 
 func pathFrame(function, file string) StackFrame {

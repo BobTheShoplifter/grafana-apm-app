@@ -3,7 +3,10 @@ import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Alert, Badge, Button, useStyles2, useTheme2 } from '@grafana/ui';
 import { ErrorDeploy, ErrorTrackingGroup, ErrorTrackingResponse, getServiceErrors } from '../../../api/analytics';
+import { CodeLocation } from '../../../components/CodeLink';
 import { openTraceOnClick, traceDrawerHref } from '../../../components/TraceDrawer/traceLinks';
+import { CodeVersion, anySourcePath, onlyCompiledPaths } from '../../../utils/sourceLinks';
+import { useCodeVersions } from '../../../utils/useCodeVersions';
 import { useFetch } from '../../../utils/useFetch';
 import { SectionLoading } from '../../endpoint/Section';
 import { shortVersion, timeAgo } from '../../endpoint/format';
@@ -33,6 +36,16 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
     [namespace, service, fromMs, toMs, tracesUid],
     { skip: !tracesUid }
   );
+  const groups = data ? (showAll ? data.groups : data.groups.slice(0, ERROR_GROUP_ROWS)) : [];
+  // The commits behind the shown stacks, asked only when a frame can link at all.
+  const files = groups.flatMap((g) => (g.stack ?? []).map((f) => f.file ?? ''));
+  const linkable = groups.filter((g) => anySourcePath((g.stack ?? []).map((f) => f.file ?? '')));
+  const code = useCodeVersions(
+    namespace,
+    service,
+    linkable.map((g) => g.stackVersion),
+    { enabled: linkable.length > 0, fromMs, toMs, tracesUid }
+  );
 
   if (!data) {
     return (
@@ -45,7 +58,6 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
   if (data.mode === 'unavailable') {
     return <p className={styles.empty}>{data.note || 'Tempo did not answer.'}</p>;
   }
-  const groups = showAll ? data.groups : data.groups.slice(0, ERROR_GROUP_ROWS);
   return (
     <>
       {error && (
@@ -79,7 +91,12 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
           </thead>
           <tbody>
             {groups.map((g) => (
-              <ErrorRow key={g.fingerprint} group={g} deploy={data.deploy} />
+              <ErrorRow
+                key={g.fingerprint}
+                group={g}
+                deploy={data.deploy}
+                code={g.stackVersion ? code.get(g.stackVersion) : undefined}
+              />
             ))}
           </tbody>
         </table>
@@ -93,6 +110,13 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
         Every error in the window is counted, grouped by exception type and the top frames of its stack trace.
         Endpoints, messages and traces come from the newest errors. First seen looks back to{' '}
         {dateTimeFormat(data.lookbackFrom)}.
+        {onlyCompiledPaths(files) && (
+          <>
+            {' '}
+            The stack frames point at compiled JavaScript (dist/), so they cannot open the source: run Node with
+            --enable-source-maps and ship the source maps in the image.
+          </>
+        )}
       </p>
     </>
   );
@@ -115,7 +139,7 @@ function DeployNote({ deploy, newGroups }: { deploy?: ErrorDeploy; newGroups: nu
   );
 }
 
-function ErrorRow({ group: g, deploy }: { group: ErrorTrackingGroup; deploy?: ErrorDeploy }) {
+function ErrorRow({ group: g, deploy, code }: { group: ErrorTrackingGroup; deploy?: ErrorDeploy; code?: CodeVersion }) {
   const styles = useStyles2(getStyles);
   const traceId = g.traceId ?? '';
   const open = traceId ? openTraceOnClick(traceId, g.spanId) : undefined;
@@ -151,9 +175,7 @@ function ErrorRow({ group: g, deploy }: { group: ErrorTrackingGroup; deploy?: Er
             {g.message}
           </div>
         )}
-        <div className={styles.where} title={whereText(g)}>
-          {whereText(g)}
-        </div>
+        <WhereLine group={g} code={code} />
       </td>
       <td className={styles.endpoints}>
         {endpoints.length === 0 ? (
@@ -177,6 +199,40 @@ function ErrorRow({ group: g, deploy }: { group: ErrorTrackingGroup; deploy?: Er
         {g.firstSeenBeyond ? `${timeAgo(g.firstSeen)} or earlier` : timeAgo(g.firstSeen)}
       </td>
     </tr>
+  );
+}
+
+/**
+ * Where the error happened. For an exception with its stack: the group's frames, innermost
+ * first, each location opening the file and line at the commit the version ran.
+ */
+function WhereLine({ group: g, code }: { group: ErrorTrackingGroup; code?: CodeVersion }) {
+  const styles = useStyles2(getStyles);
+  const stack = g.kind === 'exception' ? (g.stack ?? []) : [];
+  if (stack.length === 0) {
+    return (
+      <div className={styles.where} title={whereText(g)}>
+        {whereText(g)}
+      </div>
+    );
+  }
+  return (
+    <div className={styles.where} title={(g.frames ?? []).join('\n')}>
+      at{' '}
+      {stack.map((f, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && <span className={styles.muted}> ← </span>}
+          {f.function}
+          {f.file && (
+            <>
+              {f.function ? ' (' : ''}
+              <CodeLocation file={f.file} line={f.line} code={code} />
+              {f.function ? ')' : ''}
+            </>
+          )}
+        </React.Fragment>
+      ))}
+    </div>
   );
 }
 
