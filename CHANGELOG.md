@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.38.0
+
+### Features
+
+* **databases:** each service under "Services that run it" in a statement's drawer lists its
+  latest runs of the statement (time, request, duration, failures); a run opens its trace in
+  the trace drawer on the statement's span. "All in Explore" keeps the full search.
+* **queues:** dead-letter and retry queues are recognised by name (`.dead-letter`, `_dlq`,
+  `dlq.`, `.retry`, ...). A dead-letter queue holding messages reads "Failed messages", red when
+  more arrived in the window; a retry queue without consumers is not flagged. A queue's page
+  links it to its dead-letter and retry queues.
+* **databases:** a server's Used by and Hottest tables sort by any column.
+
+### Bug Fixes
+
+* **tables:** switching the sort column of a table that keeps its sort in the URL sticks (the
+  direction wrote the old column back). Headers that do not fit their column wrap.
+* **queues:** queues with a `/` in their name (Socket.IO namespaces) open instead of a 404. Queue
+  names get their share of the table. The Messaging pill can be selected, a filter that matches
+  nothing can be cleared, and after an environment change trace-based cells wait for their own
+  sample. Rates are charted in msg/s; ages over a day read in days.
+* **ui:** the refresh interval stays beside the time picker on the detail pages.
+* **ui:** request rates under 0.1 req/s read per minute and error rates under 1% with two
+  decimals, instead of "0.0 req/s" and a red "0.0%".
+* **alerts:** an inactive rule's summary shows named placeholders (‹value›) instead of its Go
+  template. The Issues tab says no exception was logged instead of "No errors".
+* **databases:** a statement whose string holds `--` or `/*` keeps its shape (it was cut there,
+  leaving half a literal); a statement's trace search matches SQL with comments anywhere; a
+  failed environment, topology or digest query marks the answer incomplete instead of listing
+  every environment's servers, and it is not cached. The statement drawer says when it is still
+  matching services or has no traces datasource. Systems read MySQL, PostgreSQL, Redis.
+* **status boards:** the auto-refresh countdown no longer freezes and the refresh keeps time.
+* **report:** a service that turns Regressed on a later read opens; names with `%` load.
+
 ## 0.37.1
 
 ### Bug Fixes
