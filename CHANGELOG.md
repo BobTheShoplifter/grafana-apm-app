@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.37.0
+
+### Features
+
+* **databases:** a Databases page lists every MySQL, Redis and PostgreSQL server its exporter
+  reports, with state pills (OK, Down, Busy, Locks, Replica lagging, Near max connections,
+  Evicting, ...), throughput with a sparkline, the main latency figure, connections against the
+  limit, and the services that use it when the tie is certain. Database hosts that can't be tied
+  to a server are listed with the reason.
+* **databases:** a server page charts the server over the window. A MySQL server shows its Top
+  statements from every client, with flags and the services running each, a statement drawer,
+  its hottest tables and indexes not used in the window. A Redis server shows command latency
+  (p50/p99) and keyspaces; a Postgres cluster its databases.
+* **databases:** the Database tab and database dependency pages link to the server's page; the
+  AI investigation gets a `database_server` tool.
+
+### Bug Fixes
+
+* **databases:** an idle replication channel on a writable MySQL server is no longer flagged as
+  stopped; short in-cluster host names resolve in the caller's namespace.
+
 ## 0.36.2
 
 ### Bug Fixes
