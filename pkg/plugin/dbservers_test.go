@@ -249,7 +249,7 @@ func fakeServersBackends(t *testing.T) (*httptest.Server, *httptest.Server) {
 		}
 	}))
 	prom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("query")
+		q := r.FormValue("query")
 		var result string
 		switch {
 		case strings.Contains(q, `"apm_db"`):

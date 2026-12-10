@@ -23,7 +23,7 @@ func dbPoolMockServer(t *testing.T, resultsMap map[string][]queries.PromResult) 
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 
 		bestKey := ""
 		for key := range resultsMap {
@@ -229,7 +229,7 @@ func TestDBPoolMaxUsesSumAcrossPods(t *testing.T) {
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		seen = append(seen, r.URL.Query().Get("query"))
+		seen = append(seen, r.FormValue("query"))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(queries.PromResponse{

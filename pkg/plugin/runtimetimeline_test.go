@@ -191,7 +191,7 @@ func timelineMockServer(t *testing.T, names []string, fail string) (*httptest.Se
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("query")
+		q := r.FormValue("query")
 		mu.Lock()
 		seen = append(seen, q)
 		mu.Unlock()

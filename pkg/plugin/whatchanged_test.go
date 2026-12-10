@@ -456,7 +456,7 @@ func TestSettledRangeQueryKeepsTheSettledPart(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		mu.Lock()
-		ranges = append(ranges, [2]string{r.URL.Query().Get("start"), r.URL.Query().Get("end")})
+		ranges = append(ranges, [2]string{r.FormValue("start"), r.FormValue("end")})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "matrix", Result: []queries.PromResult{
@@ -526,7 +526,7 @@ func TestFormatChangeEventsNearestFirst(t *testing.T) {
 func changeTestServer(t *testing.T, a *App, failNodes bool) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("query")
+		q := r.FormValue("query")
 		var result []queries.PromResult
 		switch {
 		case strings.HasPrefix(q, "group by (__name__)"):

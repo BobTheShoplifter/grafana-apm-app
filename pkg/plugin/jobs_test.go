@@ -242,7 +242,7 @@ func TestAggregateJobsStandalone(t *testing.T) {
 func TestQueryJobsAgainstFakeDatasource(t *testing.T) {
 	var sawScopedQuery atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		if strings.Contains(query, `namespace="team-a"`) {
 			sawScopedQuery.Store(true)
 		}

@@ -49,7 +49,7 @@ func newScorecardApp(t *testing.T, fx scorecardFixture) *App {
 			})
 			return
 		}
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		// The SDK-language probe also mentions the calls metric, so match it first.
 		if strings.Contains(query, "telemetry_sdk_language") {
 			result := `[]`

@@ -22,7 +22,7 @@ import (
 func mockPromServer(t *testing.T, resultsMap map[string][]queries.PromResult) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 
 		// Find matching canned result by checking if any key is a substring of the query
 		for key, results := range resultsMap {
@@ -62,7 +62,7 @@ func queryCapturingPromServer(t *testing.T, resultsMap map[string][]queries.Prom
 	captured := &[]string{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		mu.Lock()
 		*captured = append(*captured, query)
 		mu.Unlock()
@@ -577,7 +577,7 @@ func TestCapabilitiesProbeSingleflight(t *testing.T) {
 	var mu sync.Mutex
 	probeCount := 0
 	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		// The first span metrics candidate is probed exactly once per detection run.
 		if strings.Contains(query, "traces_span_metrics_calls_total") {
 			mu.Lock()

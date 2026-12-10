@@ -37,7 +37,7 @@ func customMetricsMockServer(
 			return
 		}
 
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		mu.Lock()
 		*captured = append(*captured, query)
 		mu.Unlock()

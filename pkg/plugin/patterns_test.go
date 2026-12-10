@@ -80,7 +80,7 @@ func mockPatternsServer(t *testing.T, status int, curData, prevData []patternDoc
 			http.Error(w, "boom", status)
 			return
 		}
-		start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		start, _ := strconv.ParseInt(r.FormValue("start"), 10, 64)
 		if start < prevBelow {
 			writePatterns(w, prevData)
 			return
@@ -172,7 +172,7 @@ func TestQueryLogPatternsSampledFallback(t *testing.T) {
 func TestQueryLogPatternsFiltersByConfiguredEnvironmentLabel(t *testing.T) {
 	var selector string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		selector = r.URL.Query().Get("query")
+		selector = r.FormValue("query")
 		writeMock(w, map[string]any{"status": "success", "data": []any{}})
 	}))
 	app := patternsTestApp(t, srv)

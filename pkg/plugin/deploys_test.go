@@ -92,7 +92,7 @@ func TestDeployStep(t *testing.T) {
 
 func TestDeployMarkersQueriesAndPartial(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("query")
+		q := r.FormValue("query")
 		if strings.Contains(q, "kube_pod_container_info") {
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return

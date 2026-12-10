@@ -192,7 +192,7 @@ func TestSpanMetricsBreakdownFallback(t *testing.T) {
 		{Metric: map[string]string{"db_system": "redis"}, Value: queries.NewPromValue(0, "8")},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query := r.FormValue("query")
 		pick := func() []queries.PromResult {
 			switch {
 			case strings.Contains(query, "STATUS_CODE_ERROR"):

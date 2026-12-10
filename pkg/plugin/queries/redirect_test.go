@@ -114,7 +114,7 @@ func TestQueryInputCannotChangeTarget(t *testing.T) {
 	var requests atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.URL.Path != "/grafana/api/datasources/proxy/uid/test/api/v1/query" || r.URL.Query().Get("query") != input {
+		if r.URL.Path != "/grafana/api/datasources/proxy/uid/test/api/v1/query" || r.FormValue("query") != input {
 			t.Errorf("input changed proxy path or query: %s", r.URL)
 		}
 		w.Header().Set("Content-Type", "application/json")
