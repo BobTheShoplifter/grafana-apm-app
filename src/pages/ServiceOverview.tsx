@@ -1,9 +1,9 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { PluginPage, getAppEvents, locationService } from '@grafana/runtime';
-import { useStyles2, Tab, TabsBar, Combobox, Alert, Dropdown, Menu, IconButton } from '@grafana/ui';
+import { useStyles2, Tab, TabsBar, Combobox, Alert, Dropdown, Menu, IconButton, LinkButton } from '@grafana/ui';
 import { AppEvents, GrafanaTheme2, PageLayoutType } from '@grafana/data';
-import { useUrlString } from '../utils/useUrlState';
+import { useUrlParams, useUrlString } from '../utils/useUrlState';
 import { css } from '@emotion/css';
 import { HeaderTimeControls } from '../components/HeaderTimeControls';
 import { useSceneTimeSync } from '../utils/useSceneTimeSync';
@@ -17,6 +17,8 @@ import { usePluginDatasources, useHasEnvironmentOverrides, usePluginLabelOverrid
 import { useTimeRange } from '../utils/timeRange';
 import { InvestigateButton } from '../components/Investigate/InvestigateDrawer';
 import { TraceDrawer } from '../components/TraceDrawer/TraceDrawer';
+import { WhatChangedDrawer } from '../components/WhatChanged/WhatChangedDrawer';
+import { EndpointDrawer, EndpointRef, endpointParams } from './endpoint/EndpointDrawer';
 import { useCapabilities, getMetricNames, getPyroscope, datasourceStatus } from '../utils/capabilities';
 import { useAppNavigate, sanitizeParam, tableViewParams } from '../utils/navigation';
 import { hasAlertRoutingContext } from '../utils/alertRouting';
@@ -169,16 +171,29 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
     },
     [setSearchParams]
   );
+  // An endpoint opens in a panel over the page (EndpointDrawer); ↑/↓ there step through the list
+  // it was opened from, in that list's order.
+  const updateParams = useUrlParams();
+  const [endpointOrder, setEndpointOrder] = useState<EndpointRef[]>([]);
   const onOpenEndpoint = useCallback(
-    (spanName: string, kind: EndpointKind) =>
+    (spanName: string, kind: EndpointKind, order?: EndpointRef[]) => {
+      setEndpointOrder(order ?? []);
+      updateParams(endpointParams({ name: spanName, kind }));
+    },
+    [updateParams]
+  );
+  const onOpenEndpointPage = useCallback(
+    (e: EndpointRef) => {
+      const view = tableViewParams(searchParams);
       appNavigate(`services/${encodeURIComponent(namespace || '_')}/${encodeURIComponent(service)}/endpoint`, {
-        name: spanName,
-        kind,
+        name: e.name,
+        kind: e.kind,
         environment: envFilter,
         // The back button returns to this tab and its tables' sort, search and page.
         tab: activeTab === 'overview' ? '' : activeTab,
-        ...tableViewParams(searchParams),
-      }),
+        ...view,
+      });
+    },
     [appNavigate, namespace, service, envFilter, activeTab, searchParams]
   );
   const [percentile, setPercentile] = useUrlString('percentile', '0.95');
@@ -340,6 +355,15 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   placeholder="Environment"
                 />
               )}
+              <LinkButton
+                href={reportHref(namespace, service, { environment: envFilter || undefined })}
+                icon="file-alt"
+                variant="secondary"
+                size="sm"
+                tooltip="What got worse or better this week against last week"
+              >
+                Weekly report
+              </LinkButton>
               <InvestigateButton
                 namespace={namespace}
                 service={service}
@@ -371,11 +395,6 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                         })}
                       />
                     )}
-                    <Menu.Item
-                      label="Weekly report"
-                      icon="file-alt"
-                      url={reportHref(namespace, service, { environment: envFilter || undefined })}
-                    />
                     <Menu.Item
                       label={
                         !canRouteAlert
@@ -616,6 +635,16 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
           )}
         </div>
 
+        {/* An endpoint opened from any tab, then a change or a trace opened from it, each over the
+            one before. */}
+        <EndpointDrawer
+          namespace={namespace}
+          service={service}
+          envFilter={envFilter}
+          order={endpointOrder}
+          onOpenPage={onOpenEndpointPage}
+        />
+        <WhatChangedDrawer namespace={namespace} service={service} environment={envFilter || undefined} />
         {/* A trace opened from any tab (`traceId` in the URL) slides in over the page. It mounts
             whenever there is a Tempo to ask, so a trace link never does nothing: a failed lookup
             shows its error in the drawer. The Logs tab follows the environment's own Loki. */}

@@ -29,6 +29,11 @@ function splitMethod(name: string): [string, string] {
   return m ? [m[1], m[2]] : ['', name];
 }
 
+/** A row as the endpoint panel steps through it. Pure. */
+function endpointRefOf(r: ServiceEndpointRow): { name: string; kind: EndpointKind } {
+  return { name: r.name, kind: r.kind === 'consumer' ? 'consumer' : 'server' };
+}
+
 /** Sorts rows; pure, for tests. Names sort A-Z first, numbers largest first. */
 export function sortEndpoints(rows: ServiceEndpointRow[], key: SortKey, dir: 'asc' | 'desc'): ServiceEndpointRow[] {
   const sign = dir === 'asc' ? 1 : -1;
@@ -50,7 +55,8 @@ export function ServiceEndpointsTable({
   onOpen,
 }: {
   rows: ServiceEndpointRow[];
-  onOpen?: (name: string, kind: EndpointKind) => void;
+  /** Opens an endpoint; order is the table's endpoints as sorted and searched, for stepping. */
+  onOpen?: (name: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }) {
   const styles = useStyles2(getStyles);
   const [sortRaw] = useUrlString('seSort', 'totalSec');
@@ -124,7 +130,7 @@ export function ServiceEndpointsTable({
               <tr
                 key={`${r.kind}|${r.name}`}
                 className={onOpen ? styles.row : undefined}
-                onClick={onOpen ? () => onOpen(r.name, kind) : undefined}
+                onClick={onOpen ? () => onOpen(r.name, kind, sorted.map(endpointRefOf)) : undefined}
                 title={onOpen ? `Open ${r.name}` : undefined}
               >
                 <td className={styles.name}>

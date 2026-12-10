@@ -56,13 +56,12 @@ import { ErrorTracking } from './ErrorTracking';
 import { LoadWhenVisible } from '../../../components/LoadWhenVisible';
 import { useInView } from '../../../utils/useInView';
 import { ChangesBar } from '../../../components/WhatChanged/ChangesBar';
-import { WhatChangedDrawer } from '../../../components/WhatChanged/WhatChangedDrawer';
 
 interface Props {
   service: string;
   namespace: string;
   environment?: string;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }
 
 /**
@@ -242,7 +241,6 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         tracesUid={tracesUid}
         onOpenEndpoint={onOpenEndpoint}
       />
-      <WhatChangedDrawer namespace={namespace} service={service} environment={environment} />
       {d?.mode === 'unavailable' && (
         <Alert severity="warning" title="Tempo did not answer">
           {d.note || 'TraceQL metrics are unavailable.'}

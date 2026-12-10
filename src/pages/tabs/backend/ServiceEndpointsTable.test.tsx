@@ -53,7 +53,8 @@ describe('ServiceEndpointsTable', () => {
     fireEvent.change(screen.getByPlaceholderText('Search endpoints'), { target: { value: 'post' } });
     expect(order()).toEqual(['/c']);
     fireEvent.click(screen.getByText('/c'));
-    expect(onOpen).toHaveBeenCalledWith('POST /c', 'server');
+    // The table's endpoints as searched and sorted come along, for stepping in the panel.
+    expect(onOpen).toHaveBeenCalledWith('POST /c', 'server', [{ name: 'POST /c', kind: 'server' }]);
   });
 
   it('says when nothing matches', () => {

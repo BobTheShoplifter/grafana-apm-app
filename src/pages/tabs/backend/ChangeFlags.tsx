@@ -17,7 +17,7 @@ interface Props {
   toMs: number;
   /** Without it the flags come from span metrics alone: no deploys, no new error types. */
   tracesUid?: string;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
   /** Opens the deployment comparison on a version. */
   onCompare: (version: string) => void;
 }
@@ -68,7 +68,7 @@ export function ChangeFlagsView({
   error: string | null;
   /** Set while the flags are a previous window's (useFetchStatus): dimmed, and said. */
   status?: SectionStatus;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
   onCompare: (version: string) => void;
 }) {
   const styles = useStyles2(getStyles);

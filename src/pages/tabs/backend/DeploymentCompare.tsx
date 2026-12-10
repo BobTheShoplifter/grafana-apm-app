@@ -17,7 +17,7 @@ interface Props {
   namespace: string;
   environment?: string;
   tracesUid: string;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }
 
 const WINDOWS = [
@@ -106,7 +106,7 @@ export function DeploymentComparisonView({
   onOpenEndpoint,
 }: {
   data: DeploymentComparison;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }) {
   const styles = useStyles2(getStyles);
   if (data.mode !== 'ok') {

@@ -23,7 +23,7 @@ interface ServerTabProps {
   environment?: string;
   onViewTraces?: (spanName: string, status?: string) => void;
   /** Opens the endpoint page for an inbound endpoint (server span) or a message consumer. */
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }
 
 type SortField = 'spanName' | 'rate' | 'errorRate' | 'p50Duration' | 'p95Duration' | 'p99Duration';
@@ -246,7 +246,7 @@ function EndpointSection({
   durationUnit: string;
   renderName: (ep: EndpointSummary) => React.ReactNode;
   onViewTraces?: (spanName: string, status?: string) => void;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
   /** The endpoint kind of a row that has an endpoint page, else undefined. */
   endpointKind?: (ep: EndpointSummary) => EndpointKind | undefined;
   urlPrefix?: string;
@@ -452,7 +452,15 @@ function EndpointSection({
                 const spanName = ep.httpRoute || ep.spanName || ep.rpcMethod || '';
                 const kind = onOpenEndpoint && ep.spanName ? endpointKind?.(ep) : undefined;
                 const onClick = kind
-                  ? () => onOpenEndpoint!(ep.spanName, kind)
+                  ? () =>
+                      onOpenEndpoint!(
+                        ep.spanName,
+                        kind,
+                        sorted.flatMap((e) => {
+                          const k = e.spanName ? endpointKind?.(e) : undefined;
+                          return k ? [{ name: e.spanName, kind: k }] : [];
+                        })
+                      )
                   : onViewTraces && spanName
                     ? () => onViewTraces(spanName, ep.errorRate > 0 ? 'error' : '')
                     : undefined;

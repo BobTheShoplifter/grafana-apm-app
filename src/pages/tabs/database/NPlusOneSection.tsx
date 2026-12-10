@@ -37,7 +37,7 @@ interface Props {
   loading: boolean;
   error: string | null;
   tracesUid: string;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }
 
 /**
@@ -129,7 +129,7 @@ function PatternRow({
 }: {
   pattern: NPlusOnePattern;
   tracesUid: string;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }) {
   const styles = useStyles2(getStyles);
   const [expanded, setExpanded] = useState(false);

@@ -17,7 +17,7 @@ interface BackendTabProps {
   toMs: number;
   environment?: string;
   onViewTraces?: (spanName: string, status?: string) => void;
-  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind, order?: Array<{ name: string; kind: EndpointKind }>) => void;
 }
 
 /**

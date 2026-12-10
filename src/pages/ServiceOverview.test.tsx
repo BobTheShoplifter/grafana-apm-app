@@ -76,6 +76,14 @@ jest.mock('./tabs/OverviewTab', () => ({ OverviewTab: () => <div data-testid="ov
 jest.mock('./tabs/IssuesTab', () => ({ IssuesTab: () => <div data-testid="issues-tab" /> }));
 jest.mock('./tabs/AlertsTab', () => ({ AlertsTab: () => <div data-testid="alerts-tab" /> }));
 jest.mock('./tabs/BackendTab', () => ({ BackendTab: () => <div data-testid="backend-tab" /> }));
+jest.mock('./endpoint/EndpointDrawer', () => ({
+  EndpointDrawer: () => null,
+  endpointParams: (e: { name: string; kind: string } | null) => ({
+    endpoint: e?.name ?? null,
+    endpointKind: e?.kind === 'consumer' ? 'consumer' : null,
+  }),
+}));
+jest.mock('../components/WhatChanged/WhatChangedDrawer', () => ({ WhatChangedDrawer: () => null }));
 jest.mock('./tabs/FrontendTab', () => ({ FrontendTab: () => <div data-testid="frontend-tab" /> }));
 jest.mock('./tabs/DependenciesTab', () => ({ DependenciesTab: () => <div data-testid="dependencies-tab" /> }));
 jest.mock('./tabs/TracesTab', () => ({ TracesTab: () => <div data-testid="traces-tab" /> }));
@@ -216,9 +224,8 @@ describe('ServiceOverview alert action', () => {
     expect(action.closest('[role="menuitem"]')).not.toBeDisabled();
   });
 
-  it('links the weekly report from the actions menu', () => {
+  it('links the weekly report from the header', () => {
     renderPage(['/services/team-a/my-svc?environment=prod']);
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
     expect(screen.getByText('Weekly report').closest('a')).toHaveAttribute(
       'href',
