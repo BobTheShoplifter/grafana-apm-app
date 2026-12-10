@@ -113,6 +113,19 @@ func TestStatementPatternMatchesRawVariants(t *testing.T) {
 			match: []string{"UPDATE t SET a = 5 WHERE id = 9;", "UPDATE t  SET a = 'z' WHERE id = 9;"},
 			miss:  []string{"UPDATE t SET b = 1 WHERE id = 2"},
 		},
+		{
+			// Comments the normalizer dropped anywhere: Hibernate's leading one, an optimizer hint.
+			raw: "/* load com.example.User */ select u.id from users u where u.id=?",
+			match: []string{
+				"select u.id from users u where u.id=7",
+				"/* load com.example.User */\nselect u.id /* x */ from users u where u.id=8",
+			},
+			miss: []string{"select u.name from users u where u.id=7"},
+		},
+		{
+			raw:   "SELECT /*+ MAX_EXECUTION_TIME(1000) */ * FROM orders WHERE id = 7",
+			match: []string{"SELECT * FROM orders WHERE id = 8"},
+		},
 	}
 	for _, c := range cases {
 		stmt := normalizeStatement("mysql", c.raw)

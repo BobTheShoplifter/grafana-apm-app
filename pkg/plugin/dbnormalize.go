@@ -32,11 +32,12 @@ const (
 )
 
 var (
-	reBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	reLineComment  = regexp.MustCompile(`--[^\n]*`)
-	// Single-quoted SQL string literals, handling the '' escape.
-	reSQLString = regexp.MustCompile(`'(?:[^']|'')*'`)
-	reHex       = regexp.MustCompile(`\b0[xX][0-9a-fA-F]+\b`)
+	// A single-quoted string literal (with the '' escape), a block comment or a line comment, in
+	// ONE pass so the leftmost wins: a "--" or "/*" inside a string is part of the string, and a
+	// quote inside a comment is part of the comment. Separate passes cut 'Hello -- world' at
+	// the dashes, leaving half a literal and dropping the rest of the statement.
+	reSQLStringOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*`)
+	reHex                = regexp.MustCompile(`\b0[xX][0-9a-fA-F]+\b`)
 	// Standalone numeric literals. Word boundaries keep digits that are part of
 	// an identifier (Hibernate aliases like `fd1_0`) untouched.
 	reNumber = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
@@ -102,9 +103,12 @@ func normalizeStatement(system, stmt string) string {
 // string literals are removed outright, so raw SQL PII cannot survive even when
 // the agent failed to parameterize it.
 func normalizeSQL(stmt string) string {
-	s := reBlockComment.ReplaceAllString(stmt, " ")
-	s = reLineComment.ReplaceAllString(s, " ")
-	s = reSQLString.ReplaceAllString(s, "?")
+	s := reSQLStringOrComment.ReplaceAllStringFunc(stmt, func(m string) string {
+		if strings.HasPrefix(m, "'") {
+			return "?"
+		}
+		return " "
+	})
 	// Positional binds before the numeric pass, so `$1` collapses to `?` rather
 	// than the number regex eating the digit and leaving `$?`.
 	s = rePgBind.ReplaceAllString(s, "?")

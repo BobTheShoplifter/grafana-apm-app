@@ -349,16 +349,18 @@ func topQueryTraceQL(svc string, g dbRawGroup, statement string, kv bool) string
 var reStatementGap = regexp.MustCompile(` +`)
 
 // statementPattern turns a normalized statement into an RE2 pattern for its raw text: each
-// `?` (a literal or bind) matches any value, each space any whitespace, and a statement cut at
-// the length cap matches any rest. TraceQL regexes are anchored.
+// `?` (a literal or bind) matches any value, each space any whitespace or block comment (the
+// normalizer drops comments anywhere: Hibernate's leading /* load … */, MySQL's /*+ hints */),
+// and a statement cut at the length cap matches any rest. TraceQL regexes are anchored.
 func statementPattern(statement string) string {
+	const gap = `(?:\s|/\*.*?\*/)`
 	truncated := strings.HasSuffix(statement, "…")
 	statement = strings.TrimSuffix(statement, "…")
 	var b strings.Builder
-	b.WriteString(`(?s)\s*`)
+	b.WriteString(`(?s)` + gap + `*`)
 	for i, word := range reStatementGap.Split(strings.TrimSpace(statement), -1) {
 		if i > 0 {
-			b.WriteString(`\s+`)
+			b.WriteString(gap + `+`)
 		}
 		parts := strings.Split(word, "?")
 		for j, p := range parts {

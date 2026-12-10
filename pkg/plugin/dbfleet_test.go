@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
@@ -605,5 +606,45 @@ func TestUnusedIndexes(t *testing.T) {
 	}, buckets, time.Unix(172_800, 0))
 	if len(out) != 2 || out[0].Metric["index"] != "idx_unused" || out[1].Metric[dbStatLabel] != "indexes" || out[1].Value.Float() != 3 {
 		t.Errorf("unused: %+v", out)
+	}
+}
+
+// envFailProm answers the exporter targets and, unless envErr, the environment topology.
+type envFailProm struct{ envErr bool }
+
+func (p envFailProm) InstantQuery(_ context.Context, q string, _ time.Time) ([]queries.PromResult, error) {
+	switch {
+	case strings.Contains(q, `"apm_db"`):
+		return fleetTargetsFixture(), nil
+	case strings.Contains(q, runtimeMetricNames):
+		if p.envErr {
+			return nil, fmt.Errorf("422: query exceeded max series limit")
+		}
+		return []queries.PromResult{
+			promRes("5", labelsOf("cluster", "east", "deployment_environment", "prod")),
+			promRes("5", labelsOf("cluster", "west", "deployment_environment", "prod-a")),
+		}, nil
+	}
+	return nil, nil
+}
+
+func (p envFailProm) RangeQuery(context.Context, string, time.Time, time.Time, time.Duration) ([]queries.PromResult, error) {
+	return nil, nil
+}
+
+// A failed environment query must not pass every environment's servers off as the one asked
+// for: the list says it is incomplete, which also keeps it out of the cache.
+func TestFleetSnapshotEnvironmentQueryFails(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default()}
+	a.otelCfg.Labels.DeploymentEnv = "deployment_environment"
+	to := time.Now().Add(-time.Minute)
+	from := to.Add(-time.Hour)
+	ok := databasesResponse(a.fleetSnapshot(context.Background(), envFailProm{}, defaultCaps(), from, to, log.DefaultLogger), "prod")
+	if ok.uncacheable() {
+		t.Fatalf("a full answer is cacheable: %v", ok.Incomplete)
+	}
+	failed := databasesResponse(a.fleetSnapshot(context.Background(), envFailProm{envErr: true}, defaultCaps(), from, to, log.DefaultLogger), "prod")
+	if !failed.uncacheable() || !containsString(failed.Incomplete, "environments") {
+		t.Errorf("a failed environment query must be reported: incomplete=%v", failed.Incomplete)
 	}
 }

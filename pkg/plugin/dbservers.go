@@ -294,7 +294,9 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 	}
 	digestsByTarget := map[string][]mysqlDigest{}
 	if mysqlDigestsErr != nil {
+		// Without the digests a MySQL host reads as "no server ran this service's statements".
 		logger.Warn("mysql digests query failed", "error", mysqlDigestsErr)
+		resp.Incomplete = append(resp.Incomplete, "MySQL digests")
 	} else {
 		digestsByTarget = groupDigests(mysqlDigestsRaw, targets)
 	}

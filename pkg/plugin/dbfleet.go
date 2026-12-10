@@ -1014,7 +1014,10 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 		defer wg.Done()
 		res, err := sharedInstant(ctx, prom, a.envTopologyQuery(), to)
 		if err != nil {
-			logger.Warn("environment topology query failed", "error", err)
+			// Without it every server reads as "no environment" and an environment filter lets
+			// all of them through: say so, and keep the answer out of the cache.
+			fail("environments", err)
+			return
 		}
 		snap.envs = a.parseEnvTopology(res)
 	}()

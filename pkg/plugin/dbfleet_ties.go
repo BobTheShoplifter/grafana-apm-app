@@ -523,7 +523,7 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 		data                            spanMetricsData
 		smFailed                        []string
 		fleet                           dbFleet
-		fleetErr, placesErr, digestsErr error
+		fleetErr, placesErr, envErr, digestsErr error
 		placesRes, envRes, digestsRes   []queries.PromResult
 	)
 	wg.Add(5)
@@ -543,7 +543,7 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 	}()
 	go func() {
 		defer wg.Done()
-		envRes, _ = sharedInstant(ctx, prom, a.envTopologyQuery(), to)
+		envRes, envErr = sharedInstant(ctx, prom, a.envTopologyQuery(), to)
 	}()
 	go func() {
 		defer wg.Done()
@@ -554,8 +554,15 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 		logger.Warn("exporter targets query failed", "error", fleetErr)
 		resp.Incomplete = append(resp.Incomplete, "servers")
 	}
+	// Without where the services run, the ties to in-cluster servers and the environment of each
+	// call are guesses: say which part is missing, which also keeps the answer out of the cache.
 	if placesErr != nil {
 		logger.Warn("runtime topology query failed", "error", placesErr)
+		resp.Incomplete = append(resp.Incomplete, "where services run")
+	}
+	if envErr != nil {
+		logger.Warn("environment topology query failed", "error", envErr)
+		resp.Incomplete = append(resp.Incomplete, "environments")
 	}
 	if len(smFailed) > 0 {
 		resp.Incomplete = append(resp.Incomplete, "span metrics")
@@ -613,6 +620,7 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 	digests := map[string][]mysqlDigest{}
 	if digestsErr != nil {
 		logger.Warn("mysql digests query failed", "error", digestsErr)
+		resp.Incomplete = append(resp.Incomplete, "MySQL digests")
 	} else {
 		digests = digestsByServer(digestsRes, fleet)
 	}

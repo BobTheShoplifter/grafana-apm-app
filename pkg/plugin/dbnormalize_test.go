@@ -1,6 +1,9 @@
 package plugin
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNormalizeStatement_SQL(t *testing.T) {
 	tests := []struct {
@@ -90,6 +93,39 @@ func TestNormalizeStatement_SQLGrouping(t *testing.T) {
 	c := normalizeStatement("oracle", "select x from t where id in (?) and k in (?)")
 	if a == c {
 		t.Errorf("structurally different queries must not collapse: %q == %q", a, c)
+	}
+}
+
+// A comment marker inside a string literal is part of the literal, and a quote inside a comment
+// is part of the comment: no half literal survives and the statement keeps its shape.
+func TestNormalizeStatement_CommentMarkersInsideStrings(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{
+			"UPDATE users SET bio = 'Hello -- world', ssn = '123-45-6789' WHERE id = 5",
+			"UPDATE users SET bio = ?, ssn = ? WHERE id = ?",
+		},
+		{
+			"SELECT id FROM files WHERE path LIKE 'docs/*' AND owner = 'alice@example.com' /*traceparent='00-abc-def-01'*/",
+			"SELECT id FROM files WHERE path LIKE ? AND owner = ?",
+		},
+		{
+			"SELECT a /* it's */ FROM t -- don't\nWHERE b = 'x'",
+			"SELECT a FROM t WHERE b = ?",
+		},
+	}
+	for _, tt := range tests {
+		got := normalizeStatement("mysql", tt.in)
+		if got != tt.want {
+			t.Errorf("normalizeStatement(%q)\n got  %q\n want %q", tt.in, got, tt.want)
+		}
+		for _, leak := range []string{"Hello", "123-45", "alice", "docs"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("literal %q leaked into %q", leak, got)
+			}
+		}
 	}
 }
 
