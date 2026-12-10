@@ -298,7 +298,7 @@ func (a *App) scanNPlusOne(ctx context.Context, api *tempoAPI, namespace, servic
 		resp.Incomplete = append(resp.Incomplete, "requests")
 		return resp
 	}
-	occs, unattributed := attributeRepeats(cands, entries, service, nplusoneRepeatThreshold)
+	occs, unattributed := attributeRepeats(cands, entries, service)
 	resp.Unattributed = unattributed
 	resp.Mode = "traceql"
 	resp.Patterns = buildNPlusOnePatterns(occs, endpointCounts, nplusoneMaxPatterns)
@@ -623,7 +623,7 @@ func (o nplusOcc) share() float64 {
 // statement. A group is left out (counted in unattributed) when its trace holds no entry span of
 // the service, when its spans fall outside every entry span (work started by a request but run
 // after it, such as a timer), or when it cannot be split exactly between several requests.
-func attributeRepeats(cands []nplusCand, entries map[string][]nplusEntry, service string, threshold int) ([]nplusOcc, int) {
+func attributeRepeats(cands []nplusCand, entries map[string][]nplusEntry, service string) ([]nplusOcc, int) {
 	type occKey struct {
 		trace, entry, system, statement string
 	}
@@ -717,7 +717,7 @@ func attributeRepeats(cands []nplusCand, entries map[string][]nplusEntry, servic
 	out := make([]nplusOcc, 0, len(order))
 	for _, k := range order {
 		o := acc[k]
-		if o.repeats < threshold {
+		if o.repeats < nplusoneRepeatThreshold {
 			continue
 		}
 		o.coveredMs = -1

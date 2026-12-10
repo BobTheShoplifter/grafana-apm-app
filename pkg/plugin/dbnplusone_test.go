@@ -94,13 +94,13 @@ func TestNPlusOneEntryQuery(t *testing.T) {
 	}
 }
 
-func TestAttributeRepeats(t *testing.T) {
+func TestAttributeRepeats(t *testing.T) { //nolint:gocyclo // one subtest per way a repeat group is tied to a request, or left out
 	entry := nplusEntry{spanID: "e1", name: "GET /v1/items", kind: "server", startMs: 1000, endMs: 1200}
 
 	t.Run("one request, every span returned", func(t *testing.T) {
 		c := nplusCand{rawID: "abc", key: "abc", startMs: 1000, durMs: 200,
 			groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1010, 12, 10, 4)}}
-		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"abc": {entry}}, "api", 10)
+		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"abc": {entry}}, "api")
 		if un != 0 || len(occs) != 1 {
 			t.Fatalf("occs %d unattributed %d", len(occs), un)
 		}
@@ -118,7 +118,7 @@ func TestAttributeRepeats(t *testing.T) {
 
 	t.Run("parallel calls are covered once", func(t *testing.T) {
 		c := nplusCand{key: "p", rawID: "p", groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1010, 10, 0, 20)}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"p": {entry}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"p": {entry}}, "api")
 		if len(occs) != 1 || occs[0].timeMs != 200 || occs[0].coveredMs != 20 || occs[0].share() != 0.1 {
 			t.Fatalf("parallel: %+v", occs)
 		}
@@ -128,7 +128,7 @@ func TestAttributeRepeats(t *testing.T) {
 		// A timer started by a request keeps its trace: the spans run long after it.
 		c := nplusCand{key: "t", rawID: "t", startMs: 1000, durMs: 60000,
 			groups: []nplusGroup{repeatGroup(false, "SELECT * FROM orders WHERE status = ?", "mysql", 5000, 20, 1000, 2)}}
-		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"t": {entry}}, "api", 10)
+		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"t": {entry}}, "api")
 		if len(occs) != 0 || un != 1 {
 			t.Errorf("timer work: occs %d unattributed %d", len(occs), un)
 		}
@@ -136,7 +136,7 @@ func TestAttributeRepeats(t *testing.T) {
 		g := c.groups[0]
 		g.count = 120
 		c.groups[0] = g
-		occs, un = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"t": {entry}}, "api", 10)
+		occs, un = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"t": {entry}}, "api")
 		if len(occs) != 0 || un != 1 {
 			t.Errorf("partial timer work: occs %d unattributed %d", len(occs), un)
 		}
@@ -152,7 +152,7 @@ func TestAttributeRepeats(t *testing.T) {
 		g.spans = append(g.spans, g2.spans...)
 		g.count = 12
 		c := nplusCand{key: "two", rawID: "two", startMs: 1000, durMs: 500, groups: []nplusGroup{g}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"two": {entry, e2}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"two": {entry, e2}}, "api")
 		if len(occs) != 0 {
 			t.Errorf("6 + 6 in two requests is no N+1: %+v", occs)
 		}
@@ -165,7 +165,7 @@ func TestAttributeRepeats(t *testing.T) {
 		g.spans = append(g.spans, g2.spans...)
 		g.count = 24
 		c.groups = []nplusGroup{g}
-		occs, _ = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"two": {entry, e2}}, "api", 10)
+		occs, _ = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"two": {entry, e2}}, "api")
 		if len(occs) != 2 || occs[0].repeats != 12 || occs[1].repeats != 12 {
 			t.Errorf("two affected requests: %+v", occs)
 		}
@@ -178,7 +178,7 @@ func TestAttributeRepeats(t *testing.T) {
 		a := nplusEntry{spanID: "a", name: "GET /v1/a", kind: "server", startMs: 1000, endMs: 1200}
 		b := nplusEntry{spanID: "b", name: "GET /v1/b", kind: "server", startMs: 1100, endMs: 1300}
 		c := nplusCand{key: "o", rawID: "o", groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1110, 12, 5, 1)}}
-		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"o": {a, b}}, "api", 10)
+		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"o": {a, b}}, "api")
 		if len(occs) != 0 || un != 1 {
 			t.Errorf("ambiguous: occs %+v unattributed %d", occs, un)
 		}
@@ -187,7 +187,7 @@ func TestAttributeRepeats(t *testing.T) {
 	t.Run("a request nested in another belongs to the inner one", func(t *testing.T) {
 		inner := nplusEntry{spanID: "in", name: "GET /v1/inner", kind: "server", startMs: 1050, endMs: 1150}
 		c := nplusCand{key: "n", rawID: "n", groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1060, 10, 5, 1)}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"n": {entry, inner}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"n": {entry, inner}}, "api")
 		if len(occs) != 1 || occs[0].entry.name != "GET /v1/inner" {
 			t.Errorf("nested: %+v", occs)
 		}
@@ -197,7 +197,7 @@ func TestAttributeRepeats(t *testing.T) {
 		g := repeatGroup(true, "GET", "redis", 1010, 100, 1, 1)
 		g.count, g.sumMs = 150, 150
 		c := nplusCand{key: "big", rawID: "big", startMs: 1000, durMs: 200, groups: []nplusGroup{g}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"big": {entry}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"big": {entry}}, "api")
 		if len(occs) != 1 || occs[0].repeats != 150 || occs[0].timeMs != 150 || occs[0].coveredMs != -1 {
 			t.Fatalf("partial: %+v", occs)
 		}
@@ -206,7 +206,7 @@ func TestAttributeRepeats(t *testing.T) {
 		}
 		// The request must hold the whole trace when spans are missing.
 		c.durMs = 5000
-		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"big": {entry}}, "api", 10)
+		occs, un := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"big": {entry}}, "api")
 		if len(occs) != 0 || un != 1 {
 			t.Errorf("request not covering the trace: occs %d unattributed %d", len(occs), un)
 		}
@@ -219,7 +219,7 @@ func TestAttributeRepeats(t *testing.T) {
 			g2.spans[i].id = "x" + g2.spans[i].id
 		}
 		c := nplusCand{key: "m", rawID: "m", groups: []nplusGroup{g1, g2}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"m": {entry}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"m": {entry}}, "api")
 		if len(occs) != 1 || occs[0].repeats != 12 || occs[0].statement != "SELECT * FROM orders WHERE id = ?" {
 			t.Errorf("merged: %+v", occs)
 		}
@@ -231,7 +231,7 @@ func TestAttributeRepeats(t *testing.T) {
 			g.spans[i].raw = fmt.Sprintf("select name from items where id = %d", i)
 		}
 		c := nplusCand{key: "old", rawID: "old", groups: []nplusGroup{g}}
-		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"old": {entry}}, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"old": {entry}}, "api")
 		if len(occs) != 1 || occs[0].statement != "select name from items where id = ?" {
 			t.Errorf("per-span statements: %+v", occs)
 		}
@@ -239,7 +239,7 @@ func TestAttributeRepeats(t *testing.T) {
 
 	t.Run("no request span in the trace", func(t *testing.T) {
 		c := nplusCand{key: "none", rawID: "none", groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1010, 12, 1, 1)}}
-		occs, un := attributeRepeats([]nplusCand{c}, nil, "api", 10)
+		occs, un := attributeRepeats([]nplusCand{c}, nil, "api")
 		if len(occs) != 0 || un != 1 {
 			t.Errorf("no entry: occs %d unattributed %d", len(occs), un)
 		}
@@ -248,13 +248,13 @@ func TestAttributeRepeats(t *testing.T) {
 	t.Run("a scheduled job's own root", func(t *testing.T) {
 		c := nplusCand{key: "job", rawID: "job", rootService: "api", rootName: "ReportJob.tick", startMs: 1000, durMs: 300,
 			groups: []nplusGroup{repeatGroup(true, "GET", "redis", 1010, 11, 1, 1)}}
-		occs, _ := attributeRepeats([]nplusCand{c}, nil, "api", 10)
+		occs, _ := attributeRepeats([]nplusCand{c}, nil, "api")
 		if len(occs) != 1 || occs[0].entry.kind != "job" || occs[0].entry.name != "ReportJob.tick" {
 			t.Errorf("job: %+v", occs)
 		}
 		// A trace rooted at the service's own server span is no job.
 		c.rootName = "GET /v1/items"
-		occs, _ = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"job": {entry}}, "api", 10)
+		occs, _ = attributeRepeats([]nplusCand{c}, map[string][]nplusEntry{"job": {entry}}, "api")
 		if len(occs) != 1 || occs[0].entry.kind != "server" {
 			t.Errorf("server root: %+v", occs)
 		}
