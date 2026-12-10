@@ -47,7 +47,7 @@ describe('IssuesTab (#69 P1/P2/P3)', () => {
   it('renders the issues table without tab-local time controls', async () => {
     renderTab();
 
-    await waitFor(() => expect(screen.getByText('No issues')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('No exceptions logged')).toBeInTheDocument());
     expect(screen.getByText('Top Exceptions')).toBeInTheDocument();
     // Time controls live in the global page header (HeaderTimeControls) —
     // the tab must not render its own picker or refresh control.
@@ -58,7 +58,7 @@ describe('IssuesTab (#69 P1/P2/P3)', () => {
   it('names the actual window in the empty state', async () => {
     renderTab(['/?from=now-3h&to=now']);
 
-    await waitFor(() => expect(screen.getByText('No errors in the last 3 hours.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No exception was logged in the last 3 hours\./)).toBeInTheDocument());
   });
 
   it('shows Sessions (and Releases when they have data) for services with browser telemetry', async () => {
@@ -76,7 +76,7 @@ describe('IssuesTab (#69 P1/P2/P3)', () => {
     getFrontendMetrics.mockResolvedValue({ available: false });
     renderTab();
 
-    await waitFor(() => expect(screen.getByText('No issues')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('No exceptions logged')).toBeInTheDocument());
     await waitFor(() => expect(getFrontendMetrics).toHaveBeenCalled());
     expect(screen.queryByRole('heading', { name: 'Releases' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Sessions' })).not.toBeInTheDocument();

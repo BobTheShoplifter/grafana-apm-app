@@ -293,8 +293,8 @@ export function IssuesTable({ namespace, service, environment, compact = false }
         error={error ? 'Failed to load issues' : data?.unavailable ? 'Loki is not available' : null}
         empty={groups.length === 0}
         loadingText="Loading issues…"
-        emptyTitle="No issues"
-        emptyMessage={`No errors in ${describeTimeRange(from, to)}.`}
+        emptyTitle="No exceptions logged"
+        emptyMessage={`No exception was logged in ${describeTimeRange(from, to)}. Issues come from logged exceptions; requests that failed without one show on the Backend tab.`}
       >
         <table className={styles.table}>
           <thead>

@@ -6,6 +6,7 @@ import { css } from '@emotion/css';
 import { ServiceAlertRule } from '../../../api/client';
 import { PLUGIN_BASE_URL } from '../../../constants';
 import { resolveIssueLink } from './resolveIssueLink';
+import { readableRuleText } from './ruleText';
 
 interface FiringAlertDrawerProps {
   /** The rule the `firingAlert` param resolved to, or undefined when it matched
@@ -111,7 +112,7 @@ export function FiringAlertDrawer({
   return (
     <Drawer
       title={ruleName || 'Firing alert'}
-      subtitle={rule?.summary || rule?.description || undefined}
+      subtitle={readableRuleText(rule?.summary || rule?.description || '') || undefined}
       onClose={onClose}
       closeOnMaskClick={true}
       size="md"

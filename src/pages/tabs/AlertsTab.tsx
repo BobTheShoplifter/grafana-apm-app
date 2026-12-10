@@ -18,6 +18,7 @@ import { useUrlParams } from '../../utils/useUrlState';
 import { hasAlertRoutingContext } from '../../utils/alertRouting';
 import { FiringAlertDrawer } from './alerts/FiringAlertDrawer';
 import { errorText } from '../../utils/errorText';
+import { readableRuleText } from './alerts/ruleText';
 
 interface AlertsTabProps {
   service: string;
@@ -312,7 +313,7 @@ function AlertRulesTable({
                   <div className={styles.ruleName}>{rule.name}</div>
                 )}
                 {(rule.summary || rule.description) && (
-                  <div className={styles.ruleSummary}>{rule.summary || rule.description}</div>
+                  <div className={styles.ruleSummary}>{readableRuleText(rule.summary || rule.description)}</div>
                 )}
               </td>
               <td className={styles.narrowCol}>
