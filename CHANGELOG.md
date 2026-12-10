@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.39.0
+
+### Features
+
+* **endpoints:** an endpoint opens in a panel over the service page, as an APM resource panel:
+  the whole endpoint view, ↑/↓ (or the arrows in its header) to the previous or next endpoint of
+  the list it was opened from, its own time picker, and "Open as page" for the full page. The
+  endpoint is in the URL, so a link opens the panel and Back closes it; a trace or a change
+  opened from it lies over it.
+* **databases:** Postgres servers read through postgres_exporter (a managed Postgres outside the
+  cluster) are listed next to CloudNativePG clusters, with the same health, charts and
+  per-database table, and tied to services by the address labels on the exporter's target.
+* **databases:** every Postgres server page has Top statements from pg_stat_statements
+  (CloudNativePG's extra monitoring query or postgres_exporter's stat_statements collector):
+  share of statement time, calls, average time, rows per call, the shared-buffer hit share or
+  block I/O time, the roles that ran it, flags (cache misses, I/O waits, large results, the
+  exporter's own queries), a statement drawer with its charts, and the services that run it
+  matched from their traces.
+* **weekly report:** the service page has a Weekly report button in its header.
+
 ## 0.38.0
 
 ### Features
