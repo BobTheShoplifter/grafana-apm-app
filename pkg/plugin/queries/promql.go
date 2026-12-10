@@ -63,6 +63,10 @@ type PrometheusClient struct {
 // defaultMaxBody is the largest query response a client reads unless told otherwise.
 const defaultMaxBody = 10 << 20
 
+// maxGetQueryLen is the longest encoded query sent as GET; longer ones are POSTed as a form
+// (nginx's default large header buffer is 8 KiB for the whole request line).
+const maxGetQueryLen = 4096
+
 // NewPrometheusClient creates a client that talks to a Prometheus-compatible endpoint.
 func NewPrometheusClient(baseURL string, serviceToken string) *PrometheusClient {
 	c := &PrometheusClient{
@@ -393,14 +397,26 @@ func (c *PrometheusClient) doQuery(ctx context.Context, path string, params url.
 	if err != nil {
 		return nil, fmt.Errorf("parsing base URL: %w", err)
 	}
+	encoded := params.Encode()
 	u := &url.URL{
-		Scheme:   base.Scheme,
-		Host:     base.Host,
-		Path:     strings.TrimRight(base.Path, "/") + path,
-		RawQuery: params.Encode(),
+		Scheme: base.Scheme,
+		Host:   base.Host,
+		Path:   strings.TrimRight(base.Path, "/") + path,
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	// A long query goes in a form body: proxies in front of the metrics store refuse long
+	// request lines (nginx answers 414 past its header buffers), and Prometheus and Grafana's
+	// datasource proxy take POST on the query endpoints.
+	var req *http.Request
+	if len(encoded) > maxGetQueryLen {
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(encoded))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	} else {
+		u.RawQuery = encoded
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
