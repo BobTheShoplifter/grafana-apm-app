@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.36.0
+
+### Features
+
+* **queues:** a Queues page lists every message queue with its publish and process rates,
+  processing errors and p95, time in queue, the broker's backlog and consumers, and its producer
+  and consumer services, with pills for "No consumers" (messages waiting while the consumers that
+  were there are gone), a growing backlog and errors. A queue page charts published against
+  processed, backlog, consumers, time in queue (from sampled traces, and labelled so) and
+  processing time, and opens the slowest and failed consumer traces. The Dependencies tab lists the
+  queues a service consumes from and publishes to; the new `queueBrokerSelectors` setting ties the
+  broker's own metrics to environments. The AI investigation gets a `queue_detail` tool.
+* **changes:** "What changed": the service's charts mark restarts (with reason and exit code),
+  containers that cannot start, autoscaling, Argo Rollouts phases, node drains and replacements,
+  evictions, Kubernetes Warning events, ConfigMap edits and Argo CD syncs next to the deploys,
+  grouped per minute with a toggle per kind. Click a point on a chart to list everything that
+  changed around that moment, nearest first (a `changesAt` link). Deploy markers tell a
+  config-only rollout (same image) from a new version. The namespace page lists what changed in
+  the namespace, and the `what_changed` tool lists these changes too.
+* **code:** stack frames (error tracking, the exception drawer) and code hotspots open the file and
+  line at the commit the version ran, on GitHub or GitLab. The commit comes from vcs.* resource
+  attributes, the profiles' `service_git_ref`, or a `service.version` that is a full commit sha;
+  the repository from the data or the new `sourceCode` setting. Compiled frames say they need
+  source maps instead of linking somewhere wrong.
+* **code:** "What changed in the code" in the deployment drawer: the CPU profile after a deploy
+  against before it, as a flame graph diff and the functions whose share of the busy time grew or
+  shrank. The AI investigation gets a `profile_diff` tool.
+* **report:** a weekly report per namespace and per service: requests, error rate, p95 and p99
+  against last week (or the last 24 hours against the same hours a week earlier), flagged with the
+  change-flag rules, most important regression first, plus the endpoints that regressed most,
+  deploys, error budget used and new error types. Quiet services take one line. "Copy as Markdown",
+  and `format=markdown` on the API, for posting elsewhere. The AI investigation gets a
+  `weekly_report` tool.
+* **database:** N+1 queries are found by themselves when the Database tab opens, across every
+  request of the last hour rather than a sample, one row per endpoint, statement and system, worst
+  first by time spent: requests affected, typical and most repeats, time per request and its
+  share, the function the loop is in, and example traces. Counted on the Database and Backend tabs.
+* **database:** Top queries show the database's own numbers for each statement (MySQL statement
+  digests: rows examined per row returned, full scans without an index, temp tables on disk, lock
+  time), and a Database servers section shows MySQL, Redis and CloudNativePG health next to the
+  app's own calls to each host, only where a server can be tied to the host for certain.
+
+### Bug Fixes
+
+* **database:** requests are named by the service's own server or consumer span, so traces whose
+  caller never sent its span no longer read "<root span not yet received>", and one N+1 pattern
+  no longer fills the list once per trace.
+* **database:** database latencies under 10 ms are no longer rounded to 0, blank span names get a
+  label, and "View DB traces" finds spans that only carry `db.system.name`.
+
 ## 0.35.3
 
 ### Performance
