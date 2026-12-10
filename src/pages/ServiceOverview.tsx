@@ -11,6 +11,7 @@ import { buildTempoExploreUrl, buildLokiExploreUrl } from '../utils/explore';
 import { FrameworkBadge } from '../components/FrameworkBadge';
 import { ScorecardBadge } from '../components/ScorecardBadge';
 import { PageHeader } from '../components/PageHeader';
+import { reportHref } from './report/reportModel';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { usePluginDatasources, useHasEnvironmentOverrides, usePluginLabelOverrides } from '../utils/datasources';
 import { useTimeRange } from '../utils/timeRange';
@@ -370,6 +371,11 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                         })}
                       />
                     )}
+                    <Menu.Item
+                      label="Weekly report"
+                      icon="file-alt"
+                      url={reportHref(namespace, service, { environment: envFilter || undefined })}
+                    />
                     <Menu.Item
                       label={
                         !canRouteAlert

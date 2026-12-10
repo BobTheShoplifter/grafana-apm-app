@@ -11,6 +11,8 @@ alias for at least two minor releases and note the change in the CHANGELOG.
 /a/nais-apm-app/services                                  service inventory
 /a/nais-apm-app/services/{namespace}/{service}            service detail
 /a/nais-apm-app/namespaces/{namespace}                    namespace overview
+/a/nais-apm-app/namespaces/{namespace}/weekly-report      weekly report for a namespace
+/a/nais-apm-app/services/{namespace}/{service}/weekly-report  weekly report for one service
 /a/nais-apm-app/dependencies/{name}                       dependency detail
 ```
 
@@ -102,6 +104,18 @@ or absent value means no filter.
 | Param | Values                                   | Meaning                                                                                          |
 | ----- | ---------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `slo` | `0.99` \| `0.995` \| `0.999` \| `0.9999` | Selected SLO target for the error-budget panel. Any other value falls back to `0.999` (default). |
+
+### Weekly report (`/namespaces/{namespace}/weekly-report`, `/services/{namespace}/{service}/weekly-report`)
+
+What got worse or better this week against last week. The page does not use
+the shared `from`/`to`: its period is its own.
+
+| Param         | Values                                   | Meaning                                                                                                     |
+| ------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `period`      | `24h`                                    | The last 24 hours against the same hours a week earlier. Absent: a week.                                    |
+| `week`        | `YYYY-MM-DD`                             | The week's last day (UTC). Absent, or a day after yesterday: the last 7 full days. Ignored with `period=24h`. |
+| `slo`         | `0.99` \| `0.995` \| `0.999` \| `0.9999` | The SLO target the error budgets are read against, as on the Overview tab. Any other value: `0.999`.        |
+| `environment` | cluster name, comma-separated            | Same semantics as the shared `environment` param.                                                           |
 
 ## Firing-alert drawer (Alerts tab)
 

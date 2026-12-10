@@ -282,6 +282,22 @@ interactive exploration with full Grafana features.
 | Logs | Scene logs panel + volume timeseries |
 | Dependencies | Table with sparklines |
 
+### Weekly Report
+
+Focus on **"what got worse this week?"**: a digest, read once a week, not
+watched. The most important regression comes first and calm stays calm.
+
+| Section | Visualizations used |
+|---------|-------------------|
+| Summary | Count chips (regressed, improved, new, steady, quiet, deploys, new error types), or one green "nothing got worse" line |
+| Endpoint regressions | Compact table, worst first, "flagged" chip on changes past the change-flag thresholds |
+| Services | One card per service: state chip, a chip per regression, four numbers with delta arrows; a regressed card opens with its flags, endpoints, new error types, deploys and error-budget bar |
+| Quiet services | One line of names (under 100 requests) |
+
+Deltas follow the delta-arrow rules: shown only when last week is comparable,
+red/green only where one direction is worse (error rate, latency), never for
+request volume.
+
 ### Service Inventory (Top-Level)
 
 Focus on **"find the service I'm looking for"** — sortable table with

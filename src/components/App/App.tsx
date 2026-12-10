@@ -18,6 +18,7 @@ const DependencyDetail = React.lazy(() => import('../../pages/DependencyDetail')
 const EndpointDetail = React.lazy(() => import('../../pages/EndpointDetail'));
 const Queues = React.lazy(() => import('../../pages/Queues'));
 const QueueDetail = React.lazy(() => import('../../pages/QueueDetail'));
+const WeeklyReport = React.lazy(() => import('../../pages/WeeklyReport'));
 
 function FavoritesRedirect() {
   const { search } = useLocation();
@@ -110,6 +111,22 @@ function App(props: AppRootProps) {
             element={
               <ErrorBoundary label="Endpoint detail">
                 <EndpointDetail />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.ServiceWeeklyReport}
+            element={
+              <ErrorBoundary label="Weekly report">
+                <WeeklyReport />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.NamespaceWeeklyReport}
+            element={
+              <ErrorBoundary label="Weekly report">
+                <WeeklyReport />
               </ErrorBoundary>
             }
           />

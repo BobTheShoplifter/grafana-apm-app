@@ -215,6 +215,16 @@ describe('ServiceOverview alert action', () => {
     const action = screen.getByText('Alert on error rate');
     expect(action.closest('[role="menuitem"]')).not.toBeDisabled();
   });
+
+  it('links the weekly report from the actions menu', () => {
+    renderPage(['/services/team-a/my-svc?environment=prod']);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+
+    expect(screen.getByText('Weekly report').closest('a')).toHaveAttribute(
+      'href',
+      '/a/nais-apm-app/services/team-a/my-svc/weekly-report?environment=prod'
+    );
+  });
 });
 
 describe('ServiceOverview Profiling tab (M7 Pyroscope gating)', () => {

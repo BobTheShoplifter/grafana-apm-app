@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { PluginPage } from '@grafana/runtime';
-import { Combobox, IconButton, MultiCombobox, useStyles2 } from '@grafana/ui';
+import { Combobox, IconButton, LinkButton, MultiCombobox, useStyles2 } from '@grafana/ui';
 import { GrafanaTheme2, PageLayoutType } from '@grafana/data';
 import { css } from '@emotion/css';
 import {
@@ -31,6 +31,7 @@ import { NamespaceServicesTable } from './namespace/NamespaceServicesTable';
 import { NamespaceDependencies } from './namespace/NamespaceDependencies';
 import { NamespaceAlerts } from './namespace/NamespaceAlerts';
 import { NamespaceChanges } from './namespace/NamespaceChanges';
+import { reportHref } from './report/reportModel';
 
 function NamespaceOverview() {
   const { namespace = '' } = useParams<{ namespace: string }>();
@@ -223,6 +224,17 @@ function NamespaceOverview() {
           controls={
             <>
               <IconButton name="monitor" tooltip="Status Board" size="lg" onClick={handleStatusBoard} />
+              <LinkButton
+                href={reportHref(decodedNs, undefined, {
+                  environment: envFilters.length === 1 ? envFilters[0] : undefined,
+                })}
+                icon="file-alt"
+                variant="secondary"
+                size="sm"
+                tooltip="What got worse or better this week against last week"
+              >
+                Weekly report
+              </LinkButton>
               {(envOptions.length > 1 || envFilters.length > 0) && (
                 <MultiCombobox
                   options={envOptions}

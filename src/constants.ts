@@ -10,6 +10,8 @@ export enum ROUTES {
   OpsStatus = 'ops',
   NamespaceOverview = 'namespaces/:namespace',
   StatusBoard = 'namespaces/:namespace/status',
+  NamespaceWeeklyReport = 'namespaces/:namespace/weekly-report',
+  ServiceWeeklyReport = 'services/:namespace/:service/weekly-report',
   ServiceOverview = 'services/:namespace/:service',
   ServiceOperations = 'services/:namespace/:service/operations',
   ServiceTraces = 'services/:namespace/:service/traces',
