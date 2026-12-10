@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.36.1
+
+### Bug Fixes
+
+* long PromQL queries are sent as a form body instead of in the URL, which a proxy in front of
+  the metrics store refused (414). "What changed" lost its deploy, restart and scaling changes
+  on a service to it and said those changes were missing.
+
 ## 0.36.0
 
 ### Features
