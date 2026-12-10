@@ -795,6 +795,33 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/DependencySummary" }
 
+  /services/{namespace}/{service}/queues:
+    get:
+      tags: [experimental]
+      summary: >
+        The queues a service consumes from and the destinations it publishes to: the rows of
+        GET /queues where the service is a consumer or a producer.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The service's queues.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  consumes: { type: array, items: { $ref: "#/components/schemas/QueueRow" } }
+                  produces: { type: array, items: { $ref: "#/components/schemas/QueueRow" } }
+                  times: { type: array, items: { type: integer, format: int64 } }
+                  seconds: { type: array, items: { type: number } }
+                  brokerScope: { type: string }
+        "400": { $ref: "#/components/responses/MissingService" }
+
   /services/{namespace}/{service}/connected:
     get:
       tags: [experimental]
@@ -1337,6 +1364,173 @@ paths:
             application/json:
               schema: { type: object }
 
+  /queues:
+    get:
+      tags: [experimental]
+      summary: >
+        Every message queue (or RabbitMQ exchange no consumer was seen reading from) the services
+        publish to or consume from. Publish and process rates, processing errors and durations
+        from span metrics (every span); backlog and consumers from the broker's metrics when it
+        exports them; states (no-consumers, backlog-growing, errors). Per-bucket series for the
+        sparklines. Cached 30s; a partial answer is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: Queue list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  queues: { type: array, items: { $ref: "#/components/schemas/QueueRow" } }
+                  times: { type: array, items: { type: integer, format: int64 }, description: Bucket starts (unix ms). }
+                  seconds: { type: array, items: { type: number }, description: Bucket lengths. }
+                  stepMs: { type: integer, format: int64 }
+                  brokerScope:
+                    type: string
+                    enum: ["", all, environment, unscoped]
+                    description: >
+                      How the broker's metrics relate to the environment asked for: "unscoped" means
+                      they were matched by queue name on every broker (set queueBrokerSelectors).
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+
+  /queues/links:
+    get:
+      tags: [experimental]
+      summary: >
+        What sampled traces add to the queue list: producer/consumer span pairs (a consumer span
+        that is the child of a producer span) give each queue its time in queue, a RabbitMQ
+        queue its producers (exact rate times the sampled share of their messages), and fold an
+        exchange whose every producer was seen reaching a queue. Covers the last 24 hours of a
+        longer window.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Patches to apply to the list's rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [traces, unavailable] }
+                  note: { type: string }
+                  from: { type: integer, format: int64 }
+                  to: { type: integer, format: int64 }
+                  traces: { type: integer }
+                  pairs: { type: integer }
+                  patches:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        system: { type: string }
+                        name: { type: string }
+                        kind: { type: string, enum: [queue, exchange] }
+                        timeInQueue: { $ref: "#/components/schemas/QueueTimeInQueue" }
+                        producers: { type: array, items: { type: object } }
+                        publishRate: { type: number }
+                        publishEstimated: { type: boolean }
+                        routingKeys: { type: array, items: { type: string } }
+                        routesTo: { type: array, items: { type: string } }
+                        folded: { type: boolean }
+
+  /queues/{system}/{name}:
+    get:
+      tags: [experimental]
+      summary: >
+        One queue (or exchange): its row, its numbers per bucket (publish against process rate,
+        the broker's ready, unacknowledged and consumers, the consumers' p50/p95, the time in
+        queue from sampled traces), and what the trace sample covered.
+      parameters:
+        - name: system
+          in: path
+          required: true
+          schema: { type: string, maxLength: 128 }
+          description: messaging.system (rabbitmq, kafka, ...); "_" for none.
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [queue, exchange] }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Queue detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean }
+                  queue: { $ref: "#/components/schemas/QueueRow" }
+                  timeline: { type: object }
+                  stepMs: { type: integer, format: int64 }
+                  brokerScope: { type: string }
+                  traces: { type: object }
+                  routingKeys: { type: array, items: { type: string } }
+                  routesTo: { type: array, items: { type: string } }
+        "400":
+          description: Missing or invalid queue name.
+
+  /queues/{system}/{name}/traces:
+    get:
+      tags: [experimental]
+      summary: >
+        The queue's consumer spans (an exchange's producer spans), newest or slowest, with a
+        duration sample over the window: the endpoint traces payload.
+      parameters:
+        - name: system
+          in: path
+          required: true
+          schema: { type: string, maxLength: 128 }
+        - name: name
+          in: path
+          required: true
+          schema: { type: string, maxLength: 512 }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [queue, exchange] }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+        - name: status
+          in: query
+          schema: { type: string, enum: [error, ok] }
+        - name: order
+          in: query
+          schema: { type: string, enum: [slowest] }
+        - name: minMs
+          in: query
+          schema: { type: number }
+      responses:
+        "200":
+          description: Trace sample and list.
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Missing or invalid queue name.
+
   /namespaces/{namespace}/dependencies:
     get:
       tags: [experimental]
@@ -1842,6 +2036,55 @@ components:
         rpcMethod: { type: string }
         dbSystem: { type: string }
         messagingKind: { type: string }
+    QueueRow:
+      type: object
+      properties:
+        system: { type: string, description: messaging.system }
+        name: { type: string }
+        kind: { type: string, enum: [queue, exchange] }
+        publishRate: { type: number }
+        published: { type: number }
+        publishEstimated: { type: boolean }
+        processRate: { type: number }
+        processed: { type: number }
+        processErrors: { type: number }
+        processErrorRate: { type: number, description: Percent. }
+        processP50Ms: { type: number }
+        processP95Ms: { type: number }
+        producers: { type: array, items: { type: object } }
+        consumers: { type: array, items: { type: object } }
+        publishSeries: { type: array, items: { type: number } }
+        processSeries: { type: array, items: { type: number } }
+        broker:
+          type: object
+          description: The broker's numbers, when it exports metrics for the queue.
+          properties:
+            ready: { type: number }
+            unacked: { type: number }
+            backlog: { type: number }
+            consumers: { type: number }
+            consumersSeen: { type: number }
+            oldestAgeSec: { type: number }
+            growing: { type: boolean }
+            backlogSeries: { type: array, items: { type: number, nullable: true } }
+            instances: { type: array, items: { type: object } }
+        timeInQueue: { $ref: "#/components/schemas/QueueTimeInQueue" }
+        states:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [no-consumers, backlog-growing, errors] }
+              severity: { type: string, enum: [critical, warning, info] }
+              detail: { type: string }
+    QueueTimeInQueue:
+      type: object
+      description: From producer/consumer span pairs in sampled traces.
+      properties:
+        p50Ms: { type: number }
+        p95Ms: { type: number }
+        maxMs: { type: number }
+        samples: { type: integer }
     DependencySummary:
       type: object
       properties:

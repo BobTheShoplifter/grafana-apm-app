@@ -102,6 +102,13 @@ type PluginSettings struct {
 	// Investigation configures the AI investigation of a service. The Anthropic API key lives
 	// in secureJsonData under "anthropicApiKey"; without it the feature is off.
 	Investigation InvestigationSettings `json:"investigation,omitempty"`
+
+	// QueueBrokerSelectors scopes the message broker's own metrics (RabbitMQ's queue depth and
+	// consumer counts) to an environment: environment name → PromQL label matchers, e.g.
+	// {"prod": "cluster=\"prod-eu\""}. Broker metrics rarely carry the environment label the
+	// span metrics have; without an entry the Queues page matches queues by name across every
+	// broker and says so.
+	QueueBrokerSelectors map[string]string `json:"queueBrokerSelectors,omitempty"`
 }
 
 // InvestigationSettings tunes the AI investigation. Every field is optional.
