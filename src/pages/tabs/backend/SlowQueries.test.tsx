@@ -3,10 +3,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import * as analytics from '../../../api/analytics';
 import { TopQueriesResponse, TopQuery } from '../../../api/analytics';
-import { AllQueriesLink, SLOW_QUERY_ROWS, SlowQueries } from './SlowQueries';
+import { AllQueriesLink, NPlusOneNotice, SLOW_QUERY_ROWS, SlowQueries } from './SlowQueries';
 
 jest.mock('../../../api/analytics');
 const mockGetTopQueries = analytics.getTopQueries as jest.MockedFunction<typeof analytics.getTopQueries>;
+const mockGetNPlusOne = analytics.getNPlusOne as jest.MockedFunction<typeof analytics.getNPlusOne>;
 
 const query = (i: number, extra: Partial<TopQuery> = {}): TopQuery => ({
   statement: `SELECT * FROM t${i} WHERE id = ?`,
@@ -85,5 +86,65 @@ describe('AllQueriesLink', () => {
     const params = new URLSearchParams(search);
     expect(params.get('tab')).toBe('database');
     expect(params.get('from')).toBe('now-6h');
+  });
+});
+
+describe('NPlusOneNotice', () => {
+  const nplusone: analytics.NPlusOneResponse = {
+    mode: 'traceql',
+    requests: 500,
+    affectedRequests: 20,
+    unattributed: 0,
+    truncated: false,
+    from: 0,
+    to: 3_600_000,
+    windowSeconds: 3600,
+    threshold: 10,
+    patterns: [
+      {
+        endpoint: 'GET /v1/items',
+        endpointKind: 'server',
+        dbSystem: 'redis',
+        statement: 'GET',
+        requests: 20,
+        medianRepeats: 15,
+        maxRepeats: 15,
+        medianTimeMs: 80,
+        medianShare: 0.5,
+        totalTimeMs: 1600,
+        examples: [],
+        remediation: 'Use MGET.',
+      },
+    ],
+  };
+
+  function Where() {
+    const loc = useLocation();
+    return <div data-testid="where">{loc.search}</div>;
+  }
+
+  it('shows the N+1 count and the worst pattern, and opens the Database tab', async () => {
+    mockGetNPlusOne.mockResolvedValue(nplusone);
+    render(
+      <MemoryRouter>
+        <NPlusOneNotice namespace="shop" service="api" tracesUid="tempo" fromMs={1000} toMs={3_601_000} />
+        <Where />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText('1 N+1 pattern')).toBeInTheDocument());
+    expect(screen.getByText('GET /v1/items')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('nplusone-chip'));
+    expect(screen.getByTestId('where').textContent).toContain('tab=database');
+  });
+
+  it('renders nothing without patterns', async () => {
+    mockGetNPlusOne.mockResolvedValue({ ...nplusone, patterns: [] });
+    const { container } = render(
+      <MemoryRouter>
+        <NPlusOneNotice namespace="shop" service="api" tracesUid="tempo" fromMs={1000} toMs={3_601_000} />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(mockGetNPlusOne).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
   });
 });

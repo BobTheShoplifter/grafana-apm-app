@@ -1063,14 +1063,22 @@ paths:
   /services/{namespace}/{service}/database/nplusone:
     get:
       tags: [experimental]
-      summary: On-demand N+1 query-pattern scan (Tempo, bounded + cached).
+      summary: N+1 query patterns over every request of the last hour of the window (Tempo).
       description: >-
-        Scans a bounded, cached sample of this service's traces for N+1 query
-        patterns — the same normalized db.statement repeated many times within a
-        single request. Statements are normalized server-side (literals stripped)
-        before return; raw literals are never exposed. On-demand only (a "Scan
-        for N+1" action, not continuous); the window is clamped and both the
-        candidate-trace count and spans-per-trace are limited to bound Tempo cost.
+        Finds requests that ran one normalized statement (or key-value command)
+        at least `threshold` times. Two TraceQL searches group each trace's
+        database client spans with by() and keep the groups repeated at least
+        the threshold (Tempo counts every span: count(), sum(duration)); one
+        search reads the service's own server and consumer spans of those
+        traces by trace:id, and each repeat group belongs to the entry span
+        whose time window holds it, never to Tempo's trace root. Groups that
+        cannot be tied to exactly one request are left out and counted in
+        unattributed. Patterns are grouped by (endpoint, database system,
+        statement), worst first by the time the repeated calls took. For the
+        worst patterns one example trace is read whole to place the loop
+        (where). The window is the last hour of the selection at most, its end
+        on a whole minute; the answer is kept a minute (an hour once the
+        window has settled). Statements are normalized, never raw.
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -1081,31 +1089,172 @@ paths:
           schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
       responses:
         "200":
-          description: N+1 findings.
+          description: N+1 patterns.
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   mode: { type: string, enum: [traceql, unavailable] }
-                  scannedTraces: { type: integer }
-                  truncated: { type: boolean }
+                  requests: { type: integer, description: Requests the service served in the window (0 when unknown). }
+                  affectedRequests: { type: integer }
+                  unattributed: { type: integer, description: Repeat groups not tied to one request. }
+                  truncated: { type: boolean, description: A search hit its trace limit; counts are a lower bound. }
+                  from: { type: integer, description: Unix ms. }
+                  to: { type: integer, description: Unix ms. }
                   windowSeconds: { type: integer }
                   threshold: { type: integer }
                   note: { type: string }
-                  findings:
+                  incomplete: { type: array, items: { type: string } }
+                  patterns:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        endpoint: { type: string }
+                        endpointKind: { type: string, enum: [server, consumer, job] }
+                        dbSystem: { type: string }
+                        statement: { type: string }
+                        requests: { type: integer }
+                        endpointRequests: { type: integer }
+                        medianRepeats: { type: integer }
+                        maxRepeats: { type: integer }
+                        medianTimeMs: { type: number }
+                        medianShare: { type: number, description: Share (0..1) of the request's duration the repeated calls cover. }
+                        totalTimeMs: { type: number }
+                        remediation: { type: string }
+                        where:
+                          type: object
+                          properties:
+                            function: { type: string }
+                            calls: { type: string }
+                            iterations: { type: integer }
+                            repeats: { type: integer }
+                            of: { type: integer }
+                            inHandler: { type: boolean }
+                            spanId: { type: string }
+                            spread:
+                              type: array
+                              items:
+                                type: object
+                                properties:
+                                  function: { type: string }
+                                  count: { type: integer }
+                        examples:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              traceId: { type: string, description: 32 hex characters. }
+                              spanId: { type: string }
+                              repeats: { type: integer }
+                              timeMs: { type: number }
+                              durationMs: { type: number }
+                              startMs: { type: integer }
+
+  /services/{namespace}/{service}/database/servers:
+    get:
+      tags: [experimental]
+      summary: The database servers the service talks to, from their exporters, next to the app's own numbers.
+      description: >-
+        The hosts the service calls (TraceQL metrics over its database client
+        spans: calls, errors and p95 per server.address), each tied to an
+        exporter target when that is certain: a target label carries the
+        address, the in-cluster service name matches the target, or (MySQL)
+        the server ran the service's statements and no other server in reach
+        did. Hosts that cannot be tied are listed in unmatched with the reason.
+        Reads mysqld_exporter, redis_exporter and CloudNativePG metrics. For a
+        tied MySQL server, statements lists performance_schema digest numbers
+        for the service's Top queries statements that match exactly one digest.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+        - name: tracesUid
+          in: query
+          schema: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+      responses:
+        "200":
+          description: Database servers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [ok, unavailable] }
+                  windowSeconds: { type: integer }
+                  note: { type: string }
+                  incomplete: { type: array, items: { type: string } }
+                  ambiguousStatements: { type: integer }
+                  unmatchedStatements: { type: integer }
+                  digestTextLimit: { type: integer }
+                  unmatched:
+                    type: array
+                    items: { $ref: "#/components/schemas/DatabaseHost" }
+                  servers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        host: { $ref: "#/components/schemas/DatabaseHost" }
+                        kind: { type: string, enum: [mysql, redis, postgres] }
+                        target: { type: string }
+                        labels: { type: object, additionalProperties: { type: string } }
+                        matchedBy: { type: string }
+                        up: { type: boolean }
+                        stats:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key: { type: string }
+                              label: { type: string }
+                              value: { type: number }
+                              unit: { type: string, enum: [count, percent, ms, s, bytes, ops, text] }
+                              text: { type: string }
+                              status: { type: string, enum: ["", warn, bad] }
+                              help: { type: string }
+                        commands:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              command: { type: string }
+                              calls: { type: number }
+                              clientCalls: { type: number }
+                              avgUs: { type: number }
+                              p99Us: { type: number }
+                              failed: { type: number }
+                  statements:
                     type: array
                     items:
                       type: object
                       properties:
                         statement: { type: string }
                         dbSystem: { type: string }
-                        table: { type: string }
-                        repeatCount: { type: integer }
-                        endpoint: { type: string }
-                        totalDbSpans: { type: integer }
-                        traceId: { type: string }
-                        remediation: { type: string }
+                        schema: { type: string }
+                        digest: { type: string }
+                        calls: { type: number }
+                        avgLatencyMs: { type: number }
+                        rowsExaminedPerCall: { type: number }
+                        rowsSentPerCall: { type: number }
+                        rowsAffectedPerCall: { type: number }
+                        noIndexShare: { type: number }
+                        tmpDiskTables: { type: number }
+                        tmpTables: { type: number }
+                        sortMergePasses: { type: number }
+                        lockTimeMsPerCall: { type: number }
+                        cpuTimeMsPerCall: { type: number }
+                        errors: { type: number }
+                        flags:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              kind: { type: string, enum: [full_scan, examine_ratio, tmp_disk, lock_wait, sort_merge, errors] }
+                              text: { type: string }
 
   /services/{namespace}/{service}/scorecard:
     get:
@@ -2061,6 +2210,16 @@ components:
         latencyChanged: { type: boolean }
         errorsChanged: { type: boolean }
         significant: { type: boolean, description: Crosses the change flags' endpoint thresholds. }
+    DatabaseHost:
+      type: object
+      properties:
+        system: { type: string }
+        address: { type: string }
+        namespaces: { type: array, items: { type: string } }
+        calls: { type: number }
+        errors: { type: number }
+        p95Ms: { type: number }
+        reason: { type: string, description: Why no server could be tied (unmatched hosts only). }
     EndpointDetail:
       type: object
       description: >-

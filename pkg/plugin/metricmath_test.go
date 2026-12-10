@@ -53,3 +53,12 @@ func TestCalculateErrorRate(t *testing.T) {
 		})
 	}
 }
+
+func TestRoundDuration(t *testing.T) {
+	if got := roundDuration(0.0041234, "s"); got != 0.00412 {
+		t.Errorf("seconds: %v", got)
+	}
+	if got := roundDuration(4.1234, "ms"); got != 4.12 {
+		t.Errorf("milliseconds: %v", got)
+	}
+}

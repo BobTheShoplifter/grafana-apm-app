@@ -3,6 +3,18 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { DatabaseTab } from './DatabaseTab';
 import { getEndpoints, getRuntimeMetrics, EndpointGroups, RuntimeResponse } from '../../api/client';
+import { getDatabaseServers, getNPlusOne, getTopQueries, NPlusOneResponse } from '../../api/analytics';
+
+jest.mock('../../api/analytics', () => ({
+  getNPlusOne: jest.fn(),
+  getDatabaseServers: jest.fn(),
+  getTopQueries: jest.fn(),
+}));
+
+jest.mock('../../utils/datasources', () => ({
+  usePluginDatasources: () => ({ metricsUid: 'mimir', tracesUid: 'tempo', logsUid: 'loki' }),
+  usePluginLabelOverrides: () => ({}),
+}));
 
 jest.mock('../../api/client', () => ({
   getEndpoints: jest.fn(),
@@ -89,9 +101,65 @@ const renderTab = (props: Partial<React.ComponentProps<typeof DatabaseTab>> = {}
     </MemoryRouter>
   );
 
+const nplusone: NPlusOneResponse = {
+  mode: 'traceql',
+  requests: 300,
+  affectedRequests: 12,
+  unattributed: 0,
+  truncated: false,
+  from: 0,
+  to: 3_600_000,
+  windowSeconds: 3600,
+  threshold: 10,
+  patterns: [
+    {
+      endpoint: 'GET /v1/items',
+      endpointKind: 'server',
+      dbSystem: 'postgresql',
+      statement: 'SELECT * FROM items WHERE id = ?',
+      requests: 12,
+      endpointRequests: 100,
+      medianRepeats: 20,
+      maxRepeats: 25,
+      medianTimeMs: 40,
+      medianShare: 0.4,
+      totalTimeMs: 480,
+      examples: [],
+      remediation: 'Use a JOIN.',
+    },
+  ],
+};
+
+let afterTestRestore: (() => void) | null = null;
+
 describe('DatabaseTab', () => {
+  afterEach(() => {
+    afterTestRestore?.();
+    afterTestRestore = null;
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
+    (getNPlusOne as jest.Mock).mockResolvedValue(nplusone);
+    (getTopQueries as jest.Mock).mockResolvedValue({
+      mode: 'traceql',
+      queries: [],
+      spans: 0,
+      totalTimeMs: 0,
+      statements: 0,
+      windowSeconds: 3600,
+    });
+    (getDatabaseServers as jest.Mock).mockResolvedValue({
+      mode: 'ok',
+      servers: [],
+      unmatched: [
+        { system: 'postgresql', address: 'db.example.net', calls: 10, errors: 0, p95Ms: 2, reason: 'No exporter.' },
+      ],
+      statements: [],
+      ambiguousStatements: 0,
+      unmatchedStatements: 0,
+      windowSeconds: 3600,
+    });
   });
 
   it('shows a loading state while fetching', () => {
@@ -138,7 +206,7 @@ describe('DatabaseTab', () => {
 
     expect(await screen.findByText('SELECT users')).toBeInTheDocument();
     expect(screen.getByText('PostgreSQL')).toBeInTheDocument();
-    expect(screen.getByText('Query Operations')).toBeInTheDocument();
+    expect(screen.getByText('Query operations')).toBeInTheDocument();
     expect(screen.getByText('Connection Pool Health')).toBeInTheDocument();
     expect(screen.getByText('HikariPool-1')).toBeInTheDocument();
     // When both spans and pool metrics exist, no requirement notes appear
@@ -173,7 +241,7 @@ describe('DatabaseTab', () => {
     expect(screen.getByText('No database spans detected')).toBeInTheDocument();
     expect(screen.getByText(/traces_spanmetrics_\*/)).toBeInTheDocument();
     // Spans-only sections are hidden
-    expect(screen.queryByText('Query Operations')).not.toBeInTheDocument();
+    expect(screen.queryByText('Query operations')).not.toBeInTheDocument();
     expect(screen.queryByText('No database activity detected')).not.toBeInTheDocument();
   });
 
@@ -198,5 +266,46 @@ describe('DatabaseTab', () => {
 
     renderTab();
     expect(await screen.findByText('View DB traces')).toBeInTheDocument();
+  });
+
+  it('runs the N+1 scan by itself and shows its count in the header, summary before detail', async () => {
+    // Everything is in view: the servers' numbers load with Top queries.
+    const original = global.IntersectionObserver;
+    global.IntersectionObserver = class {
+      constructor(private cb: IntersectionObserverCallback) {}
+      observe() {
+        this.cb([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver;
+    afterTestRestore = () => (global.IntersectionObserver = original);
+
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, database: [dbOperation] });
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(emptyRuntime);
+
+    renderTab();
+    expect(await screen.findByText('1 N+1 pattern')).toBeInTheDocument();
+    expect(getNPlusOne).toHaveBeenCalledWith('team-a', 'checkout', 1000, 2000, 'tempo');
+    expect(screen.getByText('GET /v1/items')).toBeInTheDocument();
+    // Sections read top-down: N+1, Top queries, operations, servers.
+    const order = ['N+1 queries', 'Top queries', 'Query operations', 'Database servers'].map((t) =>
+      screen.getByText(t)
+    );
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(await screen.findByText(/No server numbers: No exporter/)).toBeInTheDocument();
+    expect(getDatabaseServers).toHaveBeenCalledWith('team-a', 'checkout', 1000, 2000, 'tempo', 'prod');
+  });
+
+  it('does not scan for N+1 when the service makes no database calls', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue(emptyEndpoints);
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(hikariRuntime);
+
+    renderTab();
+    await screen.findByText('Connection Pool Health');
+    expect(getNPlusOne).not.toHaveBeenCalled();
+    expect(getDatabaseServers).not.toHaveBeenCalled();
   });
 });

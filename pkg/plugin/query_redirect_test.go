@@ -51,7 +51,7 @@ func TestTempoClientsRejectRedirects(t *testing.T) {
 						return err
 					},
 					func() error {
-						_, _, err := app.searchNPlusOneTraces(ctx, headers, "uid", "ns", "svc", time.Now(), time.Now())
+						_, err := nplusoneSearch(ctx, app.newTempoAPI(ctx, headers, "uid"), "{}", time.Now(), time.Now(), 1, 1, false)
 						return err
 					},
 				}

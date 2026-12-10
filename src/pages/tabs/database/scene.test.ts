@@ -234,7 +234,7 @@ describe('buildDbTracesExploreUrl', () => {
     const decoded = decodeURIComponent(url);
     expect(decoded).toContain('resource.service.name=\\"checkout\\"');
     expect(decoded).toContain('kind=client');
-    expect(decoded).toContain('span.db.system!=\\"\\"');
+    expect(decoded).toContain('(span.db.system.name != nil || span.db.system != nil)');
   });
 
   it('includes the namespace filter when provided', () => {

@@ -9,6 +9,8 @@ import { useUrlParams } from '../../../utils/useUrlState';
 import { LoadWarnings, SectionLoading } from '../../endpoint/Section';
 import { formatMs } from '../../endpoint/format';
 import { queryTracesUrl, statementLabel } from '../database/queryLinks';
+import { useNPlusOne } from '../database/NPlusOneSection';
+import { NPlusOneChip } from '../database/NPlusOneChip';
 
 /** How many statements the Backend tab shows; the Database tab lists the rest. */
 export const SLOW_QUERY_ROWS = 10;
@@ -85,6 +87,29 @@ export function SlowQueries({ namespace, service, tracesUid, fromMs, toMs }: Pro
   );
 }
 
+/**
+ * The service's N+1 patterns as a chip above the slowest queries, so they show on the Backend
+ * tab too. Reads the same kept scan as the Database tab; clicking opens that tab.
+ */
+export function NPlusOneNotice({ namespace, service, tracesUid, fromMs, toMs }: Props) {
+  const styles = useStyles2(getStyles);
+  const update = useUrlParams();
+  const { data } = useNPlusOne(namespace, service, fromMs, toMs, tracesUid);
+  if (!data || data.mode !== 'traceql' || data.patterns.length === 0) {
+    return null;
+  }
+  const worst = data.patterns[0];
+  return (
+    <p className={styles.nplusone}>
+      <NPlusOneChip data={data} onClick={() => update({ tab: 'database' })} />
+      <span>
+        Worst: <code>{worst.endpoint}</code> runs {worst.dbSystem} <code>{statementLabel(worst.statement)}</code>{' '}
+        {worst.medianRepeats}× per request.
+      </span>
+    </p>
+  );
+}
+
 /** Opens the Database tab, which lists and sorts every statement. */
 export function AllQueriesLink() {
   const update = useUrlParams();
@@ -144,6 +169,19 @@ function QueryRow({
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
+  nplusone: css`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ${theme.spacing(1)};
+    margin: 0 0 ${theme.spacing(1)} 0;
+    font-size: ${theme.typography.bodySmall.fontSize};
+    color: ${theme.colors.text.secondary};
+    code {
+      font-family: ${theme.typography.fontFamilyMonospace};
+      color: ${theme.colors.text.primary};
+    }
+  `,
   table: css`
     width: 100%;
     border-collapse: collapse;

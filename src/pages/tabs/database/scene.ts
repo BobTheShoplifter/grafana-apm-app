@@ -50,10 +50,14 @@ export interface BuildDatabaseSceneParams {
 
 /**
  * Builds a TraceQL Explore URL scoped to this service's outbound database
- * spans (CLIENT-kind spans carrying a non-empty db.system attribute).
+ * spans: CLIENT-kind spans carrying db.system.name (current conventions) or
+ * db.system (older ones). A test of db.system alone misses services on the
+ * current conventions.
  */
 export function buildDbTracesExploreUrl(tracesUid: string, service: string, namespace?: string): string {
-  let query = `{${otel.traceQL.serviceName}="${escapeQueryString(service)}" && kind=client && span.db.system!=""`;
+  let query =
+    `{${otel.traceQL.serviceName}="${escapeQueryString(service)}" && kind=client` +
+    ` && (span.db.system.name != nil || span.db.system != nil)`;
   if (namespace) {
     query += ` && ${otel.traceQL.serviceNamespace}="${escapeQueryString(namespace)}"`;
   }

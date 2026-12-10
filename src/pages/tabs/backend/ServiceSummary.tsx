@@ -51,7 +51,7 @@ import { useUrlParams } from '../../../utils/useUrlState';
 import { ChangeFlags } from './ChangeFlags';
 import { DeploymentCompareDrawer } from './DeploymentCompare';
 import { DEPLOY_COMPARE_PARAM, backendSectionId } from './changeLinks';
-import { AllQueriesLink, SlowQueries } from './SlowQueries';
+import { AllQueriesLink, NPlusOneNotice, SlowQueries } from './SlowQueries';
 import { ErrorTracking } from './ErrorTracking';
 import { LoadWhenVisible } from '../../../components/LoadWhenVisible';
 import { useInView } from '../../../utils/useInView';
@@ -328,6 +328,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
       </LoadWhenVisible>
       <Section title="Slowest database queries" icon="database" right={<AllQueriesLink />}>
         <LoadWhenVisible ready={topSettled}>
+          <NPlusOneNotice namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
           <SlowQueries namespace={namespace} service={service} tracesUid={tracesUid} fromMs={fromMs} toMs={toMs} />
         </LoadWhenVisible>
       </Section>

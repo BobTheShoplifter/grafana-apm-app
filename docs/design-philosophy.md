@@ -697,6 +697,30 @@ broken" (namespace page), moves to "here's the pattern" (service RED
 panels), and ends at "here's the specific cause" (traces/logs). Each
 transition narrows the focus.
 
+### The Database tab: a match is shown only when it is certain
+
+The Database tab puts the app's side of its database work (client spans) next to the database's
+own side (the servers' exporters), and finds N+1 patterns. Both join data from different sources,
+and a wrong join is worse than none: it sends a developer to fix the wrong query or blame the wrong
+server. So the tab shows nothing rather than a guess:
+
+- **N+1 patterns** are counted over every request of the scanned window, not a sample. A request is
+  the service's own entry span (its server or consumer span), never Tempo's trace root, which is
+  missing whenever a caller propagates trace context without exporting its span. Repeats that
+  cannot be tied to exactly one request (work a timer started after its request ended, or two
+  requests overlapping in one trace) are left out and counted in a note.
+- **A database server** is shown for a host only when an exporter can be tied to it: a label
+  carries the host's address, the in-cluster service name matches the exporter, or (MySQL) the
+  server ran the service's own statements and no other server in reach did. Every other host is
+  listed with the reason, and the response says how each server was tied.
+- **MySQL's numbers per statement** appear only when exactly one digest fits the statement. Digest
+  texts are cut at 120 characters by default, so long ORM statements often fit several; those show
+  none.
+
+The tab reads top-down: the summary (queries per request, rate, errors, P95), then the problems
+(N+1 patterns, counted in the header too), then the detail (statements, operations, servers,
+connection pools).
+
 ---
 
 ## Relationship to Other Docs

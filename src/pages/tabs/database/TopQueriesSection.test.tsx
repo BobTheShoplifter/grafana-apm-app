@@ -127,4 +127,64 @@ describe('TopQueriesSection', () => {
     await waitFor(() => expect(screen.getByText(/the 2 with the most total time shown/i)).toBeInTheDocument());
     expect(screen.getByText(/query p95/)).toBeInTheDocument();
   });
+
+  it("shows the database server's own numbers and flags for a matched statement", async () => {
+    mockGetTopQueries.mockResolvedValue({
+      ...baseResponse,
+      queries: [{ ...baseResponse.queries[0], dbSystem: 'mysql', statement: 'SELECT * FROM orders WHERE status = ?' }],
+    });
+    render(
+      <MemoryRouter>
+        <TopQueriesSection
+          namespace="myns"
+          service="mysvc"
+          fromMs={1000}
+          toMs={2000}
+          tracesUid="tempo-uid"
+          servers={{
+            mode: 'ok',
+            servers: [],
+            unmatched: [],
+            windowSeconds: 3600,
+            ambiguousStatements: 3,
+            unmatchedStatements: 1,
+            digestTextLimit: 120,
+            statements: [
+              {
+                statement: 'SELECT * FROM orders WHERE status = ?',
+                dbSystem: 'mysql',
+                schema: 'shop',
+                digest: 'd1',
+                calls: 900,
+                avgLatencyMs: 4,
+                rowsExaminedPerCall: 50000,
+                rowsSentPerCall: 10,
+                rowsAffectedPerCall: 0,
+                noIndexShare: 1,
+                tmpDiskTables: 0,
+                tmpTables: 0,
+                sortMergePasses: 0,
+                lockTimeMsPerCall: 0.1,
+                cpuTimeMsPerCall: 0,
+                errors: 0,
+                flags: [
+                  { kind: 'full_scan', text: 'Full scan / no index' },
+                  { kind: 'examine_ratio', text: 'Examines 5,000 rows per row returned' },
+                ],
+              },
+            ],
+          }}
+        />
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(screen.getByText('Full scan / no index')).toBeInTheDocument());
+    expect(screen.getByText('Examines 5,000 rows per row returned')).toBeInTheDocument();
+    expect(screen.getByText(/MySQL's own numbers \(expand a row\) for 1 statement/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/3 matched more than one digest \(the exporter cuts digest texts at 120 characters\)/)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText('SELECT * FROM orders WHERE status = ?'));
+    expect(screen.getByText('Rows examined / call')).toBeInTheDocument();
+    expect(screen.getByText('100% of calls')).toBeInTheDocument();
+  });
 });

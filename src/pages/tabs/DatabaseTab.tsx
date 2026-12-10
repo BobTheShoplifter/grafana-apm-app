@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import { useStyles2, LinkButton, Badge, Alert, TextLink } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
-import { getEndpoints, getRuntimeMetrics, EndpointGroups, RuntimeResponse } from '../../api/client';
+import { getEndpoints, getRuntimeMetrics, EndpointGroups, EndpointKind, RuntimeResponse } from '../../api/client';
+import { getDatabaseServers, DatabaseServersResponse } from '../../api/analytics';
 import { useFetch } from '../../utils/useFetch';
 import { usePluginDatasources, usePluginLabelOverrides } from '../../utils/datasources';
 import { useCapabilities, getMetricNames } from '../../utils/capabilities';
@@ -15,7 +16,10 @@ import { useSceneTimeSync } from '../../utils/useSceneTimeSync';
 import { QueryOperationsTable } from './database/QueryOperationsTable';
 import { ConnectionPoolSection } from './database/ConnectionPoolSection';
 import { TopQueriesSection } from './database/TopQueriesSection';
-import { NPlusOneSection } from './database/NPlusOneSection';
+import { NPlusOneSection, NPLUSONE_SECTION_ID, useNPlusOne } from './database/NPlusOneSection';
+import { NPlusOneChip } from './database/NPlusOneChip';
+import { DatabaseServersSection } from './database/DatabaseServersSection';
+import { useInView } from '../../utils/useInView';
 
 interface DatabaseTabProps {
   service: string;
@@ -26,6 +30,7 @@ interface DatabaseTabProps {
   from: string;
   to: string;
   onViewTraces?: (spanName: string, status?: string, spanKind?: string) => void;
+  onOpenEndpoint?: (spanName: string, kind: EndpointKind) => void;
 }
 
 /**
@@ -68,6 +73,7 @@ export function DatabaseTab({
   from,
   to,
   onViewTraces,
+  onOpenEndpoint,
 }: DatabaseTabProps) {
   const styles = useStyles2(getStyles);
   const ds = usePluginDatasources(environment || undefined);
@@ -108,6 +114,20 @@ export function DatabaseTab({
   const hasDbSpans = dbOperations.length > 0;
   const hasDbPool = !!dbPool && dbPool.pools.length > 0;
   const hasDbData = hasDbSpans || hasDbPool;
+  const tracesUid = ds.tracesUid ?? '';
+  const traceSections = hasDbSpans && !!tracesUid && (caps?.tempo?.available ?? true);
+
+  // The N+1 scan starts as soon as the service is known to call a database: its count shows in
+  // the header. The backend keeps the answer, so the Backend tab's chip reads the same one.
+  const nplusone = useNPlusOne(namespace, service, fromMs, toMs, tracesUid, !traceSections);
+  // The servers' numbers (and the statements' digest numbers in Top queries) once Top queries is
+  // near the viewport.
+  const [serversRef, serversVisible] = useInView<HTMLDivElement>('400px', traceSections);
+  const servers = useFetch<DatabaseServersResponse>(
+    () => getDatabaseServers(namespace, service, fromMs, toMs, tracesUid, environment),
+    [namespace, service, fromMs, toMs, tracesUid, environment],
+    { skip: !traceSections || !serversVisible }
+  );
 
   const scene = useMemo(
     () =>
@@ -126,7 +146,7 @@ export function DatabaseTab({
         serviceNamespaceLabel: labelOverrides.serviceNamespaceLabel,
         deploymentEnvLabel: labelOverrides.deploymentEnvLabel,
         hasDbSpans,
-        hasDbPool,
+        hasDbPool: false,
       }),
     [
       service,
@@ -143,14 +163,53 @@ export function DatabaseTab({
       labelOverrides.serviceNamespaceLabel,
       labelOverrides.deploymentEnvLabel,
       hasDbSpans,
+    ]
+  );
+  // The connection-acquisition charts sit with the pool table, at the end of the page.
+  const poolScene = useMemo(
+    () =>
+      hasDbPool
+        ? buildDatabaseScene({
+            service,
+            namespace,
+            envFilter: environment ?? '',
+            from,
+            to,
+            metricsUid: ds.metricsUid,
+            tracesUid: ds.tracesUid,
+            callsMetric,
+            durationBucket,
+            durationUnit,
+            serviceNameLabel: labelOverrides.serviceNameLabel,
+            serviceNamespaceLabel: labelOverrides.serviceNamespaceLabel,
+            deploymentEnvLabel: labelOverrides.deploymentEnvLabel,
+            hasDbSpans: false,
+            hasDbPool: true,
+          })
+        : null,
+    [
+      service,
+      namespace,
+      environment,
+      from,
+      to,
+      ds.metricsUid,
+      ds.tracesUid,
+      callsMetric,
+      durationBucket,
+      durationUnit,
+      labelOverrides.serviceNameLabel,
+      labelOverrides.serviceNamespaceLabel,
+      labelOverrides.deploymentEnvLabel,
       hasDbPool,
     ]
   );
-  // Follow header refreshes of relative ranges without rebuilding the scene.
+  // Follow header refreshes of relative ranges without rebuilding the scenes.
   useSceneTimeSync(scene, fromMs, toMs);
-  const sceneKey = `${ds.metricsUid}|${callsMetric}|${durationBucket}|${environment ?? ''}|${hasDbSpans}|${hasDbPool}`;
-  // Queries-per-request stat (120) + RED row (220) ≈ 360px; acquisition row ≈ 210px.
-  const sceneMinHeight = (hasDbSpans ? 360 : 0) + (hasDbPool ? 210 : 0);
+  useSceneTimeSync(poolScene, fromMs, toMs);
+  const sceneKey = `${ds.metricsUid}|${callsMetric}|${durationBucket}|${environment ?? ''}|${hasDbSpans}`;
+  // Queries-per-request stat (120) + RED row (220) ≈ 360px.
+  const sceneMinHeight = hasDbSpans ? 360 : 0;
 
   const onViewDbTraces = onViewTraces
     ? (spanName: string, status?: string) => onViewTraces(spanName, status, otel.spanKinds.client)
@@ -179,6 +238,13 @@ export function DatabaseTab({
               color="orange"
             />
           )}
+          {traceSections && (
+            <NPlusOneChip
+              data={nplusone.data}
+              showNone
+              onClick={() => document.getElementById(NPLUSONE_SECTION_ID)?.scrollIntoView({ behavior: 'smooth' })}
+            />
+          )}
           {ds.tracesUid && (caps?.tempo?.available ?? true) && (
             <LinkButton
               variant="secondary"
@@ -194,18 +260,44 @@ export function DatabaseTab({
 
         {hasDbPool && !hasDbSpans && <MissingSpansNote />}
 
-        {scene && (
+        {/* Summary first: the stat strip and the rate, errors and P95 charts. */}
+        {scene && hasDbSpans && (
           <div style={{ minHeight: sceneMinHeight }}>
             <scene.Component model={scene} key={sceneKey} />
           </div>
         )}
 
+        {/* Then the problems: requests that repeat a statement. */}
+        {traceSections && (
+          <NPlusOneSection
+            data={nplusone.data}
+            loading={nplusone.loading}
+            error={nplusone.error}
+            tracesUid={tracesUid}
+            onOpenEndpoint={onOpenEndpoint}
+          />
+        )}
+
+        {/* Then the detail: statements (with the server's numbers), operations, servers. */}
+        {traceSections && (
+          <div ref={serversRef}>
+            <TopQueriesSection
+              namespace={namespace}
+              service={service}
+              fromMs={fromMs}
+              toMs={toMs}
+              tracesUid={tracesUid}
+              servers={servers.data}
+            />
+          </div>
+        )}
+
         {hasDbSpans && (
           <div className={styles.section}>
-            <h4 className={styles.sectionTitle}>Query Operations</h4>
+            <h4 className={styles.sectionTitle}>Query operations</h4>
             <p className={styles.sectionSubtitle}>
-              Rate, error rate, and latency percentiles per database operation for the selected time range. For the
-              actual statements each operation runs, see &quot;Top queries&quot; below.
+              Rate, error rate and latency percentiles per database operation (span name), from span metrics. Top
+              queries above lists the statements behind them.
             </p>
             <QueryOperationsTable
               operations={dbOperations}
@@ -215,29 +307,18 @@ export function DatabaseTab({
           </div>
         )}
 
-        {hasDbSpans && ds.tracesUid && (caps?.tempo?.available ?? true) && (
-          <TopQueriesSection
-            namespace={namespace}
-            service={service}
-            fromMs={fromMs}
-            toMs={toMs}
-            tracesUid={ds.tracesUid}
-          />
-        )}
-
-        {hasDbSpans && ds.tracesUid && (caps?.tempo?.available ?? true) && (
-          <NPlusOneSection
-            namespace={namespace}
-            service={service}
-            fromMs={fromMs}
-            toMs={toMs}
-            tracesUid={ds.tracesUid}
-          />
+        {traceSections && (
+          <DatabaseServersSection data={servers.data} loading={servers.loading} error={servers.error} />
         )}
 
         {hasDbPool && dbPool && (
           <div className={styles.section}>
             <ConnectionPoolSection dbPool={dbPool} />
+            {poolScene && (
+              <div style={{ minHeight: 210 }}>
+                <poolScene.Component model={poolScene} key={`pool|${sceneKey}`} />
+              </div>
+            )}
           </div>
         )}
 

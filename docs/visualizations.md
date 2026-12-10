@@ -281,6 +281,7 @@ interactive exploration with full Grafana features.
 | Traces | Scene table (trace list) |
 | Logs | Scene logs panel + volume timeseries |
 | Dependencies | Table with sparklines |
+| Database | Scene stat strip + RED timeseries (summary); a ranked list of N+1 patterns (one row per endpoint, system and statement, worst by time wasted) with a count chip in the tab header and on the Backend tab; sortable statement table with the server's flags as badges; per-server stat grids with warn/bad colouring; connection-pool table + acquisition-time timeseries |
 
 ### Weekly Report
 

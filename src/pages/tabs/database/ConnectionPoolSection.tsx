@@ -12,8 +12,8 @@ interface ConnectionPoolSectionProps {
 const POOL_HEALTH_NOTE =
   'Pool-configuration signals, averaged over the selected time range. Saturation (active ÷ max) shows how close the ' +
   'pool runs to its ceiling; Pending is threads blocked waiting for a connection; Timeouts/s is connection-acquisition ' +
-  'exhaustion. These map directly to your pool config (maximumPoolSize / connectionTimeout). See the "Connection ' +
-  'Acquisition" charts above for wait-time and create-time distributions.';
+  'exhaustion. These map directly to your pool config (maximumPoolSize / connectionTimeout). The "Connection ' +
+  'Acquisition" charts below show the wait-time and create-time distributions.';
 
 /**
  * Derives the pool-contention signals from the snapshot and turns them into

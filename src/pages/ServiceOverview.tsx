@@ -541,6 +541,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   from={from}
                   to={to}
                   onViewTraces={caps?.tempo?.available !== false ? onViewTraces : undefined}
+                  onOpenEndpoint={caps?.tempo?.available !== false ? onOpenEndpoint : undefined}
                 />
               </ErrorBoundary>
             </div>

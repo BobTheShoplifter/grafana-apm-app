@@ -267,21 +267,21 @@ func (a *App) queryEndpointCategory(
 		ep := getOrCreate(r)
 		v := r.Value.Float()
 		if isValidMetricValue(v) {
-			ep.P50Duration = roundTo(v, 2)
+			ep.P50Duration = roundDuration(v, durationUnit)
 		}
 	}
 	for _, r := range resultMap["p95"] {
 		ep := getOrCreate(r)
 		v := r.Value.Float()
 		if isValidMetricValue(v) {
-			ep.P95Duration = roundTo(v, 2)
+			ep.P95Duration = roundDuration(v, durationUnit)
 		}
 	}
 	for _, r := range resultMap["p99"] {
 		ep := getOrCreate(r)
 		v := r.Value.Float()
 		if isValidMetricValue(v) {
-			ep.P99Duration = roundTo(v, 2)
+			ep.P99Duration = roundDuration(v, durationUnit)
 		}
 	}
 

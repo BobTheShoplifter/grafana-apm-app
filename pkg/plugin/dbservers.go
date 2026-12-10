@@ -1,0 +1,1416 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
+)
+
+// Database servers — the databases' own numbers next to the app's (issue #119).
+//
+// The app's side comes from its database client spans (TraceQL metrics: calls, errors and p95
+// per host). The database's side comes from the exporters already scraped into the metrics
+// store: mysqld_exporter (mysql_*), redis_exporter (redis_*) and CloudNativePG (cnpg_*).
+//
+// A server is shown only when it can be tied to a host the service calls, and the response says
+// how it was tied. The rules, strongest first:
+//
+//  1. Address: a label of the exporter's target carries the address the app connects to (a
+//     scrape config can add one), so the tie is exact.
+//  2. In-cluster name: the app connects to a Kubernetes service name (<name>.<namespace>.svc…)
+//     and an exporter target in that namespace is named after it (job, service, or the
+//     CloudNativePG cluster).
+//  3. MySQL statements: the server ran this service's statements — their digest texts match and
+//     the server ran each at least about as often as the service did — and no other server in
+//     reach did. Servers in another cluster than the service (a cluster label on both sides) are
+//     out of reach.
+//
+// Anything else is listed as not tied, with the reason: a server that may be another one is
+// never shown as the service's.
+
+const (
+	// minDigestMatches is how many of the service's statements a MySQL server must have run to be
+	// tied by rule 3 (fewer when the service has fewer statements).
+	minDigestMatches = 3
+	// digestCallsFloor: a server must have run a statement at least this share of the times the
+	// service did (the server's count is an extrapolated increase, the service's exact).
+	digestCallsFloor = 0.5
+	// minEvidenceTokens is how long a statement must be (in tokens) to count as evidence that a
+	// server ran this service's queries.
+	minEvidenceTokens = 8
+	// maxDigestDetails caps the digests whose detailed counters are read.
+	maxDigestDetails = 60
+)
+
+// dbTopologyLabels name where a series comes from: on both the service's own metrics and an
+// exporter's, a different value means another cluster.
+var dbTopologyLabels = []string{"cluster", "k8s_cluster_name", "k8s_cluster", "region"}
+
+// DatabaseHost is a database host the service calls: the app's side of it.
+type DatabaseHost struct {
+	System  string `json:"system"`
+	Address string `json:"address"`
+	// Namespaces are the databases or schemas the spans name (db.namespace).
+	Namespaces []string `json:"namespaces,omitempty"`
+	Calls      float64  `json:"calls"`
+	Errors     float64  `json:"errors"`
+	P95Ms      float64  `json:"p95Ms"`
+	// Reason says why no server could be tied to the host (unmatched hosts only).
+	Reason string `json:"reason,omitempty"`
+}
+
+// DatabaseServer is a database server tied to one of the service's hosts.
+type DatabaseServer struct {
+	Host DatabaseHost `json:"host"`
+	// Kind is mysql, redis or postgres; Target names the exporter's target (job and instance, or
+	// namespace and CloudNativePG cluster); MatchedBy says how it was tied to the host.
+	Kind      string            `json:"kind"`
+	Target    string            `json:"target"`
+	Labels    map[string]string `json:"labels"`
+	MatchedBy string            `json:"matchedBy"`
+	Up        bool              `json:"up"`
+	Stats     []ServerStat      `json:"stats"`
+	// Commands are a Redis server's numbers for the commands this service sends.
+	Commands []RedisCommandStat `json:"commands,omitempty"`
+}
+
+// ServerStat is one number of a server over the window.
+type ServerStat struct {
+	Key   string  `json:"key"`
+	Label string  `json:"label"`
+	Value float64 `json:"value"`
+	// Unit: count, percent (0..100), ms, s, bytes, ops (per second), or text when Text is set.
+	Unit string `json:"unit"`
+	Text string `json:"text,omitempty"`
+	// Status is "", "warn" or "bad".
+	Status string `json:"status,omitempty"`
+	Help   string `json:"help,omitempty"`
+}
+
+// RedisCommandStat is a Redis server's numbers for one command this service sends.
+type RedisCommandStat struct {
+	Command string `json:"command"`
+	// Calls on the server from every client; ClientCalls from this service.
+	Calls       float64 `json:"calls"`
+	ClientCalls float64 `json:"clientCalls"`
+	AvgUs       float64 `json:"avgUs"`
+	P99Us       float64 `json:"p99Us,omitempty"`
+	Failed      float64 `json:"failed,omitempty"`
+}
+
+// DatabaseServersResponse is the /database/servers payload.
+type DatabaseServersResponse struct {
+	// Mode is "ok", or "unavailable" when neither traces nor metrics answered.
+	Mode      string           `json:"mode"`
+	Servers   []DatabaseServer `json:"servers"`
+	Unmatched []DatabaseHost   `json:"unmatched"`
+	// Statements are the MySQL server's numbers for the service's statements matched to exactly
+	// one digest. AmbiguousStatements matched more than one, UnmatchedStatements none.
+	Statements          []MySQLStatementStats `json:"statements"`
+	AmbiguousStatements int                   `json:"ambiguousStatements"`
+	UnmatchedStatements int                   `json:"unmatchedStatements"`
+	// DigestTextLimit is where the exporter cuts digest texts (0 when nothing looks cut).
+	DigestTextLimit int      `json:"digestTextLimit,omitempty"`
+	WindowSeconds   int      `json:"windowSeconds"`
+	Note            string   `json:"note,omitempty"`
+	Incomplete      []string `json:"incomplete,omitempty"`
+}
+
+func (r DatabaseServersResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
+
+func emptyDatabaseServers(note string) DatabaseServersResponse {
+	return DatabaseServersResponse{Mode: "unavailable", Servers: []DatabaseServer{}, Unmatched: []DatabaseHost{},
+		Statements: []MySQLStatementStats{}, Note: note}
+}
+
+// handleDatabaseServers serves the database servers the service talks to.
+// GET /services/{namespace}/{service}/database/servers?from=&to=&tracesUid=&environment=
+func (a *App) handleDatabaseServers(w http.ResponseWriter, req *http.Request) {
+	if !requireGET(w, req) {
+		return
+	}
+	ctx := a.requestContext(req)
+	namespace, service := parseServiceRef(req)
+	if !requireServiceParam(w, service) {
+		return
+	}
+	from, to := parseTimeRange(req)
+	tracesUID := sanitizeDatasourceUID(req.URL.Query().Get("tracesUid"))
+	if tracesUID == "" || !a.settings.TracesDataSource.Allows(tracesUID) {
+		writeJSON(w, emptyDatabaseServers("traces datasource not configured"))
+		return
+	}
+	env := parseEnvironment(req)
+	orgID := req.Header.Get("X-Grafana-Org-Id")
+	ck := cacheKey("dbservers", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, env)
+	headers := req.Header
+	a.writeCached(w, ck, "querying database servers failed", func() (any, error) {
+		return a.queryDatabaseServers(ctx, headers, tracesUID, namespace, service, env, from, to), nil
+	})
+}
+
+// topQueriesCacheKey is the response-cache key of /database/queries, shared with the servers
+// endpoint so both read one TraceQL answer.
+func topQueriesCacheKey(orgID, namespace, service, tracesUID string, from, to time.Time) string {
+	return cacheKey("dbqueries", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID)
+}
+
+// cachedTopQueries is /database/queries' answer, from the cache or computed (and cached).
+func (a *App) cachedTopQueries(ctx context.Context, headers http.Header, tracesUID, namespace, service string, from, to time.Time) TopQueriesResponse {
+	ck := topQueriesCacheKey(headers.Get("X-Grafana-Org-Id"), namespace, service, tracesUID, from, to)
+	data, err := a.respCache.getOrCompute(ck, func() (any, error) {
+		return a.topQueriesAnswer(ctx, headers, tracesUID, namespace, service, from, to), nil
+	})
+	var r TopQueriesResponse
+	if err != nil || json.Unmarshal(data, &r) != nil {
+		return TopQueriesResponse{Mode: "unavailable"}
+	}
+	return r
+}
+
+func (a *App) topQueriesAnswer(ctx context.Context, headers http.Header, tracesUID, namespace, service string, from, to time.Time) TopQueriesResponse {
+	api := a.newTempoAPI(ctx, headers, tracesUID)
+	if api == nil {
+		return TopQueriesResponse{Mode: "unavailable", Queries: []TopQuery{}, Note: "traces datasource not configured"}
+	}
+	return a.queryTopDatabaseQueries(ctx, api, namespace, service, from, to)
+}
+
+// dbTarget is one exporter target: a database server as its exporter sees it.
+type dbTarget struct {
+	kind string // mysql, redis or postgres
+	// labels identify it (job, instance and topology; namespace and cluster name for
+	// CloudNativePG), selector is them as PromQL matchers.
+	labels   map[string]string
+	selector string
+	name     string
+	// raw are the label sets of its series, for the address rule.
+	raw []map[string]string
+	// role is a Redis instance's replication role; ambiguous marks a CloudNativePG cluster whose
+	// name appears in more than one Kubernetes cluster.
+	role      string
+	ambiguous bool
+}
+
+// dbKind is the exporter family read for a db.system value, "" when none is.
+func dbKind(system string) string {
+	switch strings.ToLower(system) {
+	case "mysql", "mariadb":
+		return "mysql"
+	case "redis", "valkey", "keydb", "dragonfly":
+		return "redis"
+	case "postgresql", "postgres":
+		return "postgres"
+	}
+	return ""
+}
+
+var dbKindNames = map[string]string{"mysql": "MySQL", "redis": "Redis", "postgres": "PostgreSQL (CloudNativePG)"}
+
+// queryDatabaseServers ties the service's hosts to exporter targets and reads their numbers.
+func (a *App) queryDatabaseServers(ctx context.Context, headers http.Header, tracesUID, namespace, service, env string, from, to time.Time) DatabaseServersResponse {
+	top := func() TopQueriesResponse {
+		return a.cachedTopQueries(ctx, headers, tracesUID, namespace, service, from, to)
+	}
+	return a.databaseServers(ctx, a.newTempoAPI(ctx, headers, tracesUID), a.prom(ctx), top, namespace, service, env, from, to)
+}
+
+// databaseServers ties the hosts to servers and reads their numbers. top returns the service's
+// statements (Top queries).
+func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.PrometheusClient, topQueries func() TopQueriesResponse, namespace, service, env string, from, to time.Time) DatabaseServersResponse {
+	logger := log.DefaultLogger.With("handler", "database-servers", "service", sanitizeLogValue(service))
+	resp := emptyDatabaseServers("")
+	resp.WindowSeconds = int(to.Sub(from).Seconds())
+	if api == nil || prom == nil {
+		resp.Note = "traces or metrics datasource not configured"
+		return resp
+	}
+	window := promWindow(from, to)
+
+	var (
+		wg               sync.WaitGroup
+		hosts            []DatabaseHost
+		hostsErr         error
+		top              TopQueriesResponse
+		targets          []dbTarget
+		targetsErr       error
+		topology         map[string]string
+		mysqlDigestsRaw  []queries.PromResult
+		mysqlDigestsErr  error
+		mysqlDigestsDone = make(chan struct{})
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		hosts, hostsErr = a.serviceDBHosts(ctx, api, namespace, service, from, to)
+	}()
+	go func() {
+		defer wg.Done()
+		top = topQueries()
+	}()
+	go func() {
+		defer wg.Done()
+		var res []queries.PromResult
+		res, targetsErr = prom.InstantQuery(ctx, exporterTargetsQuery(window), to)
+		targets = parseExporterTargets(res)
+	}()
+	go func() {
+		defer wg.Done()
+		topology = a.serviceTopology(ctx, prom, namespace, service, env, to)
+	}()
+	// The digests are read alongside: a MySQL server is tied by them, and the statements need them.
+	go func() {
+		defer close(mysqlDigestsDone)
+		mysqlDigestsRaw, mysqlDigestsErr = prom.InstantQuery(ctx, mysqlDigestCallsQuery(window), to)
+	}()
+	wg.Wait()
+	<-mysqlDigestsDone
+
+	if hostsErr != nil {
+		logger.Warn("database hosts query failed", "error", hostsErr)
+		resp.Note = "Tempo did not answer which databases the service calls; try a shorter range."
+		return resp
+	}
+	resp.Mode = "ok"
+	if targetsErr != nil {
+		logger.Warn("exporter targets query failed", "error", targetsErr)
+		resp.Incomplete = append(resp.Incomplete, "database exporters")
+	}
+	digestsByTarget := map[string][]mysqlDigest{}
+	if mysqlDigestsErr != nil {
+		logger.Warn("mysql digests query failed", "error", mysqlDigestsErr)
+	} else {
+		digestsByTarget = groupDigests(mysqlDigestsRaw, targets)
+	}
+
+	stmts := sqlStatementsOf(top, "mysql", "mariadb")
+	ties := tieHosts(hosts, targets, topology, stmts, digestsByTarget)
+	for _, t := range ties {
+		if t.target == nil {
+			h := t.host
+			h.Reason = t.reason
+			resp.Unmatched = append(resp.Unmatched, h)
+		}
+	}
+
+	// The servers' numbers and the statements' digest counters, in parallel.
+	var mu sync.Mutex
+	var swg sync.WaitGroup
+	var tiedMySQL []*dbTarget
+	for i := range ties {
+		t := ties[i]
+		if t.target == nil {
+			continue
+		}
+		if t.target.kind == "mysql" {
+			tiedMySQL = append(tiedMySQL, t.target)
+		}
+		swg.Add(1)
+		go func() {
+			defer swg.Done()
+			srv, err := a.readServer(ctx, prom, t, top, window, to)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				logger.Warn("server stats query failed", "target", t.target.name, "error", err)
+				resp.Incomplete = append(resp.Incomplete, "numbers of "+t.target.name)
+			}
+			resp.Servers = append(resp.Servers, srv)
+		}()
+	}
+	swg.Add(1)
+	go func() {
+		defer swg.Done()
+		st, amb, un, limit, err := a.statementStats(ctx, prom, tiedMySQL, stmts, digestsByTarget, window, to)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			logger.Warn("digest stats query failed", "error", err)
+			resp.Incomplete = append(resp.Incomplete, "statement numbers")
+		}
+		resp.Statements = st
+		resp.AmbiguousStatements, resp.UnmatchedStatements, resp.DigestTextLimit = amb, un, limit
+	}()
+	swg.Wait()
+	sort.Slice(resp.Servers, func(i, j int) bool { return resp.Servers[i].Host.Calls > resp.Servers[j].Host.Calls })
+	sort.Slice(resp.Unmatched, func(i, j int) bool { return resp.Unmatched[i].Calls > resp.Unmatched[j].Calls })
+	return resp
+}
+
+// promWindow is the range of a window for a PromQL range selector, in whole seconds.
+func promWindow(from, to time.Time) string {
+	s := int(math.Max(60, math.Round(to.Sub(from).Seconds())))
+	return strconv.Itoa(s) + "s"
+}
+
+// promStr quotes a label value for a PromQL matcher.
+func promStr(s string) string { return strconv.Quote(s) }
+
+// ---------------------------------------------------------------------------
+// The app's side
+// ---------------------------------------------------------------------------
+
+// serviceDBHosts are the database hosts the service calls, with calls, errors and p95 from
+// every client span (TraceQL metrics).
+func (a *App) serviceDBHosts(ctx context.Context, api *tempoAPI, namespace, service string, from, to time.Time) ([]DatabaseHost, error) {
+	sel := "{" + a.serviceSelectors(namespace, service).svc + ` && span:kind=client && (span.db.system.name != nil || span.db.system != nil)}`
+	var (
+		wg               sync.WaitGroup
+		counts, p95s     []tmSeries
+		countErr, p95Err error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		counts, countErr = api.metricsInstant(ctx, sel+` | count_over_time() by (span.db.system.name, span.db.system, span.server.address, span.db.namespace, status)`, from, to)
+	}()
+	go func() {
+		defer wg.Done()
+		p95s, p95Err = api.metricsInstant(ctx, sel+` | quantile_over_time(span:duration, .95) by (span.db.system.name, span.db.system, span.server.address)`, from, to)
+	}()
+	wg.Wait()
+	if countErr != nil {
+		return nil, countErr
+	}
+	if p95Err != nil {
+		p95s = nil
+	}
+	return buildDBHosts(counts, p95s), nil
+}
+
+// buildDBHosts joins the per-host series, busiest first. Pure, for tests.
+func buildDBHosts(counts, p95s []tmSeries) []DatabaseHost {
+	key := func(l map[string]string) (string, string) {
+		return strings.ToLower(firstNonEmpty(l["span.db.system.name"], l["span.db.system"])), strings.ToLower(l["span.server.address"])
+	}
+	byKey := map[string]*DatabaseHost{}
+	var order []string
+	for _, s := range counts {
+		system, addr := key(s.Labels)
+		if system == "" || addr == "" {
+			continue
+		}
+		k := system + "\x00" + addr
+		h, ok := byKey[k]
+		if !ok {
+			h = &DatabaseHost{System: system, Address: addr}
+			byKey[k] = h
+			order = append(order, k)
+		}
+		v := finite(s.Value)
+		h.Calls += v
+		if s.Labels["status"] == "error" {
+			h.Errors += v
+		}
+		if ns := s.Labels["span.db.namespace"]; ns != "" && !containsString(h.Namespaces, ns) {
+			h.Namespaces = append(h.Namespaces, ns)
+		}
+	}
+	for _, s := range p95s {
+		system, addr := key(s.Labels)
+		if h, ok := byKey[system+"\x00"+addr]; ok {
+			h.P95Ms = roundTo(math.Max(h.P95Ms, finite(s.Value)*1000), 2)
+		}
+	}
+	out := make([]DatabaseHost, 0, len(order))
+	for _, k := range order {
+		h := byKey[k]
+		h.Calls, h.Errors = math.Round(h.Calls), math.Round(h.Errors)
+		sort.Strings(h.Namespaces)
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Calls != out[j].Calls {
+			return out[i].Calls > out[j].Calls
+		}
+		return out[i].Address < out[j].Address
+	})
+	return out
+}
+
+// serviceTopology is where the service runs, from its own runtime metrics' topology labels
+// (empty when they carry none).
+func (a *App) serviceTopology(ctx context.Context, prom *queries.PrometheusClient, namespace, service, env string, at time.Time) map[string]string {
+	filter := a.otelCfg.RuntimeFilter(service, namespace)
+	if env != "" {
+		if strings.Contains(env, ",") {
+			filter += fmt.Sprintf(`, %s=~%s`, a.otelCfg.Labels.DeploymentEnv, promStr(strings.ReplaceAll(env, ",", "|")))
+		} else {
+			filter += fmt.Sprintf(`, %s=%s`, a.otelCfg.Labels.DeploymentEnv, promStr(env))
+		}
+	}
+	q := fmt.Sprintf(`count by (%s) ({%s, __name__=~"jvm_.*|nodejs_.*|process_.*|go_.*|python_.*|dotnet_.*"})`, strings.Join(dbTopologyLabels, ", "), filter)
+	res, err := prom.InstantQuery(ctx, q, at)
+	if err != nil {
+		return nil
+	}
+	return topologyOf(res)
+}
+
+// topologyOf keeps the topology labels that have one value across the results. Pure.
+func topologyOf(res []queries.PromResult) map[string]string {
+	out := map[string]string{}
+	multi := map[string]bool{}
+	for _, r := range res {
+		for _, l := range dbTopologyLabels {
+			v := r.Metric[l]
+			if v == "" {
+				continue
+			}
+			if cur, ok := out[l]; ok && cur != v {
+				multi[l] = true
+			}
+			out[l] = v
+		}
+	}
+	for l := range multi {
+		delete(out, l)
+	}
+	return out
+}
+
+// sqlStatementsOf are the Top queries statements of the given systems, with their calls.
+func sqlStatementsOf(top TopQueriesResponse, systems ...string) []TopQuery {
+	var out []TopQuery
+	for _, q := range top.Queries {
+		for _, s := range systems {
+			if strings.EqualFold(q.DBSystem, s) && q.Statement != "" {
+				out = append(out, q)
+			}
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Exporter targets
+// ---------------------------------------------------------------------------
+
+// exporterTargetsQuery lists every exporter target seen in the window, tagged by family.
+func exporterTargetsQuery(window string) string {
+	return fmt.Sprintf(`label_replace(last_over_time(mysql_up[%[1]s]), "apm_db", "mysql", "", "")`+
+		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
+		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
+		` or label_replace(last_over_time(cnpg_collector_up[%[1]s]), "apm_db", "postgres", "", "")`, window)
+}
+
+var (
+	rePodOrdinal   = regexp.MustCompile(`^(.+)-\d+$`)
+	reRedisCommand = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
+)
+
+// parseExporterTargets groups the series into targets. MySQL and Redis targets are one per job
+// and instance (and topology); a CloudNativePG target is one cluster (its pods) in a namespace.
+// Pure, for tests.
+func parseExporterTargets(res []queries.PromResult) []dbTarget {
+	byKey := map[string]*dbTarget{}
+	var order []string
+	roles := map[string]string{}
+	type pgPod struct{ pod, instance string }
+	pgPods := map[string][]pgPod{}
+	for _, r := range res {
+		m := r.Metric
+		kind := m["apm_db"]
+		switch kind {
+		case "redis_info":
+			roles[m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = m["role"]
+			continue
+		case "mysql", "redis":
+			labels := map[string]string{}
+			for _, l := range append([]string{"job", "instance", "namespace"}, dbTopologyLabels...) {
+				if v := m[l]; v != "" {
+					labels[l] = v
+				}
+			}
+			if labels["job"] == "" && labels["instance"] == "" {
+				continue
+			}
+			k := kind + "\x00" + labels["job"] + "\x00" + labels["instance"] + "\x00" + topoKey(m)
+			t, ok := byKey[k]
+			if !ok {
+				t = &dbTarget{kind: kind, labels: labels, selector: selectorOf(labels), name: firstNonEmpty(labels["job"], kind) + " " + labels["instance"]}
+				byKey[k] = t
+				order = append(order, k)
+			}
+			t.raw = append(t.raw, stripMeta(m))
+		case "postgres":
+			ns := m["namespace"]
+			name := m["cluster_name"]
+			if name == "" {
+				if mm := rePodOrdinal.FindStringSubmatch(m["pod"]); mm != nil {
+					name = mm[1]
+				}
+			}
+			if ns == "" || name == "" {
+				continue
+			}
+			k := kind + "\x00" + ns + "\x00" + name
+			t, ok := byKey[k]
+			if !ok {
+				labels := map[string]string{"namespace": ns, "cluster_name": name}
+				t = &dbTarget{kind: kind, labels: labels, name: ns + "/" + name,
+					selector: fmt.Sprintf(`namespace=%s, pod=~%s`, promStr(ns), promStr(regexp.QuoteMeta(name)+`-[0-9]+`))}
+				byKey[k] = t
+				order = append(order, k)
+			}
+			t.raw = append(t.raw, stripMeta(m))
+			pgPods[k] = append(pgPods[k], pgPod{m["pod"], m["instance"]})
+		}
+	}
+	out := make([]dbTarget, 0, len(order))
+	for _, k := range order {
+		t := byKey[k]
+		if t.kind == "redis" {
+			t.role = roles[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+		}
+		if t.kind == "postgres" {
+			// The same pod name on two instances: same-named clusters in several Kubernetes
+			// clusters, which the labels cannot tell apart (CloudNativePG sets its own cluster label).
+			seen := map[string]string{}
+			for _, p := range pgPods[k] {
+				if inst, ok := seen[p.pod]; ok && inst != p.instance {
+					t.ambiguous = true
+				}
+				seen[p.pod] = p.instance
+			}
+		}
+		out = append(out, *t)
+	}
+	return out
+}
+
+func topoKey(m map[string]string) string {
+	parts := make([]string, 0, len(dbTopologyLabels))
+	for _, l := range dbTopologyLabels {
+		parts = append(parts, m[l])
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func stripMeta(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if k != "__name__" && k != "apm_db" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func selectorOf(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+promStr(labels[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ---------------------------------------------------------------------------
+// Tying hosts to targets
+// ---------------------------------------------------------------------------
+
+type hostTie struct {
+	host   DatabaseHost
+	target *dbTarget
+	how    string
+	reason string
+}
+
+// tieHosts ties each host the service calls to at most one exporter target. Pure, for tests.
+func tieHosts(hosts []DatabaseHost, targets []dbTarget, topology map[string]string, stmts []TopQuery, digests map[string][]mysqlDigest) []hostTie {
+	mysqlHosts := 0
+	for _, h := range hosts {
+		if dbKind(h.System) == "mysql" {
+			mysqlHosts++
+		}
+	}
+	out := make([]hostTie, 0, len(hosts))
+	for _, h := range hosts {
+		kind := dbKind(h.System)
+		tie := hostTie{host: h}
+		if kind == "" {
+			tie.reason = fmt.Sprintf("No exporter is read for %s (MySQL, Redis and CloudNativePG are).", h.System)
+			out = append(out, tie)
+			continue
+		}
+		var cands []*dbTarget
+		for i := range targets {
+			if targets[i].kind == kind {
+				cands = append(cands, &targets[i])
+			}
+		}
+		if len(cands) == 0 {
+			tie.reason = fmt.Sprintf("No %s exporter metrics found.", dbKindNames[kind])
+			out = append(out, tie)
+			continue
+		}
+		if t, how, ok := tieByAddress(h, cands); ok {
+			tie.target, tie.how = t, how
+			out = append(out, tie)
+			continue
+		}
+		reach := inReach(cands, topology)
+		if t, how, why := tieByName(h, reach); t != nil {
+			tie.target, tie.how = t, how
+			out = append(out, tie)
+			continue
+		} else if why != "" {
+			tie.reason = why
+			out = append(out, tie)
+			continue
+		}
+		if kind == "mysql" {
+			t, how, why := tieByDigests(reach, stmts, digests, mysqlHosts)
+			if t != nil {
+				tie.target, tie.how = t, how
+			} else {
+				tie.reason = why
+			}
+			out = append(out, tie)
+			continue
+		}
+		tie.reason = fmt.Sprintf("%d %s exporter target(s) found, none tied to this host: none carries the address in a label "+
+			"and none is named after it. Add a label with the address the app connects to (%s) to the exporter's scrape target to tie it.",
+			len(cands), dbKindNames[kind], h.Address)
+		out = append(out, tie)
+	}
+	return out
+}
+
+// tieByAddress: a target label equal to the host (with or without a port).
+func tieByAddress(h DatabaseHost, cands []*dbTarget) (*dbTarget, string, bool) {
+	var hit []*dbTarget
+	for _, t := range cands {
+		if targetCarriesAddress(t, h.Address) {
+			hit = append(hit, t)
+		}
+	}
+	if len(hit) == 1 {
+		return hit[0], "An exporter label carries the address " + h.Address + ".", true
+	}
+	return nil, "", false
+}
+
+func targetCarriesAddress(t *dbTarget, addr string) bool {
+	addr = strings.ToLower(strings.TrimSuffix(addr, "."))
+	for _, m := range t.raw {
+		for _, v := range m {
+			v = strings.ToLower(v)
+			if v == addr || strings.HasPrefix(v, addr+":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// inReach drops targets in another cluster than the service (a topology label on both with
+// different values). CloudNativePG overwrites the cluster label with its own, so its targets
+// are kept and told apart by tieByName.
+func inReach(cands []*dbTarget, topology map[string]string) []*dbTarget {
+	var out []*dbTarget
+	for _, t := range cands {
+		ok := true
+		if t.kind != "postgres" {
+			for l, v := range topology {
+				if tv := t.labels[l]; tv != "" && tv != v {
+					ok = false
+				}
+			}
+		}
+		if ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+var reK8sHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?)\.([a-z0-9]([a-z0-9-]*[a-z0-9])?)(\.svc(\.[a-z0-9.-]+)?)?$`)
+
+// nameSuffixes are the role suffixes of service and exporter names, stripped before comparing.
+var nameSuffixes = []string{"-headless", "-master", "-primary", "-leader", "-replicas", "-replica", "-rw", "-ro", "-r", "-exporter", "-metrics"}
+
+func baseName(s string) string {
+	s = strings.ToLower(s)
+	for changed := true; changed; {
+		changed = false
+		for _, suf := range nameSuffixes {
+			if strings.HasSuffix(s, suf) && len(s) > len(suf) {
+				s = strings.TrimSuffix(s, suf)
+				changed = true
+			}
+		}
+	}
+	return s
+}
+
+// tieByName: the host is a Kubernetes service name, and a target in its namespace is named after
+// it. why is set when name evidence exists but cannot single out one target.
+func tieByName(h DatabaseHost, cands []*dbTarget) (*dbTarget, string, string) {
+	m := reK8sHost.FindStringSubmatch(strings.ToLower(strings.TrimSuffix(h.Address, ".")))
+	if m == nil {
+		return nil, "", ""
+	}
+	name, ns := baseName(m[1]), m[3]
+	var hit []*dbTarget
+	for _, t := range cands {
+		if t.labels["namespace"] != ns && !rawHasNamespace(t, ns) {
+			continue
+		}
+		names := []string{t.labels["cluster_name"], t.labels["job"]}
+		for _, r := range t.raw {
+			names = append(names, r["service"], r["job"])
+		}
+		for _, n := range names {
+			// A job may be "namespace/name".
+			if i := strings.LastIndex(n, "/"); i >= 0 {
+				n = n[i+1:]
+			}
+			if n != "" && baseName(n) == name {
+				hit = append(hit, t)
+				break
+			}
+		}
+	}
+	switch {
+	case len(hit) == 0:
+		return nil, "", ""
+	case len(hit) == 1 && hit[0].ambiguous:
+		return nil, "", fmt.Sprintf("A %s named %s in namespace %s exists in more than one Kubernetes cluster and the metrics "+
+			"cannot tell them apart.", dbKindNames[hit[0].kind], name, ns)
+	case len(hit) == 1:
+		return hit[0], fmt.Sprintf("The app connects to the in-cluster service %s, and the exporter target %s in namespace %s is named after it.", h.Address, hit[0].name, ns), ""
+	}
+	// Several instances named after it (a replicated Redis): the primary, when there is one.
+	var primaries []*dbTarget
+	for _, t := range hit {
+		if t.role == "master" {
+			primaries = append(primaries, t)
+		}
+	}
+	if len(primaries) == 1 {
+		return primaries[0], fmt.Sprintf("The app connects to the in-cluster service %s; of the %d instances named after it, "+
+			"%s is the primary.", h.Address, len(hit), primaries[0].name), ""
+	}
+	return nil, "", fmt.Sprintf("%d exporter targets are named after %s and none is the single primary.", len(hit), h.Address)
+}
+
+func rawHasNamespace(t *dbTarget, ns string) bool {
+	for _, r := range t.raw {
+		if r["namespace"] == ns {
+			return true
+		}
+	}
+	return false
+}
+
+// tieByDigests: the MySQL server in reach that ran the service's statements.
+func tieByDigests(reach []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, mysqlHosts int) (*dbTarget, string, string) {
+	if mysqlHosts > 1 {
+		return nil, "", "The service calls more than one MySQL host, and its statements cannot be told apart by host."
+	}
+	if len(stmts) == 0 {
+		return nil, "", "No exporter carries this host's address, and the service has no statements to match the servers' digests against."
+	}
+	// Only statements specific enough to name a schema's tables count: COMMIT or SELECT ? run on
+	// every server.
+	var specific []TopQuery
+	for _, s := range stmts {
+		if len(sqlTokens(s.Statement)) >= minEvidenceTokens {
+			specific = append(specific, s)
+		}
+	}
+	stmts = specific
+	if len(stmts) == 0 {
+		return nil, "", "No exporter carries this host's address, and the service has no statements specific enough to match the servers' digests against."
+	}
+	texts := make([]string, len(stmts))
+	for i, s := range stmts {
+		texts[i] = s.Statement
+	}
+	need := min(minDigestMatches, len(stmts))
+	type scored struct {
+		t *dbTarget
+		n int
+	}
+	var ok []scored
+	for _, t := range reach {
+		ds := digests[t.selector]
+		if len(ds) == 0 {
+			continue
+		}
+		n := 0
+		for i, m := range matchDigests(texts, ds) {
+			if m.digest != nil && m.digest.calls >= digestCallsFloor*float64(stmts[i].Count) {
+				n++
+			}
+		}
+		if n >= need {
+			ok = append(ok, scored{t, n})
+		}
+	}
+	switch len(ok) {
+	case 1:
+		return ok[0].t, fmt.Sprintf("The server ran %d of this service's statements: their digest texts match and the server "+
+			"ran each about as often as the service did or more. No other MySQL server in reach did.", ok[0].n), ""
+	case 0:
+		return nil, "", fmt.Sprintf("No MySQL server in reach (%d) carries this host's address or ran enough of this service's statements (%d needed).", len(reach), need)
+	}
+	names := make([]string, 0, len(ok))
+	for _, s := range ok {
+		names = append(names, s.t.name)
+	}
+	sort.Strings(names)
+	return nil, "", "More than one MySQL server ran this service's statements (" + strings.Join(names, ", ") + "); add a label with the host's address to the exporter's scrape target to tell them apart."
+}
+
+// ---------------------------------------------------------------------------
+// MySQL digests
+// ---------------------------------------------------------------------------
+
+func mysqlDigestCallsQuery(window string) string {
+	return fmt.Sprintf(`sum by (job, instance, namespace, %s, schema, digest, digest_text) (increase(mysql_perf_schema_events_statements_total{digest!=""}[%s]))`,
+		strings.Join(dbTopologyLabels, ", "), window)
+}
+
+// groupDigests files each digest under the MySQL target it came from (by selector).
+func groupDigests(res []queries.PromResult, targets []dbTarget) map[string][]mysqlDigest {
+	out := map[string][]mysqlDigest{}
+	for _, r := range res {
+		m := r.Metric
+		for i := range targets {
+			t := &targets[i]
+			if t.kind != "mysql" || !labelsMatch(t.labels, m) {
+				continue
+			}
+			out[t.selector] = append(out[t.selector], mysqlDigest{schema: m["schema"], digest: m["digest"], text: m["digest_text"], calls: finite(r.Value.Float())})
+		}
+	}
+	return out
+}
+
+func labelsMatch(want, got map[string]string) bool {
+	for k, v := range want {
+		if got[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// statementStats matches the service's MySQL statements to the tied servers' digests and reads
+// the matched digests' counters.
+func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient, tied []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, window string, at time.Time) ([]MySQLStatementStats, int, int, int, error) {
+	if len(tied) == 0 || len(stmts) == 0 {
+		return []MySQLStatementStats{}, 0, 0, 0, nil
+	}
+	var all []mysqlDigest
+	owner := map[string]*dbTarget{}
+	for _, t := range tied {
+		for _, d := range digests[t.selector] {
+			all = append(all, d)
+			owner[d.schema+"\x00"+d.digest] = t
+		}
+	}
+	texts := make([]string, len(stmts))
+	for i, s := range stmts {
+		texts[i] = s.Statement
+	}
+	matches := matchDigests(texts, all)
+	limit := digestTextLimit(all)
+	type hit struct {
+		stmt TopQuery
+		d    mysqlDigest
+	}
+	var hits []hit
+	amb, un := 0, 0
+	for i, m := range matches {
+		switch {
+		case m.digest != nil && m.digest.calls >= digestCallsFloor*float64(stmts[i].Count):
+			hits = append(hits, hit{stmts[i], *m.digest})
+		case m.ambiguous > 0:
+			amb++
+		default:
+			un++
+		}
+	}
+	if len(hits) > maxDigestDetails {
+		hits = hits[:maxDigestDetails]
+	}
+	out := []MySQLStatementStats{}
+	if len(hits) == 0 {
+		return out, amb, un, limit, nil
+	}
+	// One query per server for the matched digests' counters.
+	byOwner := map[*dbTarget][]string{}
+	for _, h := range hits {
+		t := owner[h.d.schema+"\x00"+h.d.digest]
+		if !containsString(byOwner[t], h.d.schema) {
+			byOwner[t] = append(byOwner[t], h.d.schema)
+		}
+	}
+	stats := map[string]digestStats{}
+	var firstErr error
+	for t, schemas := range byOwner {
+		res, err := prom.InstantQuery(ctx, digestDetailQuery(t.selector, schemas, window), at)
+		if err != nil {
+			firstErr = err
+			continue
+		}
+		for k, v := range parseDigestDetails(res) {
+			stats[k] = v
+		}
+	}
+	for _, h := range hits {
+		s, ok := stats[h.d.schema+"\x00"+h.d.digest]
+		if !ok {
+			continue
+		}
+		out = append(out, mysqlStatementStats(h.stmt.Statement, h.stmt.DBSystem, h.d, s))
+	}
+	return out, amb, un, limit, firstErr
+}
+
+var digestDetailMetrics = []struct{ key, metric string }{
+	{"calls", "mysql_perf_schema_events_statements_total"},
+	{"seconds", "mysql_perf_schema_events_statements_seconds_total"},
+	{"errors", "mysql_perf_schema_events_statements_errors_total"},
+	{"examined", "mysql_perf_schema_events_statements_rows_examined_total"},
+	{"sent", "mysql_perf_schema_events_statements_rows_sent_total"},
+	{"affected", "mysql_perf_schema_events_statements_rows_affected_total"},
+	{"noindex", "mysql_perf_schema_events_statements_no_index_used_total"},
+	{"tmpdisk", "mysql_perf_schema_events_statements_tmp_disk_tables_total"},
+	{"tmp", "mysql_perf_schema_events_statements_tmp_tables_total"},
+	{"sortmerge", "mysql_perf_schema_events_statements_sort_merge_passes_total"},
+	{"lock", "mysql_perf_schema_events_statements_lock_time_seconds_total"},
+	{"cpu", "mysql_perf_schema_events_statements_cpu_time_seconds_total"},
+}
+
+// digestDetailQuery reads the counters of a server's digests in the given schemas in one query:
+// each counter's increase tagged with a "stat" label, only the non-zero ones. It filters by
+// schema rather than by digest: a list of digests makes the URL longer than gateways accept.
+func digestDetailQuery(selector string, schemas []string, window string) string {
+	sel := selector + `, digest!=""`
+	if len(schemas) > 0 {
+		quoted := make([]string, len(schemas))
+		for i, s := range schemas {
+			quoted[i] = regexp.QuoteMeta(s)
+		}
+		sel += ", schema=~" + promStr(strings.Join(quoted, "|"))
+	}
+	parts := make([]string, 0, len(digestDetailMetrics))
+	for _, m := range digestDetailMetrics {
+		parts = append(parts, fmt.Sprintf(`label_replace(sum by (schema, digest) (increase(%s{%s}[%s])) > 0, "stat", %q, "", "")`, m.metric, sel, window, m.key))
+	}
+	return strings.Join(parts, " or ")
+}
+
+func parseDigestDetails(res []queries.PromResult) map[string]digestStats {
+	out := map[string]digestStats{}
+	for _, r := range res {
+		k := r.Metric["schema"] + "\x00" + r.Metric["digest"]
+		s := out[k]
+		v := finite(r.Value.Float())
+		switch r.Metric["stat"] {
+		case "calls":
+			s.calls = v
+		case "seconds":
+			s.seconds = v
+		case "errors":
+			s.errors = v
+		case "examined":
+			s.examined = v
+		case "sent":
+			s.sent = v
+		case "affected":
+			s.affected = v
+		case "noindex":
+			s.noIndex = v
+		case "tmpdisk":
+			s.tmpDisk = v
+		case "tmp":
+			s.tmp = v
+		case "sortmerge":
+			s.sortMerge = v
+		case "lock":
+			s.lock = v
+		case "cpu":
+			s.cpu = v
+		}
+		out[k] = s
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Server numbers
+// ---------------------------------------------------------------------------
+
+type statExpr struct{ key, expr string }
+
+// serverStatsQuery reads a server's numbers in one query: each expression tagged with a "stat"
+// label (per-command ones keep their cmd label).
+func serverStatsQuery(exprs []statExpr) string {
+	parts := make([]string, 0, len(exprs))
+	for _, e := range exprs {
+		parts = append(parts, fmt.Sprintf(`label_replace(%s, "stat", %q, "", "")`, e.expr, e.key))
+	}
+	return strings.Join(parts, " or ")
+}
+
+func mysqlStatExprs(sel, w string) []statExpr {
+	f := func(tmpl string) string { return fmt.Sprintf(tmpl, sel, w) }
+	return []statExpr{
+		{"up", f(`min(min_over_time(mysql_up{%s}[%s]))`)},
+		{"threads_running_avg", f(`max(avg_over_time(mysql_global_status_threads_running{%s}[%s]))`)},
+		{"threads_running_max", f(`max(max_over_time(mysql_global_status_threads_running{%s}[%s]))`)},
+		{"connections_max", f(`max(max_over_time(mysql_global_status_threads_connected{%s}[%s]))`)},
+		{"max_connections", f(`max(max_over_time(mysql_global_variables_max_connections{%s}[%s]))`)},
+		{"qps", f(`sum(rate(mysql_global_status_queries{%s}[%s]))`)},
+		{"slow_queries", f(`sum(increase(mysql_global_status_slow_queries{%s}[%s]))`)},
+		{"row_lock_waits", f(`sum(increase(mysql_global_status_innodb_row_lock_waits{%s}[%s]))`)},
+		{"row_lock_time_ms", f(`sum(increase(mysql_global_status_innodb_row_lock_time{%s}[%s]))`)},
+		{"row_lock_current_max", f(`max(max_over_time(mysql_global_status_innodb_row_lock_current_waits{%s}[%s]))`)},
+		{"bp_reads", f(`sum(increase(mysql_global_status_innodb_buffer_pool_reads{%s}[%s]))`)},
+		{"bp_requests", f(`sum(increase(mysql_global_status_innodb_buffer_pool_read_requests{%s}[%s]))`)},
+		{"aborted_connects", f(`sum(increase(mysql_global_status_aborted_connects{%s}[%s]))`)},
+		{"replica_io", fmt.Sprintf(`min(min_over_time(mysql_slave_status_replica_io_running{%[1]s}[%[2]s]) or min_over_time(mysql_slave_status_slave_io_running{%[1]s}[%[2]s]))`, sel, w)},
+		{"replica_sql", fmt.Sprintf(`min(min_over_time(mysql_slave_status_replica_sql_running{%[1]s}[%[2]s]) or min_over_time(mysql_slave_status_slave_sql_running{%[1]s}[%[2]s]))`, sel, w)},
+		{"replica_lag_max", fmt.Sprintf(`max(max_over_time(mysql_slave_status_seconds_behind_source{%[1]s}[%[2]s]) or max_over_time(mysql_slave_status_seconds_behind_master{%[1]s}[%[2]s]))`, sel, w)},
+	}
+}
+
+func redisStatExprs(sel, w string, cmds []string) []statExpr {
+	f := func(tmpl string) string { return fmt.Sprintf(tmpl, sel, w) }
+	out := []statExpr{
+		{"up", f(`min(min_over_time(redis_up{%s}[%s]))`)},
+		{"ops", f(`sum(rate(redis_commands_processed_total{%s}[%s]))`)},
+		{"hits", f(`sum(increase(redis_keyspace_hits_total{%s}[%s]))`)},
+		{"misses", f(`sum(increase(redis_keyspace_misses_total{%s}[%s]))`)},
+		{"mem_used_max", f(`max(max_over_time(redis_memory_used_bytes{%s}[%s]))`)},
+		{"mem_max", f(`max(max_over_time(redis_memory_max_bytes{%s}[%s]))`)},
+		{"evicted", f(`sum(increase(redis_evicted_keys_total{%s}[%s]))`)},
+		{"clients_max", f(`max(max_over_time(redis_connected_clients{%s}[%s]))`)},
+		{"maxclients", f(`max(max_over_time(redis_config_maxclients{%s}[%s]))`)},
+		{"blocked_max", f(`max(max_over_time(redis_blocked_clients{%s}[%s]))`)},
+		{"rejected", f(`sum(increase(redis_rejected_connections_total{%s}[%s]))`)},
+		{"slowlog_new", fmt.Sprintf(`max(max_over_time(redis_slowlog_last_id{%[1]s}[%[2]s]) - min_over_time(redis_slowlog_last_id{%[1]s}[%[2]s]))`, sel, w)},
+		{"slow_last_s", f(`max(max_over_time(redis_last_slow_execution_duration_seconds{%s}[%s]))`)},
+	}
+	if len(cmds) > 0 {
+		cs := sel + ", cmd=~" + promStr(strings.Join(cmds, "|"))
+		g := func(tmpl string) string { return fmt.Sprintf(tmpl, cs, w) }
+		out = append(out,
+			statExpr{"cmd_calls", g(`sum by (cmd) (increase(redis_commands_total{%s}[%s]))`)},
+			statExpr{"cmd_secs", g(`sum by (cmd) (increase(redis_commands_duration_seconds_total{%s}[%s]))`)},
+			statExpr{"cmd_failed", g(`sum by (cmd) (increase(redis_commands_failed_calls_total{%s}[%s]))`)},
+			statExpr{"cmd_p99", g(`histogram_quantile(0.99, sum by (le, cmd) (increase(redis_commands_latencies_usec_bucket{%s}[%s])))`)},
+		)
+	}
+	return out
+}
+
+func postgresStatExprs(sel, w, step string) []statExpr {
+	f := func(tmpl string) string { return fmt.Sprintf(tmpl, sel, w) }
+	return []statExpr{
+		{"up", f(`min(min_over_time(cnpg_collector_up{%s}[%s]))`)},
+		{"backends_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_total{%s})[%s:%s])`, sel, w, step)},
+		{"waiting_max", fmt.Sprintf(`max_over_time(sum(cnpg_backends_waiting_total{%s})[%s:%s])`, sel, w, step)},
+		{"max_tx_s", f(`max(max_over_time(cnpg_backends_max_tx_duration_seconds{%s}[%s]))`)},
+		{"blks_hit", f(`sum(increase(cnpg_pg_stat_database_blks_hit{%s}[%s]))`)},
+		{"blks_read", f(`sum(increase(cnpg_pg_stat_database_blks_read{%s}[%s]))`)},
+		{"repl_lag_max", f(`max(max_over_time(cnpg_pg_replication_lag{%s}[%s]))`)},
+	}
+}
+
+// readServer reads a tied server's numbers.
+func (a *App) readServer(ctx context.Context, prom *queries.PrometheusClient, t hostTie, top TopQueriesResponse, window string, at time.Time) (DatabaseServer, error) {
+	srv := DatabaseServer{Host: t.host, Kind: t.target.kind, Target: t.target.name, Labels: t.target.labels, MatchedBy: t.how, Stats: []ServerStat{}}
+	var exprs []statExpr
+	clientCalls := map[string]float64{}
+	switch t.target.kind {
+	case "mysql":
+		exprs = mysqlStatExprs(t.target.selector, window)
+	case "redis":
+		var cmds []string
+		for _, q := range sqlStatementsOf(top, t.host.System) {
+			f := strings.Fields(q.Statement)
+			if len(f) == 0 {
+				continue
+			}
+			c := strings.ToLower(f[0])
+			if !reRedisCommand.MatchString(c) {
+				continue
+			}
+			if !containsString(cmds, c) {
+				cmds = append(cmds, c)
+			}
+			clientCalls[c] += float64(q.Count)
+		}
+		exprs = redisStatExprs(t.target.selector, window, cmds)
+	case "postgres":
+		secs, _ := strconv.Atoi(strings.TrimSuffix(window, "s"))
+		step := strconv.Itoa(max(60, secs/200)) + "s"
+		exprs = postgresStatExprs(t.target.selector, window, step)
+	}
+	res, err := prom.InstantQuery(ctx, serverStatsQuery(exprs), at)
+	if err != nil {
+		return srv, err
+	}
+	vals := map[string]float64{}
+	cmdVals := map[string]map[string]float64{}
+	for _, r := range res {
+		k := r.Metric["stat"]
+		v := r.Value.Float()
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		if cmd := r.Metric["cmd"]; cmd != "" && strings.HasPrefix(k, "cmd_") {
+			if cmdVals[cmd] == nil {
+				cmdVals[cmd] = map[string]float64{}
+			}
+			cmdVals[cmd][k] = v
+			continue
+		}
+		vals[k] = v
+	}
+	srv.Up = vals["up"] >= 1
+	switch t.target.kind {
+	case "mysql":
+		srv.Stats = mysqlServerStats(vals)
+	case "redis":
+		srv.Stats = redisServerStats(vals)
+		srv.Commands = redisCommandStats(cmdVals, clientCalls)
+	case "postgres":
+		srv.Stats = postgresServerStats(vals)
+	}
+	return srv, nil
+}
+
+func has(vals map[string]float64, keys ...string) bool {
+	for _, k := range keys {
+		if _, ok := vals[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// mysqlServerStats turns the raw numbers into stats with a status. Pure.
+func mysqlServerStats(v map[string]float64) []ServerStat {
+	var out []ServerStat
+	if has(v, "threads_running_avg") {
+		s := ServerStat{Key: "threads_running", Label: "Threads running", Value: roundTo(v["threads_running_avg"], 1), Unit: "count",
+			Help: fmt.Sprintf("Average over the window; peak %.0f. Queries executing at the same time.", v["threads_running_max"])}
+		out = append(out, s)
+	}
+	if has(v, "connections_max") {
+		s := ServerStat{Key: "connections", Label: "Connections (peak)", Value: v["connections_max"], Unit: "count"}
+		if mc := v["max_connections"]; mc > 0 {
+			s.Help = fmt.Sprintf("Of max_connections %.0f.", mc)
+			switch r := v["connections_max"] / mc; {
+			case r >= 0.95:
+				s.Status = "bad"
+			case r >= 0.8:
+				s.Status = "warn"
+			}
+		}
+		out = append(out, s)
+	}
+	if has(v, "qps") {
+		out = append(out, ServerStat{Key: "qps", Label: "Queries", Value: roundTo(v["qps"], 2), Unit: "ops", Help: "Every client's statements per second."})
+	}
+	if has(v, "slow_queries") {
+		s := ServerStat{Key: "slow_queries", Label: "Slow queries", Value: math.Round(v["slow_queries"]), Unit: "count", Help: "Statements over long_query_time in the window."}
+		if s.Value > 0 {
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if has(v, "row_lock_waits") {
+		s := ServerStat{Key: "row_lock_waits", Label: "Row lock waits", Value: math.Round(v["row_lock_waits"]), Unit: "count"}
+		if t := v["row_lock_time_ms"]; s.Value > 0 && t > 0 {
+			s.Help = fmt.Sprintf("%.0f ms waited in total, %.1f ms per wait.", t, t/s.Value)
+		}
+		if v["row_lock_current_max"] > 0 {
+			s.Status = "warn"
+			s.Help = strings.TrimSpace(s.Help + fmt.Sprintf(" Up to %.0f waiting at once.", v["row_lock_current_max"]))
+		}
+		out = append(out, s)
+	}
+	if req := v["bp_requests"]; req > 0 && has(v, "bp_reads") {
+		hit := 1 - v["bp_reads"]/req
+		s := ServerStat{Key: "buffer_pool_hit", Label: "Buffer pool hit ratio", Value: roundTo(hit*100, 2), Unit: "percent", Help: "Page reads served from memory."}
+		switch {
+		case hit < 0.95:
+			s.Status = "bad"
+		case hit < 0.99:
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if v["aborted_connects"] > 0 {
+		out = append(out, ServerStat{Key: "aborted_connects", Label: "Failed connection attempts", Value: math.Round(v["aborted_connects"]), Unit: "count", Status: "warn"})
+	}
+	if has(v, "replica_io") || has(v, "replica_sql") {
+		running := v["replica_io"] >= 1 && v["replica_sql"] >= 1
+		s := ServerStat{Key: "replication", Label: "Replication", Unit: "text", Text: "running"}
+		if !running {
+			s.Text, s.Status = "stopped at some point in the window", "bad"
+		}
+		if lag, ok := v["replica_lag_max"]; ok {
+			s.Help = fmt.Sprintf("Peak lag %.0f s.", lag)
+			if lag > 30 && s.Status == "" {
+				s.Status = "warn"
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func redisServerStats(v map[string]float64) []ServerStat {
+	var out []ServerStat
+	if has(v, "ops") {
+		out = append(out, ServerStat{Key: "ops", Label: "Commands", Value: roundTo(v["ops"], 2), Unit: "ops", Help: "Every client's commands per second."})
+	}
+	if total := v["hits"] + v["misses"]; total > 0 {
+		r := v["hits"] / total
+		s := ServerStat{Key: "hit_ratio", Label: "Hit ratio", Value: roundTo(r*100, 2), Unit: "percent", Help: "Key lookups that found their key."}
+		if r < 0.5 {
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if has(v, "mem_used_max") {
+		s := ServerStat{Key: "memory", Label: "Memory (peak)", Value: v["mem_used_max"], Unit: "bytes"}
+		if m := v["mem_max"]; m > 0 {
+			s.Help = fmt.Sprintf("Of maxmemory %s.", fmtBytes(m))
+			switch r := v["mem_used_max"] / m; {
+			case r >= 0.98:
+				s.Status = "bad"
+			case r >= 0.9:
+				s.Status = "warn"
+			}
+		} else {
+			s.Help = "No maxmemory limit set."
+		}
+		out = append(out, s)
+	}
+	if has(v, "evicted") {
+		s := ServerStat{Key: "evicted", Label: "Evicted keys", Value: math.Round(v["evicted"]), Unit: "count", Help: "Keys dropped to stay under maxmemory."}
+		if s.Value > 0 {
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if has(v, "clients_max") {
+		s := ServerStat{Key: "clients", Label: "Clients (peak)", Value: v["clients_max"], Unit: "count"}
+		if mc := v["maxclients"]; mc > 0 {
+			s.Help = fmt.Sprintf("Of maxclients %.0f.", mc)
+			if v["clients_max"]/mc >= 0.8 {
+				s.Status = "warn"
+			}
+		}
+		out = append(out, s)
+	}
+	if v["blocked_max"] > 0 {
+		out = append(out, ServerStat{Key: "blocked", Label: "Blocked clients (peak)", Value: v["blocked_max"], Unit: "count", Status: "warn",
+			Help: "Clients waiting in a blocking command (BLPOP and the like)."})
+	}
+	if v["rejected"] > 0 {
+		out = append(out, ServerStat{Key: "rejected", Label: "Rejected connections", Value: math.Round(v["rejected"]), Unit: "count", Status: "bad"})
+	}
+	if has(v, "slowlog_new") {
+		s := ServerStat{Key: "slowlog", Label: "Slow log entries", Value: math.Max(0, math.Round(v["slowlog_new"])), Unit: "count", Help: "New entries in the window."}
+		if s.Value > 0 {
+			s.Status = "warn"
+			if last := v["slow_last_s"]; last > 0 {
+				s.Help += fmt.Sprintf(" Slowest recent: %s.", fmtMs(last*1000))
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func redisCommandStats(cmdVals map[string]map[string]float64, clientCalls map[string]float64) []RedisCommandStat {
+	out := make([]RedisCommandStat, 0, len(cmdVals))
+	for cmd, v := range cmdVals {
+		c := RedisCommandStat{Command: strings.ToUpper(cmd), Calls: math.Round(v["cmd_calls"]), ClientCalls: clientCalls[cmd], Failed: math.Round(v["cmd_failed"])}
+		if c.Calls > 0 {
+			c.AvgUs = roundTo(v["cmd_secs"]/v["cmd_calls"]*1e6, 1)
+		}
+		c.P99Us = roundTo(v["cmd_p99"], 1)
+		if c.Calls <= 0 && c.ClientCalls <= 0 {
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ClientCalls != out[j].ClientCalls {
+			return out[i].ClientCalls > out[j].ClientCalls
+		}
+		return out[i].Command < out[j].Command
+	})
+	return out
+}
+
+func postgresServerStats(v map[string]float64) []ServerStat {
+	var out []ServerStat
+	if has(v, "backends_max") {
+		out = append(out, ServerStat{Key: "backends", Label: "Connections (peak)", Value: v["backends_max"], Unit: "count", Help: "Backends across the cluster's instances."})
+	}
+	if has(v, "waiting_max") {
+		s := ServerStat{Key: "waiting", Label: "Waiting on locks (peak)", Value: v["waiting_max"], Unit: "count"}
+		if s.Value > 0 {
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if has(v, "max_tx_s") {
+		s := ServerStat{Key: "max_tx", Label: "Longest transaction", Value: roundTo(v["max_tx_s"], 1), Unit: "s", Help: "Longest open transaction seen in the window."}
+		switch {
+		case s.Value > 3600:
+			s.Status = "bad"
+		case s.Value > 300:
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if total := v["blks_hit"] + v["blks_read"]; total > 0 {
+		r := v["blks_hit"] / total
+		s := ServerStat{Key: "cache_hit", Label: "Cache hit ratio", Value: roundTo(r*100, 2), Unit: "percent", Help: "Blocks read from shared buffers."}
+		switch {
+		case r < 0.9:
+			s.Status = "bad"
+		case r < 0.99:
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	if has(v, "repl_lag_max") {
+		s := ServerStat{Key: "replication_lag", Label: "Replication lag (peak)", Value: roundTo(v["repl_lag_max"], 1), Unit: "s"}
+		if s.Value > 30 {
+			s.Status = "warn"
+		}
+		out = append(out, s)
+	}
+	return out
+}

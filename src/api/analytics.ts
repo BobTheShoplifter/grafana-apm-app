@@ -240,49 +240,86 @@ export async function getServiceErrors(
   });
 }
 
-// ---- N+1 query-pattern scan (issue #119 Phase 3) ----
+// ---- N+1 patterns (issue #119 Phase 3) ----
 
 export type NPlusOneMode = 'traceql' | 'unavailable';
 
-export interface NPlusOneFinding {
-  /** Normalized statement fingerprint — never a raw literal (PII-safe). */
-  statement: string;
-  dbSystem: string;
-  /** db.sql.table when the driver populates it; often empty. */
-  table?: string;
-  /** How many times this normalized statement ran in the one request. */
-  repeatCount: number;
-  /** Root span / route the request entered through. */
-  endpoint: string;
-  /** DB spans observed in the trace (a bounded sample). */
-  totalDbSpans: number;
-  /** The offending trace, for the drill-down link. */
+/** Where the repeated calls sit in an example request's code. */
+export interface NPlusOneWhere {
+  /** The span the loop runs in (code.namespace.code.function, else its name). */
+  function?: string;
+  /** What it calls on each pass; empty when it runs the statement itself. */
+  calls?: string;
+  iterations?: number;
+  /** Runs of the statement the loop made, of `of` in the example request. */
+  repeats: number;
+  of: number;
+  /** The loop is the request's own span (no function spans in between). */
+  inHandler?: boolean;
+  /** No single loop: where the runs come from. */
+  spread?: Array<{ function: string; count: number }>;
+  spanId?: string;
+}
+
+export interface NPlusOneExample {
+  /** 32 hex characters. */
   traceId: string;
-  /** Per-system remediation hint (JOIN/batch, MGET/pipeline, $in, …). */
+  /** The request's own entry span. */
+  spanId?: string;
+  repeats: number;
+  timeMs: number;
+  durationMs: number;
+  startMs: number;
+}
+
+/** One repeated statement in one endpoint's requests. */
+export interface NPlusOnePattern {
+  /** The service's own entry span: server or consumer span name, or a scheduled job's root. */
+  endpoint: string;
+  endpointKind: 'server' | 'consumer' | 'job' | string;
+  dbSystem: string;
+  /** Normalized statement, or the command of a key-value store — never a raw literal. */
+  statement: string;
+  /** Requests that ran it at least `threshold` times, of the endpoint's requests (0 = unknown). */
+  requests: number;
+  endpointRequests?: number;
+  medianRepeats: number;
+  maxRepeats: number;
+  /** Time the repeated calls take per affected request (median) and their share of it (0..1). */
+  medianTimeMs: number;
+  medianShare: number;
+  /** Over every affected request: the sort key. */
+  totalTimeMs: number;
+  where?: NPlusOneWhere;
+  examples: NPlusOneExample[];
   remediation: string;
 }
 
 export interface NPlusOneResponse {
   mode: NPlusOneMode;
-  findings: NPlusOneFinding[];
-  /** Candidate traces the scan inspected. */
-  scannedTraces: number;
-  /** True when the candidate-trace scan limit was hit. */
+  patterns: NPlusOnePattern[];
+  /** Requests the service served in the scanned window (0 = unknown); every one was checked. */
+  requests: number;
+  affectedRequests: number;
+  /** Repeat groups that ran outside any request (work that outlived its request). */
+  unattributed: number;
+  /** A search hit its trace limit: the counts are a lower bound. */
   truncated: boolean;
-  /** Effective (possibly clamped) window scanned, in seconds. */
+  /** The scanned window, Unix ms. */
+  from: number;
+  to: number;
   windowSeconds: number;
-  /** Per-trace repeat count that qualifies a finding. */
   threshold: number;
   note?: string;
+  incomplete?: string[];
 }
 
 /**
- * On-demand N+1 query-pattern scan for a service, from a bounded, cached Tempo
- * trace search on the backend. Triggered explicitly (a "Scan for N+1" action),
- * never continuously — the backend owns the Tempo cost bounds, normalization,
- * and the cache.
+ * The service's N+1 patterns: every request of the last hour of the window checked for a
+ * statement run at least `threshold` times. Kept on the backend, so a second caller (the
+ * Database tab and the Backend tab) reads the same answer.
  */
-export async function scanNPlusOne(
+export async function getNPlusOne(
   namespace: string,
   service: string,
   from: number,
@@ -294,6 +331,111 @@ export async function scanNPlusOne(
     {
       ...timeParams(from, to),
       tracesUid,
+    }
+  );
+}
+
+// ---- Database servers ----
+
+export interface DatabaseHost {
+  system: string;
+  address: string;
+  namespaces?: string[];
+  /** The app's side, from its client spans. */
+  calls: number;
+  errors: number;
+  p95Ms: number;
+  /** Why no server could be tied to the host. */
+  reason?: string;
+}
+
+export interface ServerStat {
+  key: string;
+  label: string;
+  value: number;
+  unit: 'count' | 'percent' | 'ms' | 's' | 'bytes' | 'ops' | 'text' | string;
+  text?: string;
+  status?: '' | 'warn' | 'bad';
+  help?: string;
+}
+
+export interface RedisCommandStat {
+  command: string;
+  calls: number;
+  clientCalls: number;
+  avgUs: number;
+  p99Us?: number;
+  failed?: number;
+}
+
+export interface DatabaseServer {
+  host: DatabaseHost;
+  kind: 'mysql' | 'redis' | 'postgres' | string;
+  target: string;
+  labels: Record<string, string>;
+  /** How the server was tied to the host. */
+  matchedBy: string;
+  up: boolean;
+  stats: ServerStat[];
+  commands?: RedisCommandStat[];
+}
+
+export interface StatementFlag {
+  kind: 'full_scan' | 'examine_ratio' | 'tmp_disk' | 'lock_wait' | 'sort_merge' | 'errors' | string;
+  text: string;
+}
+
+/** MySQL's own numbers for one of the service's statements (matched to exactly one digest). */
+export interface MySQLStatementStats {
+  statement: string;
+  dbSystem: string;
+  schema: string;
+  digest: string;
+  /** Calls on the server from every client. */
+  calls: number;
+  avgLatencyMs: number;
+  rowsExaminedPerCall: number;
+  rowsSentPerCall: number;
+  rowsAffectedPerCall: number;
+  noIndexShare: number;
+  tmpDiskTables: number;
+  tmpTables: number;
+  sortMergePasses: number;
+  lockTimeMsPerCall: number;
+  cpuTimeMsPerCall: number;
+  errors: number;
+  flags?: StatementFlag[];
+}
+
+export interface DatabaseServersResponse {
+  mode: 'ok' | 'unavailable';
+  servers: DatabaseServer[];
+  unmatched: DatabaseHost[];
+  statements: MySQLStatementStats[];
+  ambiguousStatements: number;
+  unmatchedStatements: number;
+  /** Where the exporter cuts digest texts (0 when nothing looks cut). */
+  digestTextLimit?: number;
+  windowSeconds: number;
+  note?: string;
+  incomplete?: string[];
+}
+
+/** The database servers the service talks to, from their exporters, tied to its hosts. */
+export async function getDatabaseServers(
+  namespace: string,
+  service: string,
+  from: number,
+  to: number,
+  tracesUid: string,
+  environment?: string
+): Promise<DatabaseServersResponse> {
+  return fetchResource<DatabaseServersResponse>(
+    `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/database/servers`,
+    {
+      ...timeParams(from, to),
+      tracesUid,
+      ...(environment ? { environment } : {}),
     }
   );
 }

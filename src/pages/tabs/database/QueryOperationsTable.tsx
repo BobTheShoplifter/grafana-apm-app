@@ -72,7 +72,7 @@ export function QueryOperationsTable({ operations, durationUnit, onViewTraces }:
                 )}
               </td>
               <td className={styles.nameCell} title={op.spanName}>
-                {op.spanName}
+                {operationLabel(op.spanName)}
               </td>
               <td className={styles.numCell}>{formatRate(op.rate)}</td>
               <td className={op.errorRate > 0 ? styles.errorCell : styles.numCell}>{formatErrorRate(op.errorRate)}</td>
@@ -98,3 +98,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
     text-transform: capitalize;
   `,
 });
+
+/**
+ * The span name, or a note when it is blank: some SQL instrumentations name the span after the
+ * statement's first word, which is empty when the statement starts with a line break.
+ */
+export function operationLabel(spanName: string): string {
+  return spanName.trim() === '' ? '(blank span name)' : spanName;
+}

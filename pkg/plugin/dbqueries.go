@@ -96,15 +96,10 @@ func (a *App) handleDatabaseQueries(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	orgID := req.Header.Get("X-Grafana-Org-Id")
-	ck := cacheKey("dbqueries", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID)
+	ck := topQueriesCacheKey(req.Header.Get("X-Grafana-Org-Id"), namespace, service, tracesUID, from, to)
 	headers := req.Header
 	a.writeCached(w, ck, "querying top database queries failed", func() (any, error) {
-		api := a.newTempoAPI(ctx, headers, tracesUID)
-		if api == nil {
-			return TopQueriesResponse{Mode: "unavailable", Queries: []TopQuery{}, Note: "traces datasource not configured"}, nil
-		}
-		return a.queryTopDatabaseQueries(ctx, api, namespace, service, from, to), nil
+		return a.topQueriesAnswer(ctx, headers, tracesUID, namespace, service, from, to), nil
 	})
 }
 
@@ -380,46 +375,4 @@ func statementPattern(statement string) string {
 		b.WriteString(`\s*;?\s*(?:/\*.*)?`)
 	}
 	return b.String()
-}
-
-// ---------------------------------------------------------------------------
-// Tempo native search response (spanset attributes via select()), read by the
-// N+1 scan (dbnplusone.go).
-// ---------------------------------------------------------------------------
-
-// dbSpan is one DB client span extracted from a trace search.
-type dbSpan struct {
-	system     string
-	statement  string // raw; normalized during aggregation
-	table      string
-	durationMs float64
-	traceID    string
-}
-
-// tempoSearchResponse is the subset of Tempo's /api/search JSON we consume.
-// RootServiceName/RootTraceName identify the request the trace belongs to; the
-// N+1 scan (dbnplusone.go) uses them to name the offending endpoint.
-type tempoSearchResponse struct {
-	Traces []struct {
-		TraceID         string         `json:"traceID"`
-		RootServiceName string         `json:"rootServiceName"`
-		RootTraceName   string         `json:"rootTraceName"`
-		SpanSet         *tempoSpanSet  `json:"spanSet"`
-		SpanSets        []tempoSpanSet `json:"spanSets"`
-	} `json:"traces"`
-}
-
-type tempoSpanSet struct {
-	Spans []tempoSearchSpan `json:"spans"`
-}
-
-type tempoSearchSpan struct {
-	SpanID        string `json:"spanID"`
-	DurationNanos string `json:"durationNanos"`
-	Attributes    []struct {
-		Key   string `json:"key"`
-		Value struct {
-			StringValue string `json:"stringValue"`
-		} `json:"value"`
-	} `json:"attributes"`
 }

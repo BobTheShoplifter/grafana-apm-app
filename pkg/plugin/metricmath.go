@@ -21,6 +21,15 @@ func roundTo(val float64, decimals int) float64 {
 	return math.Round(val*pow) / pow
 }
 
+// roundDuration rounds a latency to 10µs: two decimals in milliseconds, five in seconds. Two
+// decimals in seconds would read a 4ms database call as 0.
+func roundDuration(val float64, unit string) float64 {
+	if unit == "s" {
+		return roundTo(val, 5)
+	}
+	return roundTo(val, 2)
+}
+
 // calculateErrorRate computes an error percentage from an error count rate and
 // total request rate. Returns 0 when the total rate is not positive. The result
 // is clamped to [0, 100].

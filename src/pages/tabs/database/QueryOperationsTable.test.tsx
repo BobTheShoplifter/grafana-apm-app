@@ -83,4 +83,11 @@ describe('QueryOperationsTable', () => {
     fireEvent.click(screen.getByRole('button', { name: /Rate/ }));
     expect(screen.getByRole('columnheader', { name: /Rate/ })).toHaveAttribute('aria-sort', 'ascending');
   });
+
+  it('labels a blank span name instead of showing an empty cell', () => {
+    renderWithRouter(
+      <QueryOperationsTable operations={[{ ...operations[0], spanName: String.fromCharCode(10) }]} durationUnit="ms" />
+    );
+    expect(screen.getByText('(blank span name)')).toBeInTheDocument();
+  });
 });

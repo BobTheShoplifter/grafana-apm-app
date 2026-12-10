@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { useStyles2, Icon, Badge, Tooltip } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
-import { getTopQueries, TopQuery } from '../../../api/analytics';
+import { DatabaseServersResponse, getTopQueries, MySQLStatementStats, TopQuery } from '../../../api/analytics';
 import { useFetch } from '../../../utils/useFetch';
 import { DataState } from '../../../components/DataState';
 import { SortHeader, useTableSort, getTableStyles } from '../../../components/SortableTable';
 import { DepTypeIcon } from '../../../components/DepTypeIcon';
 import { formatDuration } from '../../../utils/format';
+import { formatMs } from '../../endpoint/format';
 import { LoadWarnings } from '../../endpoint/Section';
 import { queryTracesUrl, statementLabel } from './queryLinks';
 
@@ -19,7 +20,12 @@ interface TopQueriesSectionProps {
   fromMs: number;
   toMs: number;
   tracesUid: string;
+  /** The database servers' answer: MySQL's own numbers for statements matched to one digest. */
+  servers?: DatabaseServersResponse | null;
 }
+
+/** Key of a statement in the servers' answer. */
+const statKey = (system: string, statement: string) => `${system.toLowerCase()}|${statement}`;
 
 /**
  * "Top queries" — the Database tab's per-statement analysis (issue #119 §4.2).
@@ -30,8 +36,15 @@ interface TopQueriesSectionProps {
  * list is re-sortable by the three PRD lenses: total time (the expensive one),
  * count (the frequent one), and p95 (the tail).
  */
-export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid }: TopQueriesSectionProps) {
+export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid, servers }: TopQueriesSectionProps) {
   const styles = useStyles2(getStyles);
+  const serverStats = useMemo(() => {
+    const m = new Map<string, MySQLStatementStats>();
+    for (const st of servers?.statements ?? []) {
+      m.set(statKey(st.dbSystem, st.statement), st);
+    }
+    return m;
+  }, [servers]);
   const { sortField, sortDir, toggleSort, comparator } = useTableSort<SortField>('totalTimeMs', 'desc');
 
   const {
@@ -137,6 +150,7 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
                     tracesUid={tracesUid}
                     fromMs={fromMs}
                     toMs={toMs}
+                    server={serverStats.get(statKey(q.dbSystem, q.statement))}
                   />
                 ))}
               </tbody>
@@ -150,6 +164,7 @@ export function TopQueriesSection({ namespace, service, fromMs, toMs, tracesUid 
                   {data.statements > queries.length && ` (the ${queries.length} with the most total time shown)`}.
                 </>
               )}
+              {servers && <ServerStatsNote servers={servers} />}
             </p>
           </>
         )}
@@ -163,15 +178,17 @@ function QueryRow({
   tracesUid,
   fromMs,
   toMs,
+  server,
 }: {
   query: TopQuery;
   tracesUid: string;
   fromMs: number;
   toMs: number;
+  server?: MySQLStatementStats;
 }) {
   const styles = useStyles2(getStyles);
   const [expanded, setExpanded] = useState(false);
-  const isKeyValue = /redis|valkey|keydb|memcached/i.test(query.dbSystem);
+  const isKeyValue = /redis|valkey|keydb|memcached|dragonfly/i.test(query.dbSystem);
   const opWord = isKeyValue ? 'command' : 'query';
   const traceHref = tracesUid && query.traceQL ? queryTracesUrl(tracesUid, query.traceQL, fromMs, toMs) : undefined;
 
@@ -182,10 +199,28 @@ function QueryRow({
           type="button"
           className={expanded ? styles.statementExpanded : styles.statement}
           onClick={() => setExpanded((v) => !v)}
-          title={expanded ? 'Collapse' : 'Expand full statement'}
+          title={
+            expanded
+              ? 'Collapse'
+              : server
+                ? "Expand: full statement and the database server's numbers"
+                : 'Expand full statement'
+          }
         >
           {statementLabel(query.statement)}
         </button>
+        {server && server.flags && server.flags.length > 0 && (
+          <span className={styles.flags}>
+            {server.flags.map((f) => (
+              <Badge
+                key={f.kind}
+                text={f.text}
+                color={f.kind === 'errors' || f.kind === 'full_scan' ? 'red' : 'orange'}
+              />
+            ))}
+          </span>
+        )}
+        {expanded && server && <ServerNumbers stats={server} />}
       </td>
       <td>
         <span className={styles.systemCell}>
@@ -211,6 +246,56 @@ function QueryRow({
       </td>
     </tr>
   );
+}
+
+/** MySQL's own numbers for the statement (performance_schema digest, every client of the server). */
+function ServerNumbers({ stats: s }: { stats: MySQLStatementStats }) {
+  const styles = useStyles2(getStyles);
+  const items: Array<[string, string]> = [
+    ['Server calls (all clients)', s.calls.toLocaleString()],
+    ['Server avg', formatDuration(s.avgLatencyMs, 'ms')],
+    ['Rows examined / call', fmt(s.rowsExaminedPerCall)],
+    ['Rows sent / call', fmt(s.rowsSentPerCall)],
+    ['Rows affected / call', fmt(s.rowsAffectedPerCall)],
+    ['Without an index', `${Math.round(s.noIndexShare * 100)}% of calls`],
+    ['Temp tables (on disk)', `${fmt(s.tmpTables)} (${fmt(s.tmpDiskTables)})`],
+    ['Lock time / call', formatMs(s.lockTimeMsPerCall)],
+    ['Errors on the server', fmt(s.errors)],
+  ];
+  if (s.cpuTimeMsPerCall > 0) {
+    items.splice(2, 0, ['CPU / call', formatMs(s.cpuTimeMsPerCall)]);
+  }
+  return (
+    <dl className={styles.serverNumbers} aria-label="Database server numbers">
+      {items.map(([k, v]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function ServerStatsNote({ servers }: { servers: DatabaseServersResponse }) {
+  const n = servers.statements.length;
+  if (n === 0 && servers.ambiguousStatements === 0) {
+    return null;
+  }
+  return (
+    <>
+      {' '}
+      MySQL&apos;s own numbers (expand a row) for {n} statement{n === 1 ? '' : 's'} matched to exactly one digest.
+      {servers.ambiguousStatements > 0 &&
+        ` ${servers.ambiguousStatements} matched more than one digest${
+          servers.digestTextLimit ? ` (the exporter cuts digest texts at ${servers.digestTextLimit} characters)` : ''
+        } and show none.`}
+    </>
+  );
+}
+
+function fmt(v: number): string {
+  return v.toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
 function formatWindow(seconds: number): string {
@@ -290,6 +375,29 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   linkCell: css`
     text-align: center;
+  `,
+  flags: css`
+    display: flex;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(0.5)};
+    margin-top: ${theme.spacing(0.5)};
+  `,
+  serverNumbers: css`
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: ${theme.spacing(0.5, 1.5)};
+    margin: ${theme.spacing(1)} 0 0 0;
+    padding: ${theme.spacing(1)};
+    border-radius: ${theme.shape.radius.default};
+    background: ${theme.colors.background.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
+    dt {
+      color: ${theme.colors.text.secondary};
+    }
+    dd {
+      margin: 0;
+      font-variant-numeric: tabular-nums;
+    }
   `,
   traceLink: css`
     color: ${theme.colors.text.secondary};
