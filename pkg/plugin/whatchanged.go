@@ -529,7 +529,15 @@ func (q changeQuery) run(ctx context.Context, legs []timelineLeg) (changeSeries,
 		if key == "" {
 			continue
 		}
-		delete(r.Metric, timelineSeriesLabel)
+		// The settled part of the answer is kept and handed to later calls: copy, never edit it.
+		labels := make(map[string]string, len(r.Metric))
+		for k, v := range r.Metric {
+			if k != timelineSeriesLabel {
+				labels[k] = v
+			}
+		}
+		r.Metric = labels
+		r.Values = append([]queries.PromValue(nil), r.Values...)
 		out[key] = append(out[key], r)
 	}
 	return out, nil
