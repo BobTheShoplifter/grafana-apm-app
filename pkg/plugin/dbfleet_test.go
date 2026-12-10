@@ -41,6 +41,7 @@ var (
 	fxMySQLEastNew = labelsOf("job", "mysql-exporter", "namespace", "monitoring", "cluster", "east", "pod", "mysql-exporter-5d8f7c9b4-fghij", "instance", "10.0.0.9:9104")
 	fxMySQLWest    = labelsOf("job", "mysql-exporter", "namespace", "monitoring", "cluster", "west", "pod", "mysql-exporter-7c9d8b6f5-klmno", "instance", "10.1.0.1:9104")
 	fxRedis0       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-0", "instance", "10.0.0.2:9121", "service", "cache-redis-ha")
+	fxRedis0Moved  = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-0", "instance", "10.0.0.12:9121", "service", "cache-redis-ha") // server-0 restarted on a new address
 	fxRedis1       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-1", "instance", "10.0.0.3:9121", "service", "cache-redis-ha")
 	fxRedis2       = labelsOf("job", "cache-redis", "namespace", "shop", "cluster", "east", "pod", "cache-redis-ha-server-2", "instance", "10.0.0.4:9121", "service", "cache-redis-ha")
 	fxProbeA       = labelsOf("job", "redis-probe", "namespace", "monitoring", "cluster", "east", "pod", "redis-probe-6b7c8d9f4-pqrst", "instance", "orders-cache.example.net:6379")
@@ -61,7 +62,7 @@ func fleetTargetsFixture() []queries.PromResult {
 	}
 	return []queries.PromResult{
 		tag("mysql", fxMySQLEastOld), tag("mysql", fxMySQLEastNew), tag("mysql", fxMySQLWest),
-		tag("redis", fxRedis0), tag("redis", fxRedis1), tag("redis", fxRedis2),
+		tag("redis", fxRedis0), tag("redis", fxRedis0Moved), tag("redis", fxRedis1), tag("redis", fxRedis2),
 		tag("redis_info", withLabels(fxRedis0, "role", "master")), tag("redis_info", withLabels(fxRedis1, "role", "slave")),
 		tag("redis", fxProbeA), tag("redis", fxProbeB), tag("redis", fxEdgeRedis),
 		tag("postgres", fxOrdersPG1), tag("postgres", fxOrdersPG2), tag("postgres", fxUsersEast), tag("postgres", fxUsersWest),
@@ -125,8 +126,9 @@ func TestDiscoverServers(t *testing.T) { //nolint:gocyclo // one fixture, many i
 	if east.target.selector != `cluster="east", job="mysql-exporter", namespace="monitoring", instance=~"10\\.0\\.0\\.1:9104|10\\.0\\.0\\.9:9104"` {
 		t.Errorf("selector: %s", east.target.selector)
 	}
-	// A replicated Redis: one server, one member per pod.
-	if r := byID["redis~east~shop~cache-redis"]; len(r.members) != 3 || r.members[2].name != "cache-redis-ha-server-2" {
+	// A replicated Redis: one server, one member per pod; a pod that came back on a new address
+	// is still that member.
+	if r := byID["redis~east~shop~cache-redis"]; len(r.members) != 3 || r.members[2].name != "cache-redis-ha-server-2" || len(r.members[0].instances) != 2 {
 		t.Errorf("redis members: %+v", r.members)
 	}
 	// A multi-target exporter's targets are servers of their own.

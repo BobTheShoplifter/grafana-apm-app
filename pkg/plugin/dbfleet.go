@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -267,6 +268,27 @@ func (f dbFleet) locate(kind string, m map[string]string) (*dbServer, string) {
 	return f.byKey[k], f.memberOf[k]
 }
 
+// dbExporterPorts are the ports mysqld_exporter and redis_exporter listen on. A target there is
+// the exporter pod's own address; a multi-target exporter's targets carry the database's.
+var dbExporterPorts = map[string]string{"mysql": "9104", "redis": "9121"}
+
+// podMoved: a pod scraped at several addresses that are each an IP on the exporter's own port is
+// one exporter that came back on a new address (a StatefulSet pod keeps its name across
+// restarts), not a multi-target exporter. Pure.
+func podMoved(kind string, addrs map[string]bool) bool {
+	port := dbExporterPorts[kind]
+	if port == "" {
+		return false
+	}
+	for a := range addrs {
+		host, p, err := net.SplitHostPort(a)
+		if err != nil || p != port || net.ParseIP(host) == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // discoverServers groups exporter targets (parseExporterTargets) into servers. Pure.
 func discoverServers(targets []dbTarget) dbFleet {
 	f := dbFleet{byKey: map[string]*dbServer{}, memberOf: map[string]string{}}
@@ -281,7 +303,8 @@ func discoverServers(targets []dbTarget) dbFleet {
 		}
 		return s
 	}
-	// A pod scraped as more than one target is a multi-target exporter: each target is a server.
+	// A pod scraped as more than one target is a multi-target exporter: each target is a server,
+	// unless the pod only moved to a new address (podMoved).
 	podTargets := map[string]map[string]bool{}
 	podKey := func(t *dbTarget, pod string) string {
 		return t.kind + "\x00" + t.labels["job"] + "\x00" + topoKey(t.labels) + "\x00" + pod
@@ -315,7 +338,8 @@ func discoverServers(targets []dbTarget) dbFleet {
 		}
 		key := t.kind + "\x00" + t.labels["job"] + "\x00" + t.labels["namespace"] + "\x00" + topoKey(t.labels)
 		memberName, disc := instance, instance
-		split := pod == "" || len(podTargets[podKey(t, pod)]) > 1
+		addrs := podTargets[podKey(t, pod)]
+		split := pod == "" || (len(addrs) > 1 && !podMoved(t.kind, addrs))
 		if split {
 			key += "\x00" + instance
 			base["instance"] = instance
