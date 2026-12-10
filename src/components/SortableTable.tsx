@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { useStyles2, Icon } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
 import { css } from '@emotion/css';
-import { useUrlString } from '../utils/useUrlState';
+import { useUrlParams, useUrlString } from '../utils/useUrlState';
 
 // --- useTableSort hook ---
 
@@ -23,8 +23,13 @@ export function useTableSort<F extends string>(
   urlPrefix?: string
 ): TableSortState<F> {
   // URL-backed state (only active when urlPrefix is provided)
-  const [urlField, setUrlField] = useUrlString(urlPrefix ? `${urlPrefix}Sort` : '', initialField);
-  const [urlDir, setUrlDir] = useUrlString(urlPrefix ? `${urlPrefix}Dir` : '', initialDir);
+  const fieldKey = urlPrefix ? `${urlPrefix}Sort` : '';
+  const dirKey = urlPrefix ? `${urlPrefix}Dir` : '';
+  const [urlField] = useUrlString(fieldKey, initialField);
+  const [urlDir] = useUrlString(dirKey, initialDir);
+  // Field and direction change in ONE URL update: two updates in one click each start from the
+  // URL before the click, so the second (the direction) wrote the old field back.
+  const setUrl = useUrlParams();
 
   // Local state fallback (when no urlPrefix)
   const [localField, setLocalField] = useState<F>(initialField);
@@ -36,12 +41,12 @@ export function useTableSort<F extends string>(
   const toggleSort = useCallback(
     (field: F) => {
       if (urlPrefix) {
-        if (field === urlField) {
-          setUrlDir(urlDir === 'asc' ? 'desc' : 'asc');
-        } else {
-          setUrlField(field);
-          setUrlDir('desc');
-        }
+        const nextDir = field === urlField ? (urlDir === 'asc' ? 'desc' : 'asc') : 'desc';
+        // A value equal to its default leaves the URL, as useUrlString does.
+        setUrl({
+          [fieldKey]: field === initialField ? null : field,
+          [dirKey]: nextDir === initialDir ? null : nextDir,
+        });
       } else {
         setLocalField((prev) => {
           if (prev === field) {
@@ -53,7 +58,7 @@ export function useTableSort<F extends string>(
         });
       }
     },
-    [urlPrefix, urlField, urlDir, setUrlField, setUrlDir]
+    [urlPrefix, urlField, urlDir, fieldKey, dirKey, initialField, initialDir, setUrl]
   );
 
   const comparator = useMemo(() => {

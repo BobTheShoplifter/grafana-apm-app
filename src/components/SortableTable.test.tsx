@@ -1,6 +1,6 @@
 import React from 'react';
 import { renderHook, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useSearchParams } from 'react-router-dom';
 import { useTableSort } from './SortableTable';
 
 const wrapper = ({ children }: { children: React.ReactNode }) => <MemoryRouter>{children}</MemoryRouter>;
@@ -29,6 +29,30 @@ describe('useTableSort', () => {
     act(() => result.current.toggleSort('name'));
     expect(result.current.sortField).toBe('name');
     expect(result.current.sortDir).toBe('desc');
+  });
+
+  it('switches to another field when the sort lives in the URL', () => {
+    const { result } = renderHook(
+      () => {
+        const sort = useTableSort<'time' | 'calls'>('time', 'desc', 'stmt');
+        const [params] = useSearchParams();
+        return { ...sort, search: params.toString() };
+      },
+      { wrapper }
+    );
+    act(() => result.current.toggleSort('calls'));
+    expect(result.current.sortField).toBe('calls');
+    expect(result.current.sortDir).toBe('desc');
+    expect(result.current.search).toBe('stmtSort=calls');
+
+    act(() => result.current.toggleSort('calls'));
+    expect(result.current.sortField).toBe('calls');
+    expect(result.current.sortDir).toBe('asc');
+
+    act(() => result.current.toggleSort('time'));
+    expect(result.current.sortField).toBe('time');
+    expect(result.current.sortDir).toBe('desc');
+    expect(result.current.search).toBe('');
   });
 
   it('comparator sorts numbers correctly', () => {
