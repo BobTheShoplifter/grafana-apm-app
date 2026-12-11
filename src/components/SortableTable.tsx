@@ -83,9 +83,11 @@ interface SortHeaderProps<F extends string> {
   sortField: F;
   sortDir: 'asc' | 'desc';
   onSort: (f: F) => void;
+  /** What the column counts, shown on hover. */
+  title?: string;
 }
 
-export function SortHeader<F extends string>({ field, label, sortField, sortDir, onSort }: SortHeaderProps<F>) {
+export function SortHeader<F extends string>({ field, label, sortField, sortDir, onSort, title }: SortHeaderProps<F>) {
   const styles = useStyles2(getTableStyles);
   const active = sortField === field;
   // aria-sort must live on the columnheader cell; the click target is a real
@@ -98,7 +100,7 @@ export function SortHeader<F extends string>({ field, label, sortField, sortDir,
       : 'descending'
     : 'none';
   return (
-    <th scope="col" aria-sort={ariaSort} className={styles.sortableHeaderCell}>
+    <th scope="col" aria-sort={ariaSort} className={styles.sortableHeaderCell} title={title}>
       <button type="button" className={styles.sortableHeaderButton} onClick={() => onSort(field)}>
         {label} {active && <Icon name={sortDir === 'asc' ? 'arrow-up' : 'arrow-down'} size="sm" />}
       </button>

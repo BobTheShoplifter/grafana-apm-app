@@ -36,6 +36,7 @@ import {
   queuePagePath,
   sortRow,
   systemLabel,
+  traceSampleNote,
   visibleQueueRows,
 } from './queues/queueModel';
 
@@ -112,23 +113,10 @@ function Queues() {
     appNavigate(`services/${encodeURIComponent(s.namespace || '_')}/${encodeURIComponent(s.service)}`);
 
   const scopeNote = brokerScopeNote(list.data?.brokerScope ?? '', envFilter);
-  const linksNote = (() => {
-    const l = linksData;
-    if (!tracesUid) {
-      return 'No traces datasource: time in queue and the producers of RabbitMQ queues are not shown.';
-    }
-    if (!l) {
-      return null;
-    }
-    if (l.mode !== 'traces') {
-      return `Time in queue: ${l.note ?? 'no trace sample'}.`;
-    }
-    const part = l.from > fromMs + 60_000 ? ' in the last 24 hours of the window' : '';
-    return `Time in queue and the producers of RabbitMQ queues come from ${l.pairs} producer/consumer pairs in ${l.traces} sampled traces${part}.`;
-  })();
+  const linksNote = traceSampleNote(linksData, { tracesConfigured: !!tracesUid, rows, windowFromMs: fromMs });
 
-  const header = (field: QueueSortField, label: string) => (
-    <SortHeader field={field} label={label} sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
+  const header = (field: QueueSortField, label: string, title?: string) => (
+    <SortHeader field={field} label={label} title={title} sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
   );
 
   return (
@@ -220,7 +208,11 @@ function Queues() {
                   {header('name', 'Queue')}
                   <th scope="col">Producers → consumers</th>
                   {header('publishRate', 'Published')}
-                  {header('processRate', 'Processed')}
+                  {header(
+                    'processRate',
+                    'Processed',
+                    'Messages consumed per second, summed over the consumer services: a topic two consumer groups read counts each message once per group.'
+                  )}
                   {header('processErrorRate', 'Errors')}
                   {header('processP95Ms', 'Process p95')}
                   {header('timeInQueueMs', 'Time in queue')}

@@ -216,6 +216,35 @@ describe('Queues', () => {
     expect(screen.getByText(/12 producer\/consumer pairs in 12 sampled traces/)).toBeInTheDocument();
   });
 
+  it('says why time in queue is empty instead of counting 0 pairs in 0 traces', async () => {
+    mockGetQueues.mockImplementationOnce(() =>
+      Promise.resolve({
+        ...mockList,
+        queues: [row({ system: 'kafka', name: 'orders', publishRate: 1, published: 60 })],
+      })
+    );
+    renderQueues();
+    await screen.findByTestId('queues-table');
+    await waitFor(() => expect(mockGetQueueLinks).toHaveBeenCalled());
+    mockResolveLinks({ ...mockLinks, traces: 0, pairs: 0, patches: [] });
+    expect(
+      await screen.findByText(
+        'Time in queue is not shown: no producer/consumer pair in the sampled traces (the trace context may not travel with the messages).'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/0 producer\/consumer pairs/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/RabbitMQ/)).not.toBeInTheDocument();
+  });
+
+  it('explains what Processed sums', async () => {
+    renderQueues();
+    await screen.findByTestId('queues-table');
+    expect(screen.getByRole('columnheader', { name: /Processed/ })).toHaveAttribute(
+      'title',
+      expect.stringContaining('summed over the consumer services')
+    );
+  });
+
   it('shows the exchange when the trace sample has nothing', async () => {
     renderQueues();
     await screen.findByTestId('queues-table');

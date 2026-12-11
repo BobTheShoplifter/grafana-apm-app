@@ -11,8 +11,10 @@ import {
   needsAttention,
   queuePageParams,
   queuePagePath,
+  queueTraceSampleNote,
   sortRow,
   systemLabel,
+  traceSampleNote,
   visibleQueueRows,
 } from './queueModel';
 
@@ -201,5 +203,75 @@ describe('search and notes', () => {
     expect(brokerScopeNote('unscoped', 'prod')).toContain('queueBrokerSelectors');
     expect(brokerScopeNote('unscoped', '')).toBeNull();
     expect(brokerScopeNote('environment', 'prod')).toBeNull();
+  });
+});
+
+describe('trace sample notes', () => {
+  const kafkaOnly = [{ system: 'kafka' }];
+  const withRabbit = [{ system: 'kafka' }, { system: 'rabbitmq' }];
+  const sample = (pairs: number, traces: number, from = 0): QueueLinksResponse => ({
+    mode: 'traces',
+    from,
+    to: from + 3_600_000,
+    pairs,
+    traces,
+    patches: [],
+  });
+
+  it('never counts an empty sample as if it were information', () => {
+    const note = traceSampleNote(sample(0, 0), { tracesConfigured: true, rows: kafkaOnly, windowFromMs: 0 });
+    expect(note).not.toMatch(/\b0 /);
+    expect(note).toBe(
+      'Time in queue is not shown: no producer/consumer pair in the sampled traces (the trace context may not travel with the messages).'
+    );
+    expect(traceSampleNote(sample(0, 0), { tracesConfigured: true, rows: withRabbit, windowFromMs: 0 })).toMatch(
+      /^Time in queue and the producers of RabbitMQ queues are not shown: no producer\/consumer pair/
+    );
+  });
+
+  it('names RabbitMQ only when the list has a RabbitMQ queue', () => {
+    expect(traceSampleNote(sample(12, 9), { tracesConfigured: true, rows: kafkaOnly, windowFromMs: 0 })).toBe(
+      'Time in queue comes from 12 producer/consumer pairs in 9 sampled traces.'
+    );
+    expect(traceSampleNote(sample(1, 1), { tracesConfigured: true, rows: withRabbit, windowFromMs: 0 })).toBe(
+      'Time in queue and the producers of RabbitMQ queues come from 1 producer/consumer pair in 1 sampled trace.'
+    );
+    expect(traceSampleNote(null, { tracesConfigured: false, rows: kafkaOnly, windowFromMs: 0 })).toBe(
+      'No traces datasource: time in queue is not shown.'
+    );
+    expect(traceSampleNote(null, { tracesConfigured: false, rows: withRabbit, windowFromMs: 0 })).toBe(
+      'No traces datasource: time in queue and the producers of RabbitMQ queues are not shown.'
+    );
+  });
+
+  it('says nothing while the sample loads or when there is no queue', () => {
+    expect(traceSampleNote(null, { tracesConfigured: true, rows: kafkaOnly, windowFromMs: 0 })).toBeNull();
+    expect(traceSampleNote(sample(0, 0), { tracesConfigured: true, rows: [], windowFromMs: 0 })).toBeNull();
+    expect(traceSampleNote(null, { tracesConfigured: false, rows: [], windowFromMs: 0 })).toBeNull();
+  });
+
+  it('keeps the unavailable reason and the narrowed window', () => {
+    expect(
+      traceSampleNote(
+        { ...sample(0, 0), mode: 'unavailable', note: 'Tempo did not answer' },
+        { tracesConfigured: true, rows: kafkaOnly, windowFromMs: 0 }
+      )
+    ).toBe('Time in queue: Tempo did not answer.');
+    expect(
+      traceSampleNote(sample(3, 2, 7 * 86_400_000), { tracesConfigured: true, rows: kafkaOnly, windowFromMs: 0 })
+    ).toBe(
+      'Time in queue comes from 3 producer/consumer pairs in 2 sampled traces in the last 24 hours of the window.'
+    );
+  });
+
+  it("words a queue page's sample the same way", () => {
+    const window = 'Dec 11 03:13 to Dec 11 04:01';
+    expect(queueTraceSampleNote({ mode: 'traces', pairs: 0, traces: 0, from: 1 }, window)).toBe(
+      'Time in queue and trace-based links are not shown: no producer/consumer pair in the sampled traces, Dec 11 03:13 to Dec 11 04:01 (the trace context may not travel with the messages).'
+    );
+    expect(queueTraceSampleNote({ mode: 'traces', pairs: 40, traces: 31, from: 1 }, window)).toBe(
+      'Time in queue and trace-based links from 40 producer/consumer pairs in 31 sampled traces, Dec 11 03:13 to Dec 11 04:01.'
+    );
+    expect(queueTraceSampleNote({ mode: 'unavailable', pairs: 0, traces: 0 }, window)).toBeNull();
   });
 });

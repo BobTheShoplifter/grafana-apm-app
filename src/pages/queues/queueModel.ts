@@ -281,3 +281,57 @@ export function brokerScopeNote(scope: string, environment: string): string | nu
   }
   return null;
 }
+
+function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * The line under the list on what the trace sample gave it: the time in queue of every queue,
+ * and the producers of RabbitMQ queues (only traces tie an exchange to the queues it feeds).
+ * RabbitMQ is named only when the list has a RabbitMQ queue, and a sample without a single
+ * producer/consumer pair says why the column is empty instead of counting zeros. Null while the
+ * sample loads and when there is no queue to explain. Pure.
+ */
+export function traceSampleNote(
+  links: QueueLinksResponse | null,
+  opts: { tracesConfigured: boolean; rows: Array<{ system: string }>; windowFromMs: number }
+): string | null {
+  if (opts.rows.length === 0) {
+    return null;
+  }
+  const rabbitmq = opts.rows.some((r) => r.system === 'rabbitmq');
+  // "time in queue is" / "time in queue and the producers of RabbitMQ queues are"
+  const also = rabbitmq ? ' and the producers of RabbitMQ queues' : '';
+  if (!opts.tracesConfigured) {
+    return `No traces datasource: time in queue${also} ${rabbitmq ? 'are' : 'is'} not shown.`;
+  }
+  if (!links) {
+    return null;
+  }
+  if (links.mode !== 'traces') {
+    return `Time in queue: ${links.note ?? 'no trace sample'}.`;
+  }
+  const part = links.from > opts.windowFromMs + 60_000 ? ' in the last 24 hours of the window' : '';
+  if (links.pairs === 0) {
+    return `Time in queue${also} ${rabbitmq ? 'are' : 'is'} not shown: no producer/consumer pair in the sampled traces${part} (the trace context may not travel with the messages).`;
+  }
+  return `Time in queue${also} ${rabbitmq ? 'come' : 'comes'} from ${counted(links.pairs, 'producer/consumer pair')} in ${counted(links.traces, 'sampled trace')}${part}.`;
+}
+
+/**
+ * The line at the foot of a queue's page on its trace sample, from and to formatted by the
+ * caller; null without a sample. A sample without a single pair says so. Pure.
+ */
+export function queueTraceSampleNote(
+  traces: { mode: string; pairs: number; traces: number; from?: number },
+  window: string
+): string | null {
+  if (traces.mode !== 'traces' || !traces.from) {
+    return null;
+  }
+  if (traces.pairs === 0) {
+    return `Time in queue and trace-based links are not shown: no producer/consumer pair in the sampled traces, ${window} (the trace context may not travel with the messages).`;
+  }
+  return `Time in queue and trace-based links from ${counted(traces.pairs, 'producer/consumer pair')} in ${counted(traces.traces, 'sampled trace')}, ${window}.`;
+}

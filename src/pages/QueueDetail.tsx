@@ -40,6 +40,7 @@ import {
   formatPerSecond,
   queuePageParams,
   queuePagePath,
+  queueTraceSampleNote,
   roleLabel,
   systemLabel,
 } from './queues/queueModel';
@@ -74,7 +75,9 @@ function QueueDetail() {
   const q = d?.queue;
 
   const sampleNote =
-    d?.traces.mode === 'traces' ? `${d.traces.pairs} messages from ${d.traces.traces} sampled traces.` : undefined;
+    d?.traces.mode === 'traces' && d.traces.pairs > 0
+      ? `${d.traces.pairs} messages from ${d.traces.traces} sampled traces.`
+      : undefined;
   const sceneInput: QueueSceneInput | undefined = d
     ? { timeline: d.timeline, from, to, loading: detail.stale, sampleNote }
     : undefined;
@@ -158,7 +161,11 @@ function QueueDetail() {
                       : 'No producer known'
                 }
               />
-              <Stat label="Processed" value={formatPerSecond(q.processRate)} hint="Consumer spans (every message)" />
+              <Stat
+                label="Processed"
+                value={formatPerSecond(q.processRate)}
+                hint="Consumer spans (every message), summed over the consumer services: a topic two consumer groups read counts each message once per group"
+              />
               <Stat
                 label="Failed"
                 value={q.processed > 0 ? `${q.processErrorRate.toFixed(q.processErrorRate < 1 ? 2 : 1)}%` : '–'}
@@ -402,9 +409,12 @@ function QueueDetail() {
                 )}
               </Section>
             )}
-            {d.traces.mode === 'traces' && d.traces.from ? (
+            {d.traces.from ? (
               <PageNote
-                text={`Time in queue and trace-based links from ${d.traces.pairs} producer/consumer pairs in ${d.traces.traces} sampled traces, ${dateTimeFormat(d.traces.from, { format: 'MMM DD HH:mm' })} to ${dateTimeFormat(d.traces.to ?? toMs, { format: 'MMM DD HH:mm' })}.`}
+                text={queueTraceSampleNote(
+                  d.traces,
+                  `${dateTimeFormat(d.traces.from, { format: 'MMM DD HH:mm' })} to ${dateTimeFormat(d.traces.to ?? toMs, { format: 'MMM DD HH:mm' })}`
+                )}
               />
             ) : null}
           </>
