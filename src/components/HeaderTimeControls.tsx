@@ -26,9 +26,36 @@ function rawToUrlValue(v: DateTime | string): string {
   return isDateTime(v) ? v.toISOString() : v;
 }
 
-export function HeaderTimeControls() {
+interface HeaderTimeControlsProps {
+  /**
+   * Called on every auto-refresh tick. Defaults to re-resolving a relative range (every
+   * fetch on the shared from/to then refetches); a page with data that is not scoped to the
+   * window (current alert state), or that refetches an absolute window too, passes its own.
+   */
+  onRefresh?: () => void;
+}
+
+export function HeaderTimeControls({ onRefresh }: HeaderTimeControlsProps = {}) {
   const styles = useStyles2(getStyles);
-  const { from, to, fromMs, toMs, refresh } = useTimeRange();
+  const { refresh } = useTimeRange();
+
+  // One row of its own: the picker is a block-level flex group, so beside it in a plain block
+  // (the detail pages' right-hand header slot) the refresh control dropped below it.
+  return (
+    <div className={styles.row} data-testid="header-time-controls">
+      <HeaderTimePicker />
+      <RefreshControl onRefresh={onRefresh ?? refresh} />
+    </div>
+  );
+}
+
+/**
+ * The shared time picker without the refresh control, for a page that keeps its own refresh:
+ * the status boards, whose `refresh` param is an interval in milliseconds with a rotation
+ * beside it (RefreshControl's `refresh` is a label such as "30s").
+ */
+export function HeaderTimePicker() {
+  const { from, to, fromMs, toMs } = useTimeRange();
   const setParams = useUrlParams();
 
   // Re-resolve on every fromMs/toMs change so a refresh tick keeps the picker's
@@ -74,20 +101,15 @@ export function HeaderTimeControls() {
   // viewer's browser zone. Accept the callback to satisfy the API, no-op it.
   const onChangeTimeZone = useCallback((_tz: TimeZone) => {}, []);
 
-  // One row of its own: the picker is a block-level flex group, so beside it in a plain block
-  // (the detail pages' right-hand header slot) the refresh control dropped below it.
   return (
-    <div className={styles.row} data-testid="header-time-controls">
-      <TimeRangePicker
-        value={value}
-        onChange={onChange}
-        onChangeTimeZone={onChangeTimeZone}
-        onMoveBackward={onMoveBackward}
-        onMoveForward={onMoveForward}
-        onZoom={onZoom}
-      />
-      <RefreshControl onRefresh={refresh} />
-    </div>
+    <TimeRangePicker
+      value={value}
+      onChange={onChange}
+      onChangeTimeZone={onChangeTimeZone}
+      onMoveBackward={onMoveBackward}
+      onMoveForward={onMoveForward}
+      onZoom={onZoom}
+    />
   );
 }
 

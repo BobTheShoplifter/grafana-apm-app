@@ -6,13 +6,13 @@ import { GrafanaTheme2, PageLayoutType } from '@grafana/data';
 import { css } from '@emotion/css';
 import { getServices, ServiceSummary } from '../api/client';
 import { useTimeRange } from '../utils/timeRange';
-import { QUICK_TIME_RANGES } from '../utils/timeRangeOptions';
 import { useAppNavigate, sanitizeParam } from '../utils/navigation';
 import { extractEnvironmentOptions } from '../utils/options';
 import { useFetch } from '../utils/useFetch';
 import { getServiceHealth, healthSeverity } from '../utils/health';
 import { useAutoRefresh, REFRESH_INTERVALS } from '../utils/useInterval';
 import { StatusCard, CardStatus, CardSize, CARD_DIMENSIONS } from '../components/StatusCard';
+import { HeaderTimePicker } from '../components/HeaderTimeControls';
 import { PageHeader } from '../components/PageHeader';
 import { DataState } from '../components/DataState';
 import { useUrlNumber } from '../utils/useUrlState';
@@ -70,7 +70,7 @@ function StatusBoard() {
   const styles = useStyles2(getStyles);
   const envParam = sanitizeParam(searchParams.get('environment') ?? '');
   const envFilters = useMemo(() => (envParam ? envParam.split(',').filter(Boolean) : []), [envParam]);
-  const { from, fromMs, toMs, setTimeRange, refresh: refreshTimeRange } = useTimeRange();
+  const { from, fromMs, toMs, refresh: refreshTimeRange } = useTimeRange();
 
   // Card size from URL (validated)
   const rawSize = searchParams.get('size') ?? 'sm';
@@ -382,12 +382,8 @@ function StatusBoard() {
                 value={cardSize}
                 onChange={(v) => setCardSize(v)}
               />
-              <Combobox
-                options={QUICK_TIME_RANGES}
-                value={from}
-                onChange={(v) => setTimeRange(v?.value ?? 'now-1h', 'now')}
-                width={18}
-              />
+              {/* The shared window; the board keeps its own refresh interval and rotation. */}
+              <HeaderTimePicker />
               <Combobox
                 options={refreshOptions}
                 value={String(refreshInterval)}

@@ -126,6 +126,18 @@ describe('JobsInventory', () => {
     expect(screen.getAllByRole('img', { name: 'Healthy' }).length).toBeGreaterThan(0);
   });
 
+  it('shows an absolute window from the URL in the shared time picker, not as a raw ISO value', async () => {
+    renderJobs('/jobs?from=2026-12-11T03:13:00.000Z&to=2026-12-11T04:01:45.000Z');
+    await screen.findByText('nightly-sync');
+    expect(screen.getByTestId('header-time-controls')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-11 03:13:00 to 2026-12-11 04:01:45')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/2026-12-11T03:13/)).not.toBeInTheDocument();
+    expect(getJobsMock).toHaveBeenLastCalledWith(
+      Date.parse('2026-12-11T03:13:00.000Z'),
+      Date.parse('2026-12-11T04:01:45.000Z')
+    );
+  });
+
   it('labels the filter input and names the table', async () => {
     renderJobs();
     await screen.findByText('nightly-sync');

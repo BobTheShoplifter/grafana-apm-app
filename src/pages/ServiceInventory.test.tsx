@@ -152,6 +152,20 @@ describe('ServiceInventory — Time range', () => {
     }
   });
 
+  // The inventory keeps its own window on purpose (a fleet-wide query, #202): an absolute
+  // window another page set never reaches its picker as a raw ISO value.
+  it('opens on the last 5 minutes when the URL carries an absolute window', async () => {
+    renderInventory('/services?from=2026-12-11T03:13:00.000Z&to=2026-12-11T04:01:45.000Z');
+    await screen.findByText('my-api');
+    await waitFor(() => expect(getServices).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByDisplayValue('Last 5 minutes')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/2026-12-11T03:13/)).not.toBeInTheDocument();
+    for (const [from, to] of jest.mocked(getServices).mock.calls) {
+      expect(to - from).toBe(5 * 60 * 1000);
+    }
+  });
+
   it('keeps the range picker available when the initial window has no services', async () => {
     jest.mocked(getServices).mockResolvedValueOnce([]);
     renderInventory();

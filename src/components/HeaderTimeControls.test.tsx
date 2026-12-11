@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { HeaderTimeControls } from './HeaderTimeControls';
+import { HeaderTimeControls, HeaderTimePicker } from './HeaderTimeControls';
 
 let currentSearch = '';
 function SearchSpy() {
@@ -43,5 +43,39 @@ describe('HeaderTimeControls', () => {
     await waitFor(() => expect(currentSearch).toContain(encodeURIComponent('2026-07-04T09:00:00.000Z')));
     expect(currentSearch).toContain(encodeURIComponent('2026-07-04T10:00:00.000Z'));
     expect(currentSearch).not.toContain('now');
+  });
+
+  it("calls the page's own refresh on each tick when it passes one", () => {
+    jest.useFakeTimers();
+    try {
+      const onRefresh = jest.fn();
+      render(
+        <MemoryRouter
+          initialEntries={['/?from=2026-07-04T10:00:00.000Z&to=2026-07-04T11:00:00.000Z&refresh=30s']}
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <HeaderTimeControls onRefresh={onRefresh} />
+        </MemoryRouter>
+      );
+      act(() => {
+        jest.advanceTimersByTime(30_000);
+      });
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('the picker alone shows the window without a refresh control', () => {
+    render(
+      <MemoryRouter
+        initialEntries={['/?from=2026-07-04T10:00:00.000Z&to=2026-07-04T11:00:00.000Z']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <HeaderTimePicker />
+      </MemoryRouter>
+    );
+    expect(screen.getByText('2026-07-04 10:00:00 to 2026-07-04 11:00:00')).toBeInTheDocument();
+    expect(screen.queryByTestId('refresh-control')).not.toBeInTheDocument();
   });
 });
