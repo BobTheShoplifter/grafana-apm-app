@@ -286,11 +286,15 @@ func (q *queueAcc) countProcessed() {
 // processingOperations picks, for each consumer service (service and namespace), the operation
 // whose spans count its messages: a process or deliver span, which messaging instrumentations
 // record once per message, before a receive span, which can cover a batch, before any other
-// span; the busiest of equals. It returns their keys, sorted. Pure.
+// span; the busiest of equals. An operation without spans in the window counts nothing and is
+// passed over. It returns their keys, sorted. Pure.
 func processingOperations(consumers map[string]*QueueService) []string {
 	best := map[string]string{}
 	for k, sv := range consumers {
-		svc := sv.Service + "\x00" + sv.Namespace
+		if sv.Count <= 0 {
+			continue
+		}
+		svc :=sv.Service + "\x00" + sv.Namespace
 		if cur, ok := best[svc]; !ok || betterProcessingOperation(sv, consumers[cur]) {
 			best[svc] = k
 		}

@@ -813,6 +813,8 @@ func TestProcessingOperations(t *testing.T) {
 		svc("audit", "payments settle", 30), svc("audit", "payments receive", 30),
 		// No operation word: the busiest.
 		svc("legacy", "handle payment", 5), svc("legacy", "payment handler", 25),
+		// A process operation without spans in the window counts nothing.
+		svc("idle", "payments process", 0), svc("idle", "payments receive", 7),
 	} {
 		set[serviceKey(sv.Service, sv.Namespace, sv.Operation)] = sv
 	}
@@ -820,7 +822,7 @@ func TestProcessingOperations(t *testing.T) {
 	for _, k := range processingOperations(set) {
 		got = append(got, set[k].Service+": "+set[k].Operation)
 	}
-	want := []string{"audit: payments receive", "ledger: payments process", "legacy: payment handler"}
+	want := []string{"audit: payments receive", "idle: payments receive", "ledger: payments process", "legacy: payment handler"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("processingOperations = %v, want %v", got, want)
 	}
