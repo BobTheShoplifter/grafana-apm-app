@@ -59,5 +59,6 @@ apm-client/
 nais-doc/
 # Showcase stack: the optional AI key and screenshots
 showcase.env
+.env
 showcase-shots/
 __pycache__/

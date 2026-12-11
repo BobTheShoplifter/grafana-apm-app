@@ -30,7 +30,7 @@ docker compose -p apm-showcase -f docker-compose.demo.yaml -f docker-compose.sho
 Open <http://localhost:3400> (anonymous admin; `SHOWCASE_PORT` changes the port). Give it an
 hour: charts fill from the moment the stack starts.
 
-**AI investigation:** put `ANTHROPIC_API_KEY=...` in `showcase.env` (gitignored) before
+**AI investigation:** put `ANTHROPIC_API_KEY=...` in `showcase.env` or `.env` (both gitignored) before
 `up`, or `up -d grafana` again after adding it.
 
 ## The incident

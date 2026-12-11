@@ -37,8 +37,11 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
     env_file:
-      # Optional: ANTHROPIC_API_KEY=... turns on the AI investigation. Gitignored.
+      # Optional: ANTHROPIC_API_KEY=... turns on the AI investigation, from either file (both
+      # gitignored).
       - path: ./showcase.env
+        required: false
+      - path: ./.env
         required: false
     volumes:
       - ./dist:/var/lib/grafana/plugins/nais-apm-app:ro
