@@ -93,7 +93,9 @@ type DBServerRow struct {
 	// Kind is the database (mysql, redis, postgres); Source the exporter it is read from.
 	Kind   string `json:"kind"`
 	Source string `json:"source,omitempty"`
-	Name   string `json:"name"`
+	// Name is the server's title: the database's address when its exporter says it, else the
+	// exporter's job or the CloudNativePG cluster (serverTitles). Not the id's name part.
+	Name string `json:"name"`
 	// Namespace is the exporter's (or the CloudNativePG cluster's) Kubernetes namespace.
 	Namespace string `json:"namespace,omitempty"`
 	// Scope is the Kubernetes cluster (or other topology label) its series carry.
@@ -148,8 +150,15 @@ func (r DatabasesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // dbServer is one database server: the exporter targets that report it.
 type dbServer struct {
+	// name is the id's name part (serverIDs), kept as it was so ids stay stable; title is what
+	// the pages show (serverTitles).
 	id, kind, name, namespace string
+	title                     string
 	scopeLabel, scope         string
+	// fallbackTitle is the title when the series name no database address; addrs are the
+	// addresses they do name (targetAddresses).
+	fallbackTitle string
+	addrs         []string
 	// target is the server as one exporter target, for the tie rules (tieHosts) and per-server
 	// queries (its selector covers every member).
 	target  dbTarget
@@ -353,21 +362,28 @@ func discoverServers(targets []dbTarget) dbFleet {
 		}
 		s := group(key, func() *dbServer {
 			sl, sv := scopeOf(t.labels)
-			name := shortJob(t.labels["job"])
-			if name == "" {
-				name = t.kind
+			job := shortJob(t.labels["job"])
+			if job == "" {
+				job = t.kind
 			}
+			name, title := job, job
 			if split {
 				name += " " + instance
+				title = splitTitle(t.kind, job, instance, pod != "")
 			}
-			return &dbServer{kind: t.kind, name: name, namespace: t.labels["namespace"], scopeLabel: sl, scope: sv, discriminator: disc,
-				target: dbTarget{kind: t.kind, labels: base, name: name}}
+			return &dbServer{kind: t.kind, name: name, fallbackTitle: title, namespace: t.labels["namespace"], scopeLabel: sl, scope: sv,
+				discriminator: disc, target: dbTarget{kind: t.kind, labels: base, name: name}}
 		})
 		m := s.member(memberName)
 		if !containsString(m.instances, instance) {
 			m.instances = append(m.instances, instance)
 		}
 		s.target.raw = append(s.target.raw, t.raw...)
+		for _, a := range targetAddresses(t) {
+			if !containsString(s.addrs, a) {
+				s.addrs = append(s.addrs, a)
+			}
+		}
 		k := fleetSeriesKey(t.kind, t.labels)
 		f.byKey[k], f.memberOf[k] = s, memberName
 	}
@@ -377,6 +393,7 @@ func discoverServers(targets []dbTarget) dbFleet {
 		f.servers = append(f.servers, s)
 	}
 	serverIDs(f.servers)
+	serverTitles(f.servers)
 	return f
 }
 
@@ -384,8 +401,8 @@ func discoverServers(targets []dbTarget) dbFleet {
 func addPostgresTarget(f dbFleet, t *dbTarget, group func(string, func() *dbServer) *dbServer) {
 	s := group("postgres\x00"+t.labels["namespace"]+"\x00"+t.labels["cluster_name"]+"\x00"+topoKey(t.labels), func() *dbServer {
 		sl, sv := scopeOf(t.labels)
-		return &dbServer{kind: "postgres", name: t.labels["cluster_name"], namespace: t.labels["namespace"], scopeLabel: sl, scope: sv,
-			target: *t, ambiguous: t.ambiguous}
+		return &dbServer{kind: "postgres", name: t.labels["cluster_name"], fallbackTitle: t.labels["cluster_name"], namespace: t.labels["namespace"],
+			scopeLabel: sl, scope: sv, target: *t, ambiguous: t.ambiguous}
 	})
 	for _, r := range t.raw {
 		pod := r["pod"]
@@ -461,6 +478,136 @@ func serverIDs(servers []*dbServer) {
 		used[id] = true
 		s.id = id
 	}
+}
+
+// serverTitles names each server for the pages: the database's address when its exporter's
+// series name one place (targetAddresses), else its fallback title (the exporter's job, a
+// multi-target exporter's target, or the CloudNativePG cluster). Servers of a kind in one
+// place (topology and namespace) that would share a title keep their id's name instead, with
+// the discriminator when that is shared too. Ids do not change with titles. Pure.
+func serverTitles(servers []*dbServer) {
+	place := func(s *dbServer, title string) string {
+		return dbEngine(s.kind) + "\x00" + s.scope + "\x00" + s.namespace + "\x00" + strings.ToLower(title)
+	}
+	titles, names := map[string]int{}, map[string]int{}
+	for _, s := range servers {
+		s.title = firstNonEmpty(oneAddress(s.addrs), s.fallbackTitle, s.name)
+		titles[place(s, s.title)]++
+		names[place(s, s.name)]++
+	}
+	for _, s := range servers {
+		if titles[place(s, s.title)] < 2 {
+			continue
+		}
+		s.title = s.name
+		if names[place(s, s.name)] > 1 && s.discriminator != "" {
+			s.title += " " + s.discriminator
+		}
+	}
+}
+
+// splitTitle is the title of a server that is one exporter target. A multi-target exporter's
+// target (one of several on a pod, or a database URL) is the database's address. A target at
+// the exporter's own address (on its port, or on a host named like its job) names nothing but
+// the exporter, so the job alone. Otherwise the labels cannot tell which it is: the job and
+// the address. Pure.
+func splitTitle(kind, job, instance string, multiTarget bool) string {
+	if a := dbAddress(instance); a != "" && (multiTarget || strings.Contains(instance, "://")) {
+		return a
+	}
+	host, port := splitAddress(instance)
+	if (port != "" && port == dbExporterPorts[kind]) || strings.EqualFold(host, job) {
+		return job
+	}
+	return job + " " + instance
+}
+
+// isDBAddressLabel: a scrape label that holds the database's address by its name: address (a
+// relabel copying the target's address into it, docs/configuration.md), addr, or one ending in
+// _address or _addr (db_address). Pure.
+func isDBAddressLabel(l string) bool {
+	return l == "address" || l == "addr" || strings.HasSuffix(l, "_address") || strings.HasSuffix(l, "_addr")
+}
+
+// targetAddresses are the database addresses a target's series name: its address labels and
+// postgres_exporter's server (pg_static). An address on the exporter's own port is the
+// exporter's (a relabel that copied the scrape address), not the database's. Pure.
+func targetAddresses(t *dbTarget) []string {
+	var out []string
+	add := func(v string) {
+		a := dbAddress(v)
+		if a == "" || containsString(out, a) {
+			return
+		}
+		if _, port := splitAddress(a); port != "" && port == dbExporterPorts[t.kind] {
+			return
+		}
+		out = append(out, a)
+	}
+	for _, r := range t.raw {
+		for l, v := range r {
+			if isDBAddressLabel(l) {
+				add(v)
+			}
+		}
+	}
+	for _, v := range t.serverAddrs {
+		add(v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dbAddress is a label value as a database's address: host and port, without a scheme,
+// credentials, path or query. "" when it names no place but the exporter's own (loopback, a
+// Unix socket) or nothing. Pure.
+func dbAddress(v string) string {
+	v = strings.TrimSpace(v)
+	if i := strings.Index(v, "://"); i >= 0 {
+		v = v[i+3:]
+	}
+	if i := strings.LastIndex(v, "@"); i >= 0 {
+		v = v[i+1:]
+	}
+	if i := strings.IndexAny(v, "/?"); i >= 0 {
+		v = v[:i]
+	}
+	host, _ := splitAddress(v)
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return ""
+	}
+	return v
+}
+
+// splitAddress is an address's host and port ("" without one). Pure.
+func splitAddress(a string) (host, port string) {
+	if h, p, err := net.SplitHostPort(a); err == nil {
+		return h, p
+	}
+	return strings.Trim(a, "[]"), ""
+}
+
+// oneAddress is the address when addrs name one place, spelled with its port when one of them
+// has it; "" when none, or several (members at different addresses, a database that moved in
+// the window). Pure.
+func oneAddress(addrs []string) string {
+	best, host, port := "", "", ""
+	for _, a := range addrs {
+		h, p := splitAddress(a)
+		if (host != "" && !strings.EqualFold(h, host)) || (port != "" && p != "" && p != port) {
+			return ""
+		}
+		host = h
+		if p != "" && port == "" {
+			port, best = p, a
+		} else if best == "" {
+			best = a
+		}
+	}
+	return best
 }
 
 // serverIDOfTarget is the id of the server a service tab's tied target (one exporter target)
@@ -1268,7 +1415,7 @@ func buildFleetRows(snap dbFleetSnapshot, env string) ([]DBServerRow, int) {
 // fleetRow is one server's row.
 func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64) DBServerRow {
 	engine := dbEngine(s.kind)
-	row := DBServerRow{ID: s.id, Kind: engine, Source: dbSources[s.kind], Name: s.name, Namespace: s.namespace, Scope: s.scope,
+	row := DBServerRow{ID: s.id, Kind: engine, Source: dbSources[s.kind], Name: firstNonEmpty(s.title, s.name), Namespace: s.namespace, Scope: s.scope,
 		Environment: snap.envs.envOf(s.scopeLabel, s.scope), Members: []DBMember{}, States: []DBState{}, Stats: []ServerStat{},
 		ThroughputUnit: dbThroughputUnits[engine], LatencyLabel: dbLatencyLabels[engine], ConnectionsLabel: dbConnectionLabels[engine],
 		ThroughputSeries: make([]*float64, len(snap.buckets))}

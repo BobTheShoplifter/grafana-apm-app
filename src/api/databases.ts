@@ -118,6 +118,8 @@ export interface DBHostTie {
   /** Where the callers run (Kubernetes cluster, and the namespace a short name resolves in). */
   scope?: string;
   serverId?: string;
+  /** The tied server's title, as the Databases page names it. */
+  serverName?: string;
   matchedBy?: string;
   reason?: string;
   services: DBServiceCall[];

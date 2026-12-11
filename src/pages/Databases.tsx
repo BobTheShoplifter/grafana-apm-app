@@ -194,7 +194,9 @@ function Databases() {
                     <td className={styles.serverCell}>
                       <div className={styles.serverName}>
                         <DepTypeIcon type={kindIcon(row.kind)} size={16} />
-                        <span title={row.id}>{row.name}</span>
+                        <span className={styles.serverNameText} title={`${row.name}\n${row.id}`}>
+                          {row.name}
+                        </span>
                       </div>
                       <div className={styles.meta}>
                         <span title={row.source ? `Read from ${row.source}` : undefined}>
@@ -319,8 +321,17 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-weight: ${theme.typography.fontWeightMedium};
     color: ${theme.colors.text.link};
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    & > :first-child {
+      flex-shrink: 0;
+    }
+  `,
+  // A flex item does not shrink below its text unless told to: without min-width the name was
+  // cut off at the cell's edge with no ellipsis.
+  serverNameText: css`
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   `,
   meta: css`
     display: flex;

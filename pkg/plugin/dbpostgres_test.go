@@ -27,6 +27,10 @@ func TestPostgresExporterServer(t *testing.T) {
 	if s.id != "postgres~east~monitoring~postgres-exporter" || s.name != "postgres-exporter" {
 		t.Errorf("id %q name %q", s.id, s.name)
 	}
+	// The pages name the database the exporter reads, from the address on its target.
+	if s.title != "private-orders-db.example.net" {
+		t.Errorf("title %q", s.title)
+	}
 	if len(s.members) != 1 || s.members[0].name != "postgres-exporter" {
 		t.Errorf("members %+v", s.members)
 	}

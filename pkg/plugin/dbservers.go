@@ -206,6 +206,9 @@ type dbTarget struct {
 	ambiguous bool
 	// upSelector selects a CloudNativePG cluster's cnpg_collector_* series (by address).
 	upSelector string
+	// serverAddrs are the addresses postgres_exporter reads its database at (pg_static's server
+	// label), for the server's title.
+	serverAddrs []string
 }
 
 // dbKind is the exporter family read for a db.system value, "" when none is.
@@ -536,7 +539,8 @@ func exporterTargetsQuery(window string) string {
 		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
 		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
 		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`+
-		` or label_replace(last_over_time(pg_up[%[1]s]), "apm_db", "`+kindPGExporter+`", "", "")`, window)
+		` or label_replace(last_over_time(pg_up[%[1]s]), "apm_db", "`+kindPGExporter+`", "", "")`+
+		` or label_replace(last_over_time(pg_static[%[1]s]), "apm_db", "pg_info", "", "")`, window)
 }
 
 var (
@@ -551,6 +555,7 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 	byKey := map[string]*dbTarget{}
 	var order []string
 	roles := map[string]string{}
+	pgServers := map[string][]string{}
 	type pgPod struct{ pod, instance string }
 	pgPods := map[string][]pgPod{}
 	for _, r := range res {
@@ -559,6 +564,12 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 		switch kind {
 		case "redis_info":
 			roles[m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = m["role"]
+			continue
+		case "pg_info":
+			k := m["job"] + "\x00" + m["instance"] + "\x00" + topoKey(m)
+			if v := m["server"]; v != "" && !containsString(pgServers[k], v) {
+				pgServers[k] = append(pgServers[k], v)
+			}
 			continue
 		case "mysql", "redis", kindPGExporter:
 			labels := map[string]string{}
@@ -614,6 +625,9 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 		t := byKey[k]
 		if t.kind == "redis" {
 			t.role = roles[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+		}
+		if t.kind == kindPGExporter {
+			t.serverAddrs = pgServers[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
 		}
 		if t.kind == "postgres" {
 			// Without a topology label, the same pod name on two instances may be same-named

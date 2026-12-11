@@ -175,6 +175,185 @@ func TestServerIDsCollide(t *testing.T) {
 	}
 }
 
+// Exporters outside Kubernetes (Docker Compose, a VM): no pod label, the instance is the
+// exporter's own address, the database's address is on the target (and in pg_static).
+var (
+	fxComposePG    = labelsOf("job", "postgres-exporter", "namespace", "demo", "cluster", "eu-1", "instance", "postgres-exporter:9187", "db_address", "orders-db:5432")
+	fxComposeRedis = labelsOf("job", "redis-exporter", "namespace", "demo", "cluster", "eu-1", "instance", "redis-exporter:9121", "db_address", "valkey-cart:6379")
+)
+
+// fleetOf discovers the servers of the given exporter series, by id.
+func fleetOf(res ...queries.PromResult) map[string]*dbServer {
+	byID := map[string]*dbServer{}
+	for _, s := range discoverServers(parseExporterTargets(res)).servers {
+		byID[s.id] = s
+	}
+	return byID
+}
+
+func tagged(kind string, m map[string]string, kv ...string) queries.PromResult {
+	return promRes("1", withLabels(withLabels(m, kv...), "apm_db", kind))
+}
+
+// A server's title names the database, not the exporter twice: the job and the exporter's own
+// address made "postgres-exporter postgres-exporter:9187". The ids stay what they were.
+func TestServerTitles(t *testing.T) { //nolint:gocyclo // one fixture, many independent assertions
+	if q := exporterTargetsQuery("3600s"); !strings.Contains(q, `last_over_time(pg_static[3600s]), "apm_db", "pg_info"`) {
+		t.Errorf("the targets query does not read postgres_exporter's server label: %s", q)
+	}
+	byID := fleetOf(
+		tagged(kindPGExporter, fxComposePG),
+		tagged("pg_info", fxComposePG, "server", "orders-db:5432", "short_version", "17.8.0"),
+		tagged("redis", fxComposeRedis),
+		tagged("redis_info", fxComposeRedis, "role", "master"),
+	)
+	if s := byID["postgres~eu-1~demo~postgres-exporter-postgres-exporter:9187"]; s == nil || s.title != "orders-db:5432" {
+		t.Errorf("postgres_exporter server: %+v (ids %v)", s, keysOf(byID))
+	}
+	if s := byID["redis~eu-1~demo~redis-exporter-redis-exporter:9121"]; s == nil || s.title != "valkey-cart:6379" {
+		t.Errorf("redis_exporter server: %+v", s)
+	}
+
+	// Without an address label the exporter's own address adds nothing: the job alone.
+	bare := func(m map[string]string) map[string]string {
+		out := withLabels(m)
+		delete(out, "db_address")
+		return out
+	}
+	byID = fleetOf(tagged(kindPGExporter, bare(fxComposePG)), tagged("redis", bare(fxComposeRedis)))
+	if s := byID["postgres~eu-1~demo~postgres-exporter-postgres-exporter:9187"]; s == nil || s.title != "postgres-exporter" {
+		t.Errorf("bare postgres_exporter: %+v", s)
+	}
+	if s := byID["redis~eu-1~demo~redis-exporter-redis-exporter:9121"]; s == nil || s.title != "redis-exporter" {
+		t.Errorf("bare redis_exporter: %+v", s)
+	}
+	// postgres_exporter's own server label is enough.
+	byID = fleetOf(tagged(kindPGExporter, bare(fxComposePG)), tagged("pg_info", bare(fxComposePG), "server", "orders-db:5432"))
+	if s := byID["postgres~eu-1~demo~postgres-exporter-postgres-exporter:9187"]; s == nil || s.title != "orders-db:5432" {
+		t.Errorf("pg_static server: %+v", s)
+	}
+	// A sidecar's loopback address names no other place; an address on the exporter's own
+	// port is the exporter's (a relabel that copied the scrape address).
+	byID = fleetOf(tagged(kindPGExporter, bare(fxComposePG)), tagged("pg_info", bare(fxComposePG), "server", "127.0.0.1:5432"),
+		tagged("redis", bare(fxComposeRedis), "address", "redis-exporter:9121"))
+	if s := byID["postgres~eu-1~demo~postgres-exporter-postgres-exporter:9187"]; s == nil || s.title != "postgres-exporter" {
+		t.Errorf("loopback server: %+v", s)
+	}
+	if s := byID["redis~eu-1~demo~redis-exporter-redis-exporter:9121"]; s == nil || s.title != "redis-exporter" {
+		t.Errorf("exporter address label: %+v", s)
+	}
+
+	// The Kubernetes fixture: a job's workload keeps the job, a multi-target exporter's targets
+	// are the databases' addresses, a pod-less target on the exporter's port its job.
+	byID = fleetOf(fleetTargetsFixture()...)
+	for id, want := range map[string]string{
+		"mysql~east~monitoring~mysql-exporter":                              "mysql-exporter",
+		"redis~east~shop~cache-redis":                                       "cache-redis",
+		"redis~east~monitoring~redis-probe-orders-cache.example.net:6379":   "orders-cache.example.net:6379",
+		"redis~east~monitoring~redis-probe-sessions-cache.example.net:6379": "sessions-cache.example.net:6379",
+		"redis~east~_~edge-redis-10.2.0.1:9121":                             "edge-redis",
+		"postgres~east~shop~orders-pg":                                      "orders-pg",
+		"postgres~_~old~legacy-pg":                                          "legacy-pg",
+	} {
+		if s := byID[id]; s == nil || s.title != want {
+			t.Errorf("%s: title %+v, want %q", id, s, want)
+		}
+	}
+
+	// Two pod-less exporters of one job that would share the title keep their old names.
+	byID = fleetOf(tagged("redis", fxEdgeRedis), tagged("redis", fxEdgeRedis, "instance", "10.2.0.2:9121"))
+	if a, b := byID["redis~east~_~edge-redis-10.2.0.1:9121"], byID["redis~east~_~edge-redis-10.2.0.2:9121"]; a == nil || b == nil ||
+		a.title != "edge-redis 10.2.0.1:9121" || b.title != "edge-redis 10.2.0.2:9121" {
+		t.Errorf("colliding titles: %+v %+v", a, b)
+	}
+	// Members at different addresses are no one place: the job.
+	byID = fleetOf(tagged("redis", fxRedis0, "address", "cache-0.cache:6379"), tagged("redis", fxRedis1, "address", "cache-1.cache:6379"))
+	if s := byID["redis~east~shop~cache-redis"]; s == nil || s.title != "cache-redis" {
+		t.Errorf("members at several addresses: %+v", s)
+	}
+}
+
+// A StatefulSet exporter pod keeps its name across restarts: over a long window it has several
+// addresses, one server with one title and the id of a short window.
+func TestServerTitleMovedPod(t *testing.T) {
+	hour := fleetOf(tagged("redis", fxRedis0Moved, "db_address", "cache-redis-ha:6379"))
+	month := fleetOf(tagged("redis", fxRedis0, "db_address", "cache-redis-ha:6379"), tagged("redis", fxRedis0Moved, "db_address", "cache-redis-ha:6379"))
+	if len(hour) != 1 || len(month) != 1 {
+		t.Fatalf("servers: 1h %v, 30d %v", keysOf(hour), keysOf(month))
+	}
+	h, m := hour["redis~east~shop~cache-redis"], month["redis~east~shop~cache-redis"]
+	if h == nil || m == nil || h.title != "cache-redis-ha:6379" || m.title != h.title {
+		t.Errorf("1h %+v, 30d %+v", h, m)
+	}
+	if m != nil && (len(m.members) != 1 || len(m.members[0].instances) != 2) {
+		t.Errorf("30d members: %+v", m.members)
+	}
+	// The database moved in the window: no one address, the job.
+	moved := fleetOf(tagged("redis", fxRedis0, "db_address", "cache-old:6379"), tagged("redis", fxRedis0Moved, "db_address", "cache-new:6379"))
+	if s := moved["redis~east~shop~cache-redis"]; s == nil || s.title != "cache-redis" {
+		t.Errorf("moved database: %+v", s)
+	}
+}
+
+func TestDBAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"valkey-cart":    "valkey-cart",
+		"orders-db:5432": "orders-db:5432",
+		"redis://:secret@cache.example.net:6379/0": "cache.example.net:6379",
+		"rediss://cache.example.net:6380?tls=1":    "cache.example.net:6380",
+		"localhost:6379":                           "",
+		"127.0.0.1:5432":                           "",
+		"[::1]:6379":                               "",
+		"0.0.0.0:3306":                             "",
+		"/var/run/postgresql:5432":                 "",
+		"unix:///tmp/redis.sock":                   "",
+		"":                                         "",
+	} {
+		if got := dbAddress(in); got != want {
+			t.Errorf("dbAddress(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, c := range []struct {
+		addrs []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"orders-db"}, "orders-db"},
+		{[]string{"orders-db", "orders-db:5432"}, "orders-db:5432"},
+		{[]string{"orders-db:5432", "orders-db"}, "orders-db:5432"},
+		{[]string{"orders-db:5432", "orders-db:5433"}, ""},
+		{[]string{"orders-db:5432", "users-db:5432"}, ""},
+	} {
+		if got := oneAddress(c.addrs); got != c.want {
+			t.Errorf("oneAddress(%v) = %q, want %q", c.addrs, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		kind, job, instance string
+		multi               bool
+		want                string
+	}{
+		{"redis", "redis-exporter", "redis-exporter:9121", false, "redis-exporter"},
+		{"mysql", "mysql-exporter", "10.0.0.1:9104", false, "mysql-exporter"},
+		{kindPGExporter, "pg", "pg:9500", false, "pg"},
+		{"redis", "probe", "cache.example.net:6379", true, "cache.example.net:6379"},
+		{"redis", "probe", "redis://cache.example.net:6379", false, "cache.example.net:6379"},
+		{"redis", "probe", "cache.example.net:6379", false, "probe cache.example.net:6379"},
+	} {
+		if got := splitTitle(c.kind, c.job, c.instance, c.multi); got != c.want {
+			t.Errorf("splitTitle(%s, %s, %s, %v) = %q, want %q", c.kind, c.job, c.instance, c.multi, got, c.want)
+		}
+	}
+}
+
+func keysOf(m map[string]*dbServer) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
 // fleetFixture is a snapshot of ten one-minute steps.
 func fleetFixture() dbFleetSnapshot {
 	from := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
@@ -298,6 +477,13 @@ func TestBuildFleetRows(t *testing.T) { //nolint:gocyclo // one fixture, many in
 	east := rowByID(t, rows, "mysql~east~monitoring~mysql-exporter")
 	if east.Environment != "prod" || east.Version != "8.4.0" || !east.Up {
 		t.Errorf("mysql east: %+v", east)
+	}
+	// A row's name is the server's title; its id keeps the exporter's job and address.
+	if probe := rowByID(t, rows, "redis~east~monitoring~redis-probe-orders-cache.example.net:6379"); probe.Name != "orders-cache.example.net:6379" {
+		t.Errorf("multi-target row name %q", probe.Name)
+	}
+	if edge := rowByID(t, rows, "redis~east~_~edge-redis-10.2.0.1:9121"); edge.Name != "edge-redis" {
+		t.Errorf("pod-less row name %q", edge.Name)
 	}
 	if east.Throughput == nil || *east.Throughput != 100 || east.LatencyMs == nil || *east.LatencyMs != 0.5 {
 		t.Errorf("mysql east figures: tp %v latency %v", east.Throughput, east.LatencyMs)

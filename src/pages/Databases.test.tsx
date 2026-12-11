@@ -107,6 +107,23 @@ describe('Databases', () => {
     expect(within(table).getByText('Ambiguous')).toBeInTheDocument();
   });
 
+  it('names a server by its title, cut with an ellipsis and whole on hover with its id', async () => {
+    const long = 'orders-primary.cluster-abcdefghijkl.eu-north-1.rds.example.net:5432';
+    mockGetDatabases.mockImplementationOnce(() =>
+      Promise.resolve({
+        ...mockList,
+        servers: [dbRow({ id: 'postgres~east~shop~pg-exporter', kind: 'postgres', name: long })],
+      })
+    );
+    renderPage();
+    const table = await screen.findByTestId('databases-table');
+    const name = within(table).getByText(long);
+    expect(name).toHaveAttribute('title', `${long}\npostgres~east~shop~pg-exporter`);
+    // The name itself is the element that shrinks: its flex parent cannot put an ellipsis on it.
+    expect(getComputedStyle(name).textOverflow).toBe('ellipsis');
+    expect(getComputedStyle(name).minWidth).toBe('0');
+  });
+
   it('adds the services that use each server once the ties come', async () => {
     renderPage();
     await screen.findByTestId('databases-table');

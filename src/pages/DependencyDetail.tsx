@@ -342,7 +342,7 @@ function DependencyDetail() {
                         )
                       }
                     >
-                      {serverTitleOfId(dbServer.serverId)}
+                      {serverTitleOfId(dbServer.serverId, dbServer.serverName)}
                     </a>{' '}
                     (its own numbers, every client&apos;s load
                     {data.dependency.type === 'mysql' ? ' and its statements' : ''})

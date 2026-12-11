@@ -1822,6 +1822,7 @@ paths:
                         system: { type: string }
                         scope: { type: string }
                         serverId: { type: string }
+                        serverName: { type: string, description: "The tied server's title (the name on /databases)." }
                         matchedBy: { type: string }
                         reason: { type: string }
                         services: { type: array, items: { $ref: "#/components/schemas/DBServiceCall" } }
@@ -2522,7 +2523,12 @@ components:
       properties:
         id: { type: string, description: "kind~scope~namespace~name" }
         kind: { type: string, enum: [mysql, redis, postgres] }
-        name: { type: string }
+        name:
+          type: string
+          description: >-
+            The server's title: the database's address when its exporter's series carry it (an address
+            label, or postgres_exporter's pg_static server label), else the exporter's job or the
+            CloudNativePG cluster. Display only; the id's name part does not follow it.
         namespace: { type: string }
         scope: { type: string }
         environment: { type: string }

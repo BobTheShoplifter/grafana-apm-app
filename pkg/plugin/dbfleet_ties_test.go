@@ -87,6 +87,10 @@ func TestTieFleet(t *testing.T) { //nolint:gocyclo // one scenario, many indepen
 	if redis.ServerID != "redis~east~shop~cache-redis" || !strings.Contains(redis.MatchedBy, "cache-redis-ha-haproxy.shop") {
 		t.Errorf("short name in the caller's namespace: %+v", redis)
 	}
+	// A tie names its server as the Databases page does; an untied host names none.
+	if mysql.ServerName != "mysql-exporter" || redis.ServerName != "cache-redis" || byKey["managed-cache.example.net|east"].ServerName != "" {
+		t.Errorf("server names: %q %q", mysql.ServerName, redis.ServerName)
+	}
 	// Without the caller's namespace a short name is not resolved.
 	if un := byKey["cache-redis-ha-haproxy|east"]; un.ServerID != "" || un.Reason == "" {
 		t.Errorf("short name without a namespace: %+v", un)
@@ -103,7 +107,7 @@ func TestTieFleet(t *testing.T) { //nolint:gocyclo // one scenario, many indepen
 		pair("checkout-west", "orders-db.example.net", "mysql", west, "shop"),
 	})
 	for _, ti := range tieFleet(units, f, map[string][]TopQuery{"orders-db.example.net": stmts}, digests) {
-		if ti.ServerID != "" || !strings.Contains(ti.Reason, "2 different servers") {
+		if ti.ServerID != "" || ti.ServerName != "" || !strings.Contains(ti.Reason, "2 different servers") {
 			t.Errorf("conflicting ties: %+v", ti)
 		}
 	}

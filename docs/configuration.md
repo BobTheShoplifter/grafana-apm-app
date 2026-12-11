@@ -138,6 +138,13 @@ What helps:
   server exactly; without it, in-cluster service names and, for MySQL, the
   statements the server ran are used, and anything else is left untied with
   the reason.
+- **A server's name** is the database's address when its exporter's series
+  carry it: an address label (`address`, `addr`, or a name ending in
+  `_address` or `_addr`, such as `db_address`), or postgres_exporter's own
+  `server` label on `pg_static`. Otherwise it is the exporter's job (a
+  multi-target exporter's target address for its targets). Loopback
+  addresses and addresses on the exporter's own port are not used. The name
+  is for display: the server's id in URLs does not change with it.
 - **MySQL statements** come from `performance_schema` digests
   (`--collect.perf_schema.eventsstatements`). The exporter cuts digest texts
   at `--collect.perf_schema.eventsstatements.digest_text_limit` (120 by

@@ -50,11 +50,13 @@ type DBHostTie struct {
 	System  string `json:"system"`
 	// Scope is where the callers run (their Kubernetes cluster), with the namespace a short
 	// host name resolves in.
-	Scope     string          `json:"scope,omitempty"`
-	ServerID  string          `json:"serverId,omitempty"`
-	MatchedBy string          `json:"matchedBy,omitempty"`
-	Reason    string          `json:"reason,omitempty"`
-	Services  []DBServiceCall `json:"services"`
+	Scope    string `json:"scope,omitempty"`
+	ServerID string `json:"serverId,omitempty"`
+	// ServerName is the tied server's title (DBServerRow.Name).
+	ServerName string          `json:"serverName,omitempty"`
+	MatchedBy  string          `json:"matchedBy,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	Services   []DBServiceCall `json:"services"`
 }
 
 // DBTiesResponse is the /databases/ties payload.
@@ -444,7 +446,7 @@ func tieFleet(units []*tieUnit, f dbFleet, stmts map[string][]TopQuery, digests 
 		ht := DBHostTie{Address: u.address, System: u.system, Scope: u.scope(), Services: []DBServiceCall{}}
 		for i := range targets {
 			if tie.target == &targets[i] {
-				ht.ServerID, ht.MatchedBy = f.servers[i].id, hostLevelText(tie.how)
+				ht.ServerID, ht.ServerName, ht.MatchedBy = f.servers[i].id, firstNonEmpty(f.servers[i].title, f.servers[i].name), hostLevelText(tie.how)
 			}
 		}
 		if ht.ServerID == "" {
@@ -474,7 +476,7 @@ func tieFleet(units []*tieUnit, f dbFleet, stmts map[string][]TopQuery, digests 
 	}
 	for i := range out {
 		if ids := servers[out[i].Address]; len(ids) > 1 && out[i].ServerID != "" {
-			out[i].ServerID, out[i].MatchedBy = "", ""
+			out[i].ServerID, out[i].ServerName, out[i].MatchedBy = "", "", ""
 			out[i].Reason = fmt.Sprintf("Callers in different places tie %s to %d different servers, so it is tied to none.", out[i].Address, len(ids))
 		}
 	}

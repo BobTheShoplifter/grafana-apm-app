@@ -74,11 +74,15 @@ export function databaseServerHref(id: string, params: { from?: string; to?: str
   return `${PLUGIN_BASE_URL}/${serverPagePath(id)}${qs ? `?${qs}` : ''}`;
 }
 
-/** A server's kind and name from its id (kind~scope~namespace~name): "MySQL orders-db (east)". */
-export function serverTitleOfId(id: string): string {
+/**
+ * A server's kind and name from its id (kind~scope~namespace~name): "MySQL orders-db (east)".
+ * The id's name part is the exporter's job (and address); title, the server's name on the
+ * Databases page, names the database instead when it is known.
+ */
+export function serverTitleOfId(id: string, title?: string): string {
   const [kind, scope, , name] = id.split('~');
   const where = scope && scope !== '_' ? ` (${scope})` : '';
-  return `${kindLabel(kind)} ${name ?? id}${where}`;
+  return `${kindLabel(kind)} ${title || name || id}${where}`;
 }
 
 /** The hosts tied to a server. */
@@ -128,6 +132,8 @@ export function matchesDbSearch(row: DBServerRow, users: DBServiceCall[], hosts:
   }
   const hay = [
     row.name,
+    // The id keeps the exporter's job, which the name may no longer show.
+    row.id,
     row.namespace ?? '',
     row.scope ?? '',
     row.environment ?? '',

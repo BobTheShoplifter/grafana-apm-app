@@ -93,7 +93,7 @@ The page also opens the trace drawer from `traceId`/`spanId` (below).
 | Param         | Values                                                                      | Meaning                                                                  |
 | ------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `environment` | environment name                                                            | Same semantics as the shared `environment` param. A server whose environment is unknown is listed under every environment. |
-| `dbQ`         | free text                                                                   | Search over server names, namespaces, hosts and the services using them. |
+| `dbQ`         | free text                                                                   | Search over server names and ids (an id keeps the exporter's job), namespaces, hosts and the services using them. |
 | `dbKind`      | `mysql` \| `redis` \| `postgres`                                            | Show one kind of server only.                                            |
 | `dbView`      | `attention`                                                                 | Only the servers with a critical or warning state.                       |
 | `dbSort`      | `attention` \| `name` \| `users` \| `throughput` \| `latency` \| `connections` | Sort column (default `attention`: needing attention first, then busiest). |

@@ -104,6 +104,10 @@ describe('dbModel', () => {
     expect(matchesDbSearch(row, users, hosts, 'ro.example')).toBe(true);
     expect(matchesDbSearch(row, users, hosts, 'mysql')).toBe(true);
     expect(matchesDbSearch(row, users, hosts, 'payments')).toBe(false);
+    // A server named after its database is still found by its exporter's job (in its id).
+    const titled = dbRow({ id: 'redis~eu-1~demo~redis-exporter-redis-exporter:9121', name: 'valkey-cart:6379' });
+    expect(matchesDbSearch(titled, [], [], 'redis-exporter')).toBe(true);
+    expect(matchesDbSearch(titled, [], [], 'valkey-cart')).toBe(true);
   });
 
   it('formats numbers and places', () => {
@@ -125,6 +129,10 @@ describe('dbModel', () => {
     );
     expect(serverTitleOfId('mysql~east~monitoring~orders-db')).toBe('MySQL orders-db (east)');
     expect(serverTitleOfId('postgres~_~shop~orders-pg')).toBe('PostgreSQL orders-pg');
+    // The id's name part is the exporter's job and address; the server's title names the database.
+    expect(serverTitleOfId('postgres~eu-1~demo~postgres-exporter-postgres-exporter:9187', 'orders-db:5432')).toBe(
+      'PostgreSQL orders-db:5432 (eu-1)'
+    );
     expect(parseStatementParam(statementParam('shop', 'abcdef0123'))).toEqual({ schema: 'shop', digest: 'abcdef0123' });
     expect(parseStatementParam('shop:not-a-digest')).toBeNull();
     // A Postgres queryid is a signed integer.
