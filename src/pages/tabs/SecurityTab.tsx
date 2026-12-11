@@ -12,6 +12,7 @@ import {
   ServiceSecurityResponse,
 } from '../../api/security';
 import { getTableStyles } from '../../components/SortableTable';
+import { SectionStatus, StatusLabel } from '../endpoint/Section';
 import { useFetch } from '../../utils/useFetch';
 import { useTimeRange } from '../../utils/timeRange';
 import {
@@ -41,7 +42,7 @@ const EVENT_PAGE = 20;
 export function SecurityTab({ service, namespace, environment }: SecurityTabProps) {
   const styles = useStyles2(getStyles);
   const { fromMs, toMs } = useTimeRange();
-  const { data, loading, error } = useFetch<ServiceSecurityResponse>(
+  const { data, loading, error, stale } = useFetch<ServiceSecurityResponse>(
     () => getServiceSecurity(namespace, service, fromMs, toMs, environment),
     [namespace, service, fromMs, toMs, environment]
   );
@@ -68,8 +69,15 @@ export function SecurityTab({ service, namespace, environment }: SecurityTabProp
     return null;
   }
   const missing = data.incomplete ?? [];
+  // A new time range keeps the previous answer on screen, dimmed, until the new one arrives.
+  const status: SectionStatus = stale || loading ? 'updating' : error ? 'outdated' : undefined;
   return (
-    <div className={styles.container} data-testid="security-tab">
+    <div className={cx(styles.container, status === 'updating' && styles.dimmed)} data-testid="security-tab">
+      {status && (
+        <div className={styles.statusRow}>
+          <StatusLabel status={status} />
+        </div>
+      )}
       {missing.length > 0 && (
         <Alert severity="warning" title="Some parts are missing">
           No answer for: {missing.join(', ')}. Those parts are missing here, not empty. Reload to try again.
@@ -516,6 +524,20 @@ const getStyles = (theme: GrafanaTheme2) => ({
     flex-direction: column;
     gap: ${theme.spacing(4)};
     padding-top: ${theme.spacing(2)};
+    position: relative;
+  `,
+  dimmed: css`
+    > *:not(:first-child) {
+      opacity: 0.55;
+      transition: opacity 0.2s;
+    }
+  `,
+  statusRow: css`
+    position: absolute;
+    top: ${theme.spacing(2)};
+    right: 0;
+    color: ${theme.colors.text.secondary};
+    font-size: ${theme.typography.bodySmall.fontSize};
   `,
   section: css`
     display: flex;

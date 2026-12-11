@@ -14,6 +14,7 @@ import { useTimeRange } from '../utils/timeRange';
 import { useFetch } from '../utils/useFetch';
 import { useUrlParams } from '../utils/useUrlState';
 import { SeverityCountCells, Stat } from './security/SecurityParts';
+import { StatusLabel } from './endpoint/Section';
 
 type SortField = 'name' | 'critical' | 'high' | 'medium' | 'fixable' | 'runtime';
 
@@ -113,7 +114,10 @@ function Security() {
           <p className={styles.description}>
             Vulnerabilities in the images running in your clusters, and the runtime threats Falco saw in them.
           </p>
-          <HeaderTimeControls />
+          <span className={styles.headerRight}>
+            {data && (stale || loading) && <StatusLabel status="updating" />}
+            <HeaderTimeControls />
+          </span>
         </div>
 
         <div className={styles.filters}>
@@ -236,12 +240,12 @@ function Security() {
               <tbody>
                 {shown.map((r) => {
                   const isService = services.has(r.container);
+                  // appNavigate keeps the time range; the tab and environment go as parameters.
                   const open = () =>
-                    appNavigate(
-                      `services/${encodeURIComponent(r.namespace)}/${encodeURIComponent(r.container)}?tab=security${
-                        envFilter ? `&environment=${encodeURIComponent(envFilter)}` : ''
-                      }`
-                    );
+                    appNavigate(`services/${encodeURIComponent(r.namespace)}/${encodeURIComponent(r.container)}`, {
+                      tab: 'security',
+                      environment: envFilter,
+                    });
                   return (
                     <tr
                       key={r.key}
@@ -313,6 +317,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
   description: css`
     color: ${theme.colors.text.secondary};
     margin: 0;
+  `,
+  headerRight: css`
+    display: inline-flex;
+    align-items: center;
+    gap: ${theme.spacing(1.5)};
   `,
   filters: css`
     display: flex;
