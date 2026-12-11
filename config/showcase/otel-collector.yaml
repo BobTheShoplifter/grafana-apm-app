@@ -40,9 +40,12 @@ connectors:
       - name: messaging.destination.name
     exemplars:
       enabled: true
+    # service.version belongs to the key: the connector reuses the first resource it saw per
+    # key, and a new release would keep reporting the old version.
     resource_metrics_key_attributes:
       - service.name
       - service.namespace
+      - service.version
       - telemetry.sdk.language
 
   servicegraph:

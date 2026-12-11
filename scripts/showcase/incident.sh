@@ -3,8 +3,9 @@
 # Deployment compare, Jobs & handlers, the Security tab and the AI investigation have something
 # to find:
 #
-#   scripts/showcase/incident.sh           payment 1.5.0: new image (one more CVE), payments fail
+#   scripts/showcase/incident.sh           payment 1.5.0: new image (one more CVE), half the payments fail
 #   scripts/showcase/incident.sh recover   payment 1.5.1: the fix, payments succeed again
+#   VERSION=1.6.0 scripts/showcase/incident.sh   the same with another version
 #
 # Run from anywhere; it uses the apm-showcase compose project.
 set -euo pipefail
@@ -13,8 +14,8 @@ compose() { docker compose -p apm-showcase -f docker-compose.demo.yaml -f docker
 
 mode="${1:-incident}"
 case "$mode" in
-  incident) version=1.5.0; failure=on ;;
-  recover) version=1.5.1; failure=off ;;
+  incident) version="${VERSION:-1.5.0}"; failure=on ;;
+  recover) version="${VERSION:-1.5.1}"; failure=off ;;
   *) echo "usage: $0 [incident|recover]" >&2; exit 2 ;;
 esac
 
@@ -36,7 +37,10 @@ import json, sys
 path = "config/showcase/flagd.json"
 with open(path) as f:
     flags = json.load(f)
-flags["flags"]["paymentServiceFailure"]["defaultVariant"] = sys.argv[1]
+on = sys.argv[1] == "on"
+# Older demo images read the boolean flag, newer ones the share of failed charges.
+flags["flags"]["paymentServiceFailure"]["defaultVariant"] = "on" if on else "off"
+flags["flags"]["paymentFailure"]["defaultVariant"] = "50%" if on else "off"
 with open(path, "w") as f:
     json.dump(flags, f, indent=2)
     f.write("\n")

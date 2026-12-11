@@ -2,42 +2,88 @@
   "flags": {
     "productCatalogFailure": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     },
     "recommendationCache": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "on"
     },
     "adServiceFailure": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     },
     "cartServiceFailure": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     },
     "paymentServiceFailure": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
-      "defaultVariant": "off"
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "on"
     },
     "paymentServiceUnreachable": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     },
     "loadGeneratorFloodHomepage": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     },
     "imageSlowLoad": {
       "state": "ENABLED",
-      "variants": { "on": true, "off": false },
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off"
+    },
+    "paymentFailure": {
+      "description": "Fail a share of payment charges",
+      "state": "ENABLED",
+      "variants": {
+        "100%": 1,
+        "75%": 0.75,
+        "50%": 0.5,
+        "25%": 0.25,
+        "10%": 0.1,
+        "off": 0
+      },
+      "defaultVariant": "50%"
+    },
+    "paymentUnreachable": {
+      "description": "Payment service is unavailable",
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
       "defaultVariant": "off"
     }
   },
