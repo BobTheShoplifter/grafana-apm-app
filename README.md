@@ -9,6 +9,26 @@ dependency maps, and one-click navigation between metrics, traces, and logs.
 No proprietary agents. No cloud lock-in. Just a plugin on top of the stack you
 already operate.
 
+![A tour of the APM app on demo data: the Backend tab, AI investigation, what changed, error groups, jobs and handlers, security and the service list](docs/img/tour.png)
+
+_Screenshots on this page come from the [OpenTelemetry demo](https://github.com/open-telemetry/opentelemetry-demo)
+with a bad payment deploy (1.7.0) injected, so they show the app catching a real-looking incident._
+
+### New in this fork
+
+- **Backend tab** — the whole service on one page: requests, errors by status code, latency with last week as a dashed line, % of time spent per database, cache, host or queue, every endpoint, deploys, error groups, traces, profiles and runtime. Every request is counted (span metrics, not samples), for any range from 5 minutes to 35 days.
+- **Faulty deploys** — a version deployed in the last hour that fails far more of its requests than the service's other versions gets a red _Faulty deploy_ pill in the service list and on the service page, with the numbers it was compared with.
+- **What changed** — click any point on a chart to list everything that changed around it: deploys, rollouts, scaling, restarts, node drains, Kubernetes warnings, ConfigMap edits and Argo CD syncs, nearest first.
+- **Deployment comparison** — one deploy, before against after: error rate, p50/p95/p99, the endpoints that got worse, error types new since the deploy, and the CPU profile diff.
+- **Error groups with triage** — every error counted and grouped by exception type and stack; resolve, ignore or assign a group, and a resolved group that comes back is marked _Regressed_.
+- **Jobs & handlers** — every cron job, event, queue, RabbitMQ and WebSocket handler with calls, errors and p50/p95/p99, including work that is never traced.
+- **Security** — vulnerabilities from Trivy Operator's scans of the images a service runs, which vulnerable packages its processes actually load, and the Falco alerts that fired in its containers; plus a fleet-wide Security page.
+- **Databases and queues** — every MySQL, Redis and Postgres server from its own exporter (health, load, connections, top statements and who runs them), and every queue or Kafka topic with producers, consumers, backlog and time in queue.
+- **AI investigation** — an _Investigate_ button that reads the service's metrics, traces, logs, deploys and error groups read-only and writes up the cause with the evidence behind it. _Explain this_ on any chart asks it about that chart.
+- **Weekly report** — this week against last week per service, ready to paste into Slack.
+
+See the [Tour](#tour) below for screenshots of each.
+
 ![Service Inventory](https://raw.githubusercontent.com/nais/grafana-apm-app/main/src/img/screenshot-service-inventory.png)
 
 ## Features
@@ -50,6 +70,50 @@ already operate.
 ![Service Overview](https://raw.githubusercontent.com/nais/grafana-apm-app/main/src/img/screenshot-service-overview.png)
 ![Server Endpoints](https://raw.githubusercontent.com/nais/grafana-apm-app/main/src/img/screenshot-service-server.png)
 ![Frontend Observability](https://raw.githubusercontent.com/nais/grafana-apm-app/main/src/img/screenshot-service-frontend.png)
+
+## Tour
+
+All on demo data from the OpenTelemetry demo, during an injected bad payment deploy.
+
+**Service list.** Health at a glance; the bad payment version carries a _Faulty deploy_ pill.
+
+![Service list with a faulty deploy pill on payment](docs/img/services.png)
+
+**Backend tab.** The change flag at the top says what moved and since which deploy; deploys are markers on every chart.
+
+![Backend tab of the payment service](docs/img/backend.png)
+
+**What changed.** Everything around a moment, nearest first, with the faulty deploy marked critical.
+
+![What changed drawer listing deploys and Kubernetes events](docs/img/what-changed.png)
+
+**Error groups.** Every error counted and grouped; a resolved group that is thrown again shows as _Regressed_.
+
+![Error groups with triage filters and a regressed group](docs/img/error-groups.png)
+
+**Jobs & handlers and runtime.** Cron, event, queue and WebSocket handlers counted from every call; Node.js event loop, GC, heap and container resources over time.
+
+![Jobs and handlers table and Node.js runtime charts](docs/img/jobs-handlers.png)
+
+![Runtime and container resources](docs/img/runtime.png)
+
+**Security.** CVEs in the running image with the packages the processes really load, and the whole fleet on one page.
+
+![Security tab of the payment service](docs/img/security-service.png)
+
+![Fleet security page](docs/img/security-fleet.png)
+
+**Databases and queues.**
+
+![Database servers page](docs/img/databases.png)
+
+![Queues page](docs/img/queues.png)
+
+**AI investigation.** Reads the numbers, traces, deploys and error groups, then names the cause and what to do next.
+
+![AI investigation summary and evidence](docs/img/investigation.png)
+
+![AI investigation likely cause and next steps](docs/img/investigation-cause.png)
 
 ## How it works
 
