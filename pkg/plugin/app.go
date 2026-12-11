@@ -458,6 +458,7 @@ func (a *App) routes() []appRoute {
 		{"/services/{namespace}/{service}/code", a.handleSourceCode},
 		{"/investigate/status", a.handleInvestigateStatus},
 		{"/jobs", a.handleJobs},
+		{"/faulty-deploys", a.handleFaultyDeploys},
 		{"/service-map", a.handleServiceMap},
 		{"/service-map/clustered", a.handleClusteredServiceMap},
 		{"/dependencies", a.handleGlobalDependencies},

@@ -1572,6 +1572,41 @@ paths:
                   available: { type: boolean }
                   model: { type: string }
 
+  /faulty-deploys:
+    get:
+      tags: [experimental]
+      summary: Service versions that look like they broke their service.
+      description: >
+        A version (service.version on span metrics) that started serving within the last hour
+        (it served nothing in the hour before) and fails at least 5% of its server requests in
+        the last 10 minutes, three times (plus one point) the share the service failed in the
+        hour before the version. Every service in one query, evaluated at `to` (default now).
+        The same check backs the ServiceDeployFaulty alert rule.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The faulty deploys, most failing first.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  at: { type: integer, description: Unix seconds the check ran at. }
+                  deploys:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        service: { type: string }
+                        namespace: { type: string }
+                        environment: { type: string }
+                        version: { type: string }
+                        errorRate: { type: number, description: Percent of the version's requests that failed in the last 10 minutes. }
+                        beforeRate: { type: number, description: Percent the service failed in the hour before the version. }
+                        requests: { type: number, description: The version's requests in the last 10 minutes. }
+
   /jobs:
     get:
       tags: [experimental]
