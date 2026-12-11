@@ -32,6 +32,16 @@ type Row = Omit<SecurityWorkload, 'fixable'> & {
 /** Rows shown before "Show all". */
 const PAGE = 100;
 
+/** The urgent filter's hover text: urgent is Warning and above, as the service's Security tab counts it. */
+const URGENT_HINT =
+  'Containers with Falco events of priority Warning or above (Warning, Error, Critical, Alert, Emergency).';
+
+/** A runtime cell's hover text: every event, and how many of them are urgent. */
+function runtimeTitle(events: number, urgent: number): string {
+  const n = (v: number) => v.toLocaleString('en-US');
+  return `${n(events)} Falco event${events === 1 ? '' : 's'} in the window, ${urgent > 0 ? n(urgent) : 'none'} of priority Warning or above`;
+}
+
 /**
  * The Security page: every container running in the clusters with its image's vulnerabilities
  * (Trivy Operator) and the Falco events seen in it, instrumented services and platform workloads
@@ -163,12 +173,16 @@ function Security() {
                 onClick={() => setUrl({ securityView: 'fixable' })}
               />
             )}
+            {/* Counts the containers with urgent events only, which the Runtime events column
+                marks: the name must not read as a count of that column's numbers. */}
             {sources?.runtimeEvents && (
-              <FilterPill
-                label={`Runtime alerts (${counts.runtime})`}
-                selected={view === 'runtime'}
-                onClick={() => setUrl({ securityView: 'runtime' })}
-              />
+              <span title={URGENT_HINT}>
+                <FilterPill
+                  label={`Urgent runtime events (${counts.runtime})`}
+                  selected={view === 'runtime'}
+                  onClick={() => setUrl({ securityView: 'runtime' })}
+                />
+              </span>
             )}
           </span>
         </div>
@@ -267,7 +281,10 @@ function Security() {
                       <SeverityCountCells counts={r.counts} scanned={r.scanned} />
                       {withFixable && <td className={styles.num}>{r.scanned && r.fixable >= 0 ? r.fixable : '–'}</td>}
                       {sources?.runtimeEvents && (
-                        <td className={cx(styles.num, r.runtimeUrgent > 0 && styles.alert)}>
+                        <td
+                          className={cx(styles.num, r.runtimeUrgent > 0 && styles.alert)}
+                          title={r.runtimeEvents > 0 ? runtimeTitle(r.runtimeEvents, r.runtimeUrgent) : undefined}
+                        >
                           {r.runtimeEvents > 0
                             ? `${r.runtimeEvents.toLocaleString('en-US')}${r.runtimeUrgent > 0 ? ` (${r.runtimeUrgent} urgent)` : ''}`
                             : '–'}

@@ -101,7 +101,7 @@ describe('Security page', () => {
     expect(mockNavigate).toHaveBeenCalledTimes(1);
   });
 
-  it('filters to the containers with runtime alerts', async () => {
+  it('filters to the containers with urgent runtime events', async () => {
     respond({
       workloads: [workload({ container: 'api' }), workload({ container: 'web', runtimeEvents: 2, runtimeUrgent: 1 })],
     });
@@ -109,6 +109,31 @@ describe('Security page', () => {
     const table = await screen.findByTestId('security-table');
     expect(within(table).getAllByTestId('security-row')).toHaveLength(1);
     expect(within(table).getByText('web')).toBeInTheDocument();
+  });
+
+  // Events below Warning are counted in the Runtime events column but not by the filter: the
+  // filter's name says urgent, so "(0)" next to a column of 3 and 11 is not a contradiction.
+  it('names the urgent filter apart from the events column', async () => {
+    respond({
+      workloads: [
+        workload({ container: 'payment', runtimeEvents: 3, runtimeUrgent: 0 }),
+        workload({ container: 'checkout', runtimeEvents: 11, runtimeUrgent: 0 }),
+        workload({ container: 'web', runtimeEvents: 13, runtimeUrgent: 3 }),
+      ],
+    });
+    renderPage();
+    const table = await screen.findByTestId('security-table');
+    expect(screen.getByRole('button', { name: 'Urgent runtime events (1)' })).toBeInTheDocument();
+    expect(screen.queryByText(/Runtime alerts/)).not.toBeInTheDocument();
+    expect(within(table).getByText('Runtime events')).toBeInTheDocument();
+    expect(within(table).getByText('3')).toHaveAttribute(
+      'title',
+      '3 Falco events in the window, none of priority Warning or above'
+    );
+    expect(within(table).getByText('13 (3 urgent)')).toHaveAttribute(
+      'title',
+      '13 Falco events in the window, 3 of priority Warning or above'
+    );
   });
 
   it('explains the sources when neither is installed', async () => {
