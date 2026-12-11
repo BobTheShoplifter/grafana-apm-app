@@ -28,7 +28,8 @@ print(urllib.request.urlopen(req).read().decode())"
 PAYMENT_VERSION="$version" compose up -d payment
 
 # The release's behaviour: the demo's payment failure flag (flagd reads the file at start).
-python3 - "$failure" <<'PY'
+py=$(command -v python3 || command -v python)
+"$py" - "$failure" <<'PY'
 import json, sys
 path = "config/showcase/flagd.json"
 with open(path) as f:

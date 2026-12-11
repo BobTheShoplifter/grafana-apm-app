@@ -65,6 +65,16 @@ processors:
       - key: deployment.environment
         value: production
         action: upsert
+  # Metrics keep the service's identity; the SDKs' container, host and process attributes
+  # would otherwise become labels on every series.
+  resource/trim:
+    attributes:
+      - { pattern: ^(container|host|os|process|k8s)\..*, action: delete }
+      - { key: telemetry.sdk.version, action: delete }
+      - { key: telemetry.sdk.name, action: delete }
+      - { key: telemetry.distro.name, action: delete }
+      - { key: telemetry.distro.version, action: delete }
+      - { key: service.instance.id, action: delete }
 
 exporters:
   otlphttp/tempo:
@@ -90,7 +100,7 @@ service:
       exporters: [otlphttp/tempo, spanmetrics, servicegraph]
     metrics:
       receivers: [otlp, spanmetrics, servicegraph]
-      processors: [resource/env, batch]
+      processors: [resource/env, resource/trim, batch]
       exporters: [prometheusremotewrite/mimir]
     logs:
       receivers: [otlp]

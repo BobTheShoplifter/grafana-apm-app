@@ -182,9 +182,12 @@ services:
     logging: *logging
 
   # ---- The demo shop, with versions (deploy markers, Deployment compare) ----
+  # The latest demo images export OTLP over HTTP; the base compose points them at the gRPC port.
 
   checkout:
     environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
       - KAFKA_ADDR=kafka:9092
       - OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=3.1.0
     depends_on:
@@ -193,11 +196,15 @@ services:
 
   payment:
     environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
       # incident.sh restarts payment with PAYMENT_VERSION=1.5.0.
       - OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=${PAYMENT_VERSION:-1.4.2}
 
   frontend:
     environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
       - OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=2.3.1
 
   cart:
@@ -206,7 +213,24 @@ services:
 
   product-catalog:
     environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
       - OTEL_RESOURCE_ATTRIBUTES=service.namespace=opentelemetry-demo,service.version=1.9.3
+
+  currency:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+
+  recommendation:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+
+  shipping:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
   frontend-proxy:
     environment:
