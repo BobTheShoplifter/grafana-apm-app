@@ -10,6 +10,7 @@ import { useSceneTimeSync } from '../utils/useSceneTimeSync';
 import { buildTempoExploreUrl, buildLokiExploreUrl } from '../utils/explore';
 import { FrameworkBadge } from '../components/FrameworkBadge';
 import { ScorecardBadge } from '../components/ScorecardBadge';
+import { ServiceFaultyDeployBadge } from '../components/FaultyDeployBadge';
 import { PageHeader } from '../components/PageHeader';
 import { reportHref } from './report/reportModel';
 import { ErrorBoundary } from '../components/ErrorBoundary';
@@ -329,6 +330,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
             <>
               {framework ? <FrameworkBadge framework={framework} /> : null}
               <ScorecardBadge namespace={namespace} service={service} environment={envFilter || undefined} />
+              <ServiceFaultyDeployBadge service={service} namespace={namespace} environment={envFilter || undefined} />
             </>
           }
           controls={

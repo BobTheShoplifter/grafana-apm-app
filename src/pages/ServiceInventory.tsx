@@ -26,6 +26,8 @@ import { sparklineColors } from '../utils/colors';
 import { extractEnvironmentOptions, extractNamespaceOptions } from '../utils/options';
 import { useFetch } from '../utils/useFetch';
 import { FrameworkBadge } from '../components/FrameworkBadge';
+import { FaultyDeployBadge, useFaultyDeploys } from '../components/FaultyDeployBadge';
+import { faultyDeployOf } from '../api/faultyDeploys';
 import { Sparkline } from '../components/Sparkline';
 import { useFavorites, serviceKey } from '../utils/useFavorites';
 import { createServiceSearchIndex, searchServices } from '../utils/serviceSearch';
@@ -92,6 +94,8 @@ function ServiceInventory() {
   const rawNsFilter = searchParams.get('namespace') ?? '';
   const nsFilters = useMemo(() => sanitizeParam(rawNsFilter).split(',').filter(Boolean), [rawNsFilter]);
   const rawEnvFilter = searchParams.get('environment') ?? '';
+  // Services whose newest version looks like it broke them: a red pill next to the name.
+  const faulty = useFaultyDeploys(rawEnvFilter && !rawEnvFilter.includes(',') ? rawEnvFilter : undefined);
   const envFilters = useMemo(() => sanitizeParam(rawEnvFilter).split(',').filter(Boolean), [rawEnvFilter]);
   const search = searchParams.get('q') ?? '';
   const hideSidecars = searchParams.get('hideSidecars') !== 'false'; // default: true
@@ -499,7 +503,8 @@ function ServiceInventory() {
                           </div>
                         </td>
                         <td>
-                          <span className={styles.nameCell}>{svc.name}</span>
+                          <span className={styles.nameCell}>{svc.name}</span>{' '}
+                          <FaultyDeployBadge deploy={faultyDeployOf(faulty.data?.deploys, svc.name, svc.namespace)} />
                         </td>
                         {showNsColumn && (
                           <td className={styles.nsCell}>

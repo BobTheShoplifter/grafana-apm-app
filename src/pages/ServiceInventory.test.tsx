@@ -5,6 +5,11 @@ import ServiceInventory from './ServiceInventory';
 import { FavoritesStore, FavoritesStorage } from '../utils/favoritesStorage';
 import { getServices } from '../api/client';
 
+jest.mock('../api/faultyDeploys', () => ({
+  ...jest.requireActual('../api/faultyDeploys'),
+  getFaultyDeploys: jest.fn().mockResolvedValue({ deploys: [], at: 0 }),
+}));
+
 jest.mock('../api/client', () => ({
   getServices: jest.fn().mockImplementation(() =>
     Promise.resolve([

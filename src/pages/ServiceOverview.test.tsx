@@ -16,6 +16,11 @@ import * as client from '../api/client';
  * tab has its own test file for that).
  */
 
+jest.mock('../api/faultyDeploys', () => ({
+  ...jest.requireActual('../api/faultyDeploys'),
+  getFaultyDeploys: jest.fn().mockResolvedValue({ deploys: [], at: 0 }),
+}));
+
 jest.mock('@grafana/runtime', () => ({
   PluginPage: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   getAppEvents: () => ({ publish: jest.fn() }),
