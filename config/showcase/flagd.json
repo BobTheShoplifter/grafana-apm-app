@@ -38,7 +38,7 @@
         "on": true,
         "off": false
       },
-      "defaultVariant": "on"
+      "defaultVariant": "off"
     },
     "paymentServiceUnreachable": {
       "state": "ENABLED",
@@ -75,7 +75,7 @@
         "10%": 0.1,
         "off": 0
       },
-      "defaultVariant": "50%"
+      "defaultVariant": "off"
     },
     "paymentUnreachable": {
       "description": "Payment service is unavailable",
