@@ -166,6 +166,8 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 	// (jsonData.naisApiUrl) and token (secureJsonData.naisApiToken) are set.
 	app.naisToken = settings.DecryptedSecureJSONData["naisApiToken"]
 	app.startNaisDeploySync(app.naisToken)
+	// /metrics/plugins/nais-apm-app exports this instance's resolved error groups.
+	resolvedGroupsCollector.use(&app)
 
 	// AI investigation: on only when an Anthropic API key is configured.
 	app.anthropicKey = strings.TrimSpace(settings.DecryptedSecureJSONData["anthropicApiKey"])
