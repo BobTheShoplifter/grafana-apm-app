@@ -133,6 +133,9 @@ type SecurityCVE struct {
 	URL         string  `json:"url,omitempty"`
 	// Images are the running images that have it (Image of SecurityImage).
 	Images []string `json:"images"`
+	// Loaded says whether the service's processes load the package at this version (from
+	// their loaded-packages reports); nil without reports.
+	Loaded *bool `json:"loaded,omitempty"`
 }
 
 // SecurityTrendPoint is the most Critical and High CVEs of any image the service ran at a time.
@@ -156,6 +159,8 @@ type ServiceSecurityResponse struct {
 	Trend     []SecurityTrendPoint `json:"trend"`
 	TrendStep int64                `json:"trendStep"`
 	Runtime   *RuntimeSecurity     `json:"runtime,omitempty"`
+	// Loaded summarizes the processes' loaded-packages reports; nil without any.
+	Loaded *LoadedPackages `json:"loaded,omitempty"`
 	// Incomplete names the parts a store did not answer: those are missing, not empty.
 	Incomplete []string `json:"incomplete,omitempty"`
 }
@@ -182,10 +187,7 @@ func (a *App) handleServiceSecurity(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("security", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env)
 	a.writeCached(w, ck, "querying the service's security data failed", func() (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
-		var loki *lokiSource
-		if caps.Security.RuntimeEvents {
-			loki = a.changeLoki(req.Header, a.resolveServiceToken(ctx), env)
-		}
+		loki := a.changeLoki(req.Header, a.resolveServiceToken(ctx), env)
 		return a.serviceSecurity(ctx, a.prom(ctx), loki, caps.Security, namespace, service, env, from, to), nil
 	})
 }
@@ -254,7 +256,8 @@ func securityTrendStep(from, to time.Time) time.Duration {
 	return step.Round(time.Minute)
 }
 
-// serviceSecurity answers the Security tab for a service.
+// serviceSecurity answers the Security tab for a service. loki is the logs datasource (nil
+// without one): Falco's events and the loaded-packages reports are read from it.
 func (a *App) serviceSecurity(ctx context.Context, prom *queries.PrometheusClient, loki *lokiSource,
 	src queries.SecurityCapability, namespace, service, env string, from, to time.Time) ServiceSecurityResponse {
 	resp := ServiceSecurityResponse{Sources: src, Images: []SecurityImage{}, CVEs: []SecurityCVE{}, Trend: []SecurityTrendPoint{}}
@@ -279,6 +282,21 @@ func (a *App) serviceSecurity(ctx context.Context, prom *queries.PrometheusClien
 			a.securityVulnerabilities(ctx, prom, src, namespace, service, cluster, from, to, &resp, &mu, fail)
 		}()
 	}
+	var loadedSet map[string]bool
+	if src.CVEDetail && prom != nil && loki != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			set, info, err := a.readLoadedPackages(ctx, loki, namespace, service, cluster, to)
+			if err != nil {
+				fail("loaded packages", err)
+				return
+			}
+			mu.Lock()
+			loadedSet, resp.Loaded = set, info
+			mu.Unlock()
+		}()
+	}
 	if src.RuntimeEvents && loki != nil {
 		wg.Add(1)
 		go func() {
@@ -294,6 +312,7 @@ func (a *App) serviceSecurity(ctx context.Context, prom *queries.PrometheusClien
 		}()
 	}
 	wg.Wait()
+	markLoaded(resp.CVEs, loadedSet)
 	sort.Strings(resp.Incomplete)
 	return resp
 }

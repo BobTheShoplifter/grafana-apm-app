@@ -16,6 +16,9 @@
   count, last seen, pods and MITRE ATT&CK tags, and the latest events with their fields. The
   Security page lists every container with its image's counts, fixable count and Falco events,
   most severe first, linking app containers to their service.
+* **security:** CVEs in packages the service's processes actually load are marked "Loaded",
+  with a "Loaded at runtime" filter, from the `loaded_packages` lines the Node instrumentation
+  logs every hour (`name@version` of each loaded package); without such lines nothing is marked.
 * **what changed:** Falco events of Warning priority and above are a new kind of change
   ("Runtime security") on the change markers and in the list.
 * **investigation:** a `security_overview` tool gives the model the Security tab (event command
