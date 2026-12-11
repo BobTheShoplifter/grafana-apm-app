@@ -1291,12 +1291,15 @@ func (a *App) spanMetricVersions(calls, latency []smSeries, plan smPlan, unit st
 // in hours), with one bucket per whole step of the window's plan from the step the status code
 // starts in. It covers only the part of the window where span metrics carry the status code:
 // fromMs is when that part starts, 0 when it is the whole window. Failed requests without a
-// status code are the row with an empty code (protocol "grpc" for gRPC requests).
+// status code are the row with an empty code (protocol "grpc" for gRPC requests); when no
+// series carries one, that row holds every failed request of the window.
 func (a *App) spanMetricStatusErrors(series []smSeries, plan smPlan) (out []EndpointStatusErrors, fromMs int64) {
 	l := a.otelCfg.Labels
 	coverage, partial, ok := coverageOf(series, a.hasStatus)
 	if !ok {
-		return nil, 0
+		// No series carries a status code: the failed requests are all "no status code", not
+		// "no failed requests".
+		coverage = math.MinInt64
 	}
 	if partial {
 		fromMs = coverage

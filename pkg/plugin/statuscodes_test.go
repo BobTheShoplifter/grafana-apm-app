@@ -104,3 +104,30 @@ func TestSpanMetricsErrorsByGRPCStatus(t *testing.T) {
 		}
 	}
 }
+
+// Span metrics without any status code dimension: the failed requests are one "no status
+// code" row and series, not "no failed requests".
+func TestSpanMetricsErrorsWithoutAnyStatusCode(t *testing.T) {
+	to := time.Now().Truncate(time.Hour).Add(-17*time.Minute - 23*time.Second)
+	from := to.Add(-12 * time.Hour)
+	model := serviceModel(from.Unix())
+	model[fakeCalls+fakeStatusBy] = []fakeSeries{
+		{fakeLabels("status_code", "STATUS_CODE_UNSET"), steady(1.5, 0, 0)},
+		{fakeLabels("status_code", "STATUS_CODE_ERROR"), steady(0.4, 0, 0)},
+	}
+	srv, _ := fakeSpanMetricsStore(t, model, nil, 0)
+	a, src := longRangeApp(t, srv.URL)
+	resp := a.detail(context.Background(), src, detailTarget{service: "checkout"}, detailScope{service: true}, from, to, log.DefaultLogger)
+
+	secs := to.Sub(from).Seconds()
+	if len(resp.ErrorsByStatus) != 1 || resp.StatusCodesFrom != 0 {
+		t.Fatalf("errors by status = %+v from %d, want one row over the whole window", resp.ErrorsByStatus, resp.StatusCodesFrom)
+	}
+	if got := resp.ErrorsByStatus[0]; got.StatusCode != "" || got.Protocol != "" {
+		t.Errorf("row = %+v, want no status code", got)
+	}
+	approx(t, "failed requests", resp.ErrorsByStatus[0].Count, 0.4*secs)
+	if tl := resp.Timeline; tl == nil || len(tl.ErrorsByStatus) != 1 || tl.ErrorsByStatus[0].Name != "" {
+		t.Fatalf("errors by status chart = %+v", tl)
+	}
+}

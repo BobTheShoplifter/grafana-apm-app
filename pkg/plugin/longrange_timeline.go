@@ -234,7 +234,7 @@ func (a *App) timelineStatusErrors(series []smSeries, grid timelineGrid, secs []
 	b := newSeriesBuilder(grid)
 	coverage, _, ok := coverageOf(series, a.hasStatus)
 	if !ok {
-		return []ChartSeries{}
+		coverage = math.MinInt64 // no status code anywhere: every failed request is "no status code"
 	}
 	for _, s := range series {
 		if s.labels[l.StatusCode] != a.otelCfg.StatusCodes.Error {
