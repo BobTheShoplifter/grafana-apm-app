@@ -32,7 +32,8 @@ test.describe('Service Map', () => {
   });
 
   test('shows the topology description text', async ({ page }) => {
-    // Stable page copy that proves the plugin page (not a Grafana shell) mounted.
-    await expect(page.getByText(/Global service topology grouped by team/i).first()).toBeVisible({ timeout: 15_000 });
+    // Stable page copy that proves the plugin page (not a Grafana shell) mounted. The rest of the
+    // description depends on the view: a small fleet (as here) opens on the services view.
+    await expect(page.getByText(/^Global service topology/i).first()).toBeVisible({ timeout: 15_000 });
   });
 });
