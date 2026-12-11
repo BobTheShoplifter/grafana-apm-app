@@ -277,8 +277,10 @@ paths:
       summary: Requests per pod (with outliers), the latency distribution, and the same window a week earlier.
       description: >
         Without name, every request the service answers; with name, one endpoint. Pods and the
-        distribution count every request span (one TraceQL metrics range query, histogram by pod,
-        version and status); the week comparison reads span metrics for both weeks. For a window
+        distribution count every request span in the window, like the overview's summary (an
+        instant TraceQL metrics histogram by pod, version and status; a range count by pod and
+        version for each pod's sparkline, version and first and last request); the week
+        comparison reads span metrics for both weeks. For a window
         longer than 6 hours the pods cover its last 24 hours
         of traces (`podsFrom`, `podsTo`), the distribution is left out (the overview's `latency`
         has it from span metrics), and the week comparison reads the overview's span-metric

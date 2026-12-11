@@ -151,21 +151,17 @@ func TestMarkPodOutliers(t *testing.T) {
 	})
 }
 
-// histSeries is one pod's histogram range answer, all of it in the step at 0 with status unset.
-func histSeries(pod string, buckets ...LatencyBucket) []tmSeries {
-	var out []tmSeries
-	for _, b := range buckets {
-		out = append(out, histStep(pod, "", "unset", b, 0))
-	}
-	return out
-}
-
-// histStep is one bucket of a pod's histogram in one step.
-func histStep(pod, version, status string, b LatencyBucket, atMs int64) tmSeries {
+// histBucket is one bucket of a pod's instant histogram over the window.
+func histBucket(pod, version, status string, b LatencyBucket) tmSeries {
 	return tmSeries{
 		Labels: map[string]string{podAttr: pod, versionAttr: version, statusAttr: status, "__bucket": strconv.FormatFloat(b.LeMs/1000, 'f', -1, 64)},
-		Points: []tmPoint{{TimeMs: atMs, Value: b.Count}},
+		Value:  b.Count,
 	}
+}
+
+// podCounts is a pod's range count: its requests per step, stamped at each step's end.
+func podCounts(pod, version string, points ...tmPoint) tmSeries {
+	return tmSeries{Labels: map[string]string{podAttr: pod, versionAttr: version}, Points: points}
 }
 
 func TestAssembleTrafficShape(t *testing.T) {
@@ -173,22 +169,30 @@ func TestAssembleTrafficShape(t *testing.T) {
 	to := from.Add(time.Hour)
 	step := time.Minute
 	m := int64(60000)
-	// Two healthy pods and one slow pod that started half-way through the window, each bucket
-	// split over the steps (and statuses) the way Tempo's range answer comes.
-	hist := []tmSeries{
-		histStep("api-1", "1.0", "unset", LatencyBucket{8.388608, 450}, 0),
-		histStep("api-1", "1.0", "unset", LatencyBucket{8.388608, 450}, 59*m),
-		histStep("api-1", "1.0", "unset", LatencyBucket{16.777216, 50}, 0),
-		histStep("api-1", "1.0", "unset", LatencyBucket{16.777216, 50}, 59*m),
-		histStep("api-2", "1.0", "unset", LatencyBucket{8.388608, 500}, 0),
-		histStep("api-2", "1.0", "ok", LatencyBucket{8.388608, 380}, 30*m),
-		histStep("api-2", "1.0", "unset", LatencyBucket{16.777216, 100}, 0),
-		histStep("api-2", "1.0", "unset", LatencyBucket{16.777216, 20}, 30*m),
-		histStep("api-3", "1.1", "unset", LatencyBucket{8.388608, 100}, 30*m),
-		histStep("api-3", "1.1", "unset", LatencyBucket{67.108864, 170}, 59*m),
-		histStep("api-3", "1.1", "error", LatencyBucket{67.108864, 30}, 59*m),
+	// Two healthy pods and one slow pod that started half-way through the window: their
+	// histograms over the window, and their requests per step the way Tempo's range answer
+	// comes, the sample at T counting (T-step, T].
+	r := map[string][]tmSeries{
+		"podHist": {
+			histBucket("api-1", "1.0", "unset", LatencyBucket{8.388608, 900}),
+			histBucket("api-1", "1.0", "unset", LatencyBucket{16.777216, 100}),
+			histBucket("api-2", "1.0", "unset", LatencyBucket{8.388608, 500}),
+			histBucket("api-2", "1.0", "ok", LatencyBucket{8.388608, 380}),
+			histBucket("api-2", "1.0", "unset", LatencyBucket{16.777216, 120}),
+			histBucket("api-3", "1.1", "unset", LatencyBucket{8.388608, 100}),
+			histBucket("api-3", "1.1", "unset", LatencyBucket{67.108864, 170}),
+			histBucket("api-3", "1.1", "error", LatencyBucket{67.108864, 30}),
+		},
+		"podSteps": {
+			podCounts("api-1", "1.0", tmPoint{TimeMs: m, Value: 500}, tmPoint{TimeMs: 60 * m, Value: 500}),
+			// The sample at the window's start counts the minute before it: not this window's.
+			podCounts("api-2", "1.0", tmPoint{TimeMs: 0, Value: 40}, tmPoint{TimeMs: m, Value: 600}, tmPoint{TimeMs: 31 * m, Value: 400}),
+			podCounts("api-3", "1.1", tmPoint{TimeMs: 31 * m, Value: 100}, tmPoint{TimeMs: 60 * m, Value: 200}),
+			// A pod gone before the window is not one of its pods.
+			podCounts("api-0", "0.9", tmPoint{TimeMs: 0, Value: 70}),
+		},
 	}
-	resp := assembleTrafficShape(map[string][]tmSeries{"podHist": hist}, nil, from, to, step)
+	resp := assembleTrafficShape(r, nil, from, to, step)
 	if resp.Mode != "traceql" || len(resp.Incomplete) != 0 || resp.BucketMs != 60000 {
 		t.Fatalf("resp = %+v", resp)
 	}
@@ -210,6 +214,11 @@ func TestAssembleTrafficShape(t *testing.T) {
 	if !near(resp.Pods[1].Rate, 1000.0/3600, 1e-9) || len(resp.Pods[1].Buckets) != 3 {
 		t.Errorf("api-1 = %+v", resp.Pods[1])
 	}
+	// The pods' requests are the window's: not the range answer's, which counts a step more.
+	api2 := resp.Pods[2]
+	if api2.Requests != 1000 || api2.FirstSeen != m || api2.Buckets[0] != 600 {
+		t.Errorf("api-2 = %+v", api2)
+	}
 	// The distribution sums the pods, fills the empty power of two, and its percentiles are
 	// log2Quantile over the pods' buckets together.
 	d := resp.Latency
@@ -224,21 +233,47 @@ func TestAssembleTrafficShape(t *testing.T) {
 
 func TestAssembleTrafficShapeWithGaps(t *testing.T) {
 	from := time.Unix(0, 0)
+	to := from.Add(time.Hour)
 	// Spans without a pod name: one pod "", seen in one step.
-	r := map[string][]tmSeries{"podHist": histSeries("", LatencyBucket{2.097152, 5})}
-	resp := assembleTrafficShape(r, nil, from, from.Add(time.Hour), time.Minute)
+	r := map[string][]tmSeries{
+		"podHist":  {histBucket("", "", "unset", LatencyBucket{2.097152, 5})},
+		"podSteps": {podCounts("", "", tmPoint{TimeMs: 60000, Value: 5})},
+	}
+	resp := assembleTrafficShape(r, nil, from, to, time.Minute)
 	if len(resp.Pods) != 1 || resp.Pods[0].Pod != "" || !near(resp.Pods[0].Rate, 5.0/60, 1e-9) {
 		t.Errorf("pods = %+v", resp.Pods)
 	}
 	if resp.uncacheable() {
 		t.Error("a complete answer is cacheable")
 	}
-	failed := assembleTrafficShape(map[string][]tmSeries{}, []string{"podHist"}, from, from.Add(time.Hour), time.Minute)
+	failed := assembleTrafficShape(map[string][]tmSeries{}, []string{"podHist"}, from, to, time.Minute)
 	if strings.Join(failed.Incomplete, "|") != "pods and latency distribution" || !failed.uncacheable() {
 		t.Errorf("incomplete = %v", failed.Incomplete)
 	}
+	// Without the steps the pods keep the window's numbers and say what is missing.
+	noSteps := assembleTrafficShape(map[string][]tmSeries{"podHist": r["podHist"]}, []string{"podSteps"}, from, to, time.Minute)
+	if strings.Join(noSteps.Incomplete, "|") != "pods over time" || len(noSteps.Pods) != 1 || noSteps.Pods[0].Requests != 5 || noSteps.Latency.Total != 5 {
+		t.Errorf("without the steps: %+v", noSteps)
+	}
 	if !strings.Contains(formatTrafficShape(resp), "no pod name") {
 		t.Error("spans without a pod name must say so")
+	}
+}
+
+func TestWindowPoints(t *testing.T) {
+	// A window from 03:13:00 to 04:01:45 in minute steps: Tempo answers 03:13 to 04:02, the
+	// sample at T counting (T-1m, T]. 03:13 is the minute before the window.
+	m := int64(60000)
+	from := time.UnixMilli(193 * m)
+	to := from.Add(48*time.Minute + 45*time.Second)
+	in := []tmSeries{podCounts("a", "1", tmPoint{TimeMs: 193 * m, Value: 16}, tmPoint{TimeMs: 194 * m, Value: 16},
+		tmPoint{TimeMs: 242 * m, Value: 12}, tmPoint{TimeMs: 243 * m, Value: 20})}
+	got := windowPoints(in, from, to, time.Minute)
+	if len(got) != 1 || len(got[0].Points) != 2 || got[0].Points[0].TimeMs != 194*m || got[0].Points[1].TimeMs != 242*m {
+		t.Errorf("kept %+v", got)
+	}
+	if got[0].Labels[podAttr] != "a" || len(in[0].Points) != 4 {
+		t.Error("labels kept, input untouched")
 	}
 }
 
@@ -385,11 +420,13 @@ func (f *fakeProm) RangeQuery(_ context.Context, q string, start, end time.Time,
 	}, nil
 }
 
-// tsFakeTempo answers the traffic-shape queries by what they compute.
+// tsFakeTempo answers the traffic-shape queries by what they compute: the histogram as an
+// instant query, the requests per pod as a range one (a sample at the window's end).
 func tsFakeTempo(t *testing.T, fail string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
+		instant := r.URL.Path == "/api/metrics/query"
 		label := func(k, v string) map[string]any {
 			return map[string]any{"key": k, "value": map[string]any{"stringValue": v}}
 		}
@@ -401,25 +438,125 @@ func tsFakeTempo(t *testing.T, fail string) *httptest.Server {
 		case fail != "" && strings.Contains(q, fail):
 			http.Error(w, "busy", http.StatusTooManyRequests)
 			return
-		case strings.Contains(q, "histogram_over_time") && strings.Contains(q, "by (resource.k8s.pod.name, resource.service.version, status)"):
-			sample := func(v float64) []any { return []any{map[string]any{"timestampMs": "0", "value": v}} }
+		case instant && strings.Contains(q, "histogram_over_time") && strings.Contains(q, "by (resource.k8s.pod.name, resource.service.version, status)"):
 			for _, pod := range []string{"web-a", "web-b"} {
 				ok := 150.0
 				if pod == "web-b" {
 					ok = 147
 					series = append(series, map[string]any{
-						"labels":  []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "error"), dbl("__bucket", 0.016777216)},
-						"samples": sample(3),
+						"labels": []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "error"), dbl("__bucket", 0.016777216)},
+						"value":  3,
 					})
 				}
 				series = append(series, map[string]any{
-					"labels":  []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "unset"), dbl("__bucket", 0.016777216)},
-					"samples": sample(ok),
+					"labels": []any{label(podAttr, pod), label(versionAttr, "v2"), label(statusAttr, "unset"), dbl("__bucket", 0.016777216)},
+					"value":  ok,
+				})
+			}
+		case !instant && strings.Contains(q, "count_over_time() by (resource.k8s.pod.name, resource.service.version)"):
+			end := r.URL.Query().Get("end") + "000"
+			for _, pod := range []string{"web-a", "web-b"} {
+				series = append(series, map[string]any{
+					"labels":  []any{label(podAttr, pod), label(versionAttr, "v2")},
+					"samples": []any{map[string]any{"timestampMs": end, "value": 150}},
 				})
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"series": series})
 	}))
+}
+
+// gridTempo is Tempo 2.10 over one request span every 10 seconds (20ms, pod web-1, version
+// v1): an instant query counts the spans in (start, end]; a range query answers on its step
+// grid, from the step at or before start to the first at or after end, the sample at T
+// counting (T-step, T]. It answers the summary's request count and the traffic shape's
+// queries; everything else is empty.
+func gridTempo(t *testing.T) *tempoAPI {
+	t.Helper()
+	spans := func(a, b int64) float64 { // spans in (a, b], unix seconds
+		return float64(floorDiv(b, 10) - floorDiv(a, 10))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.URL.Query()
+		q := v.Get("q")
+		start, _ := strconv.ParseInt(v.Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(v.Get("end"), 10, 64)
+		labels := []any{}
+		add := func(k, val string) {
+			labels = append(labels, map[string]any{"key": k, "value": map[string]any{"stringValue": val}})
+		}
+		switch {
+		case strings.HasSuffix(q, "} | count_over_time()") && !strings.Contains(q, "status=error"):
+		case strings.Contains(q, "histogram_over_time(span:duration) by ("+podAttr):
+			add(podAttr, "web-1")
+			add(versionAttr, "v1")
+			add(statusAttr, "unset")
+			add("__bucket", "0.033554432")
+		case strings.Contains(q, "count_over_time() by ("+podAttr):
+			add(podAttr, "web-1")
+			add(versionAttr, "v1")
+		default:
+			_, _ = w.Write([]byte(`{"series":[]}`))
+			return
+		}
+		one := map[string]any{"labels": labels}
+		if r.URL.Path == "/api/metrics/query" {
+			one["value"] = spans(start, end)
+		} else {
+			d, _ := time.ParseDuration(v.Get("step"))
+			step := int64(d.Seconds())
+			var samples []any
+			for at := floorDiv(start, step) * step; at < end+step; at += step {
+				samples = append(samples, map[string]any{"timestampMs": strconv.FormatInt(at*1000, 10), "value": spans(at-step, at)})
+			}
+			one["samples"] = samples
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"series": []any{one}})
+	}))
+	t.Cleanup(srv.Close)
+	return &tempoAPI{base: srv.URL, client: srv.Client()}
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
+}
+
+// The traffic shape counts the window the summary counts: the latency distribution's total and
+// the pods' requests are the summary's "Total in window", whatever the window's alignment to
+// Tempo's step grid. Summed from a range answer they counted the step before the window and
+// the rest of its last step too.
+func TestTrafficShapeCountsTheSummarysWindow(t *testing.T) {
+	a := testTrafficApp()
+	api := gridTempo(t)
+	sel := a.serviceSelectors("", "web")
+	for _, c := range []struct {
+		name     string
+		from, to time.Time
+	}{
+		{"03:13:00 to 04:01:45", time.Unix(1796958780, 0), time.Unix(1796961705, 0)},
+		{"on the minute", time.Unix(1796958780, 0), time.Unix(1796962380, 0)},
+		{"off the minute at both ends", time.Unix(1796958795, 0), time.Unix(1796962352, 0)},
+		{"three hours", time.Unix(1796958780, 0), time.Unix(1796969605, 0)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			summary := a.requestDetail(context.Background(), api, sel, "web", "service", detailScope{service: true}, c.from, c.to, log.DefaultLogger)
+			want := summary.Summary.Requests
+			if want != math.Floor(c.to.Sub(c.from).Seconds()/10) && want != math.Ceil(c.to.Sub(c.from).Seconds()/10) {
+				t.Fatalf("summary counts %v requests", want)
+			}
+			shape := a.queryTrafficShape(context.Background(), api, nil, queries.Capabilities{}, trafficScope{service: "web"}, c.from, c.to, log.DefaultLogger)
+			if shape.Latency.Total != want {
+				t.Errorf("latency distribution counts %v requests, the summary %v", shape.Latency.Total, want)
+			}
+			if len(shape.Pods) != 1 || shape.Pods[0].Requests != want || shape.Pods[0].Version != "v1" || !shape.Pods[0].Active {
+				t.Errorf("pods = %+v, want the summary's %v requests", shape.Pods, want)
+			}
+		})
+	}
 }
 
 func TestQueryTrafficShape(t *testing.T) {
