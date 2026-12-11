@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.41.0
 
 ### Features
 
@@ -29,6 +29,18 @@
   assigned, with the Issues tab's triage store. The list opens on the open groups; a resolved
   group that happens again after it was resolved shows as Regressed at the top. Triage states
   carry `statusAt`, when the status last changed.
+* **backend:** the backend exports the resolved error groups as the gauge
+  `apm_error_group_resolved{namespace, service, fingerprint}` on Grafana's plugin metrics
+  endpoint (`/metrics/plugins/nais-apm-app`), read from the triage store once a minute at most,
+  so a metric alert can fire when a resolved group is counted again.
+* **deploys:** faulty deploys. A version that started serving within the last hour and fails at
+  least 5% of its server requests in the last 10 minutes, three times (plus one point) what the
+  service's other versions failed in the last hour, is marked: a red "Faulty deploy" pill with
+  the numbers in the service list and the service header, the deploy marked critical in What
+  changed (so an investigation sees it) and a red deploy marker on the charts. The other versions
+  are normally just the previous one, which served up to the deploy and beside the new one during
+  a rollout, and the mark names them. One query over span metrics by `service.version` checks
+  every service; `GET /faulty-deploys` serves it, and the same check fits a metric alert rule.
 
 ## 0.40.0
 
