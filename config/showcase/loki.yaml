@@ -22,6 +22,11 @@ schema_config:
         prefix: index_
         period: 24h
 
+# The generator backfills hours of events into new streams: with unordered writes Loki refuses
+# entries more than max_chunk_age/2 behind a stream's newest one.
+ingester:
+  max_chunk_age: 24h
+
 storage_config:
   filesystem:
     directory: /loki/chunks

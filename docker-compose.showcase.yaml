@@ -234,6 +234,12 @@ services:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
       - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
+  load-generator:
+    environment:
+      # More shoppers than the demo's 5, so every chart has a steady line.
+      - LOCUST_USERS=25
+      - LOCUST_SPAWN_RATE=5
+
   frontend-proxy:
     environment:
       # Upstreams the newer proxy image routes to that this stack does not run: any resolvable
