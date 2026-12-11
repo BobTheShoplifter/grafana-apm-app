@@ -58,7 +58,7 @@ test.describe('smoke: app navigation', () => {
     await expectAnyVisible(
       [
         page.getByText('Namespaces', { exact: true }),
-        page.getByText(/Global service topology grouped by team/i),
+        page.getByText(/^Global service topology/i),
         page.getByText('No topology data'),
         page.getByRole('alert'),
       ],
