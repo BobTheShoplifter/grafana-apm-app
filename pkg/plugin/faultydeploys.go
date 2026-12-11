@@ -149,3 +149,51 @@ func (a *App) faultyDeploys(ctx context.Context, prom *queries.PrometheusClient,
 	sort.Slice(resp.Deploys, func(i, j int) bool { return resp.Deploys[i].ErrorRate > resp.Deploys[j].ErrorRate })
 	return resp, nil
 }
+
+func hasDeploy(changes []ChangeEvent) bool {
+	for _, c := range changes {
+		if c.Kind == changeKindDeploy && c.Scope == changeScopeService {
+			return true
+		}
+	}
+	return false
+}
+
+// markFaultyDeploy marks the service's deploy that rolled out its faulty version: the newest
+// deploy of that version, else the newest deploy in the hour before at (the check only flags a
+// version that started serving in that hour; span metrics and image tags can name versions
+// differently). Changes are oldest first. Pure apart from editing changes.
+func markFaultyDeploy(changes []ChangeEvent, found []FaultyDeploy, t changeTarget, at time.Time) {
+	var f *FaultyDeploy
+	for i := range found {
+		if found[i].Service == t.service && (t.namespace == "" || found[i].Namespace == "" || found[i].Namespace == t.namespace) {
+			f = &found[i]
+			break
+		}
+	}
+	if f == nil {
+		return
+	}
+	pick := -1
+	for i := len(changes) - 1; i >= 0; i-- {
+		c := changes[i]
+		if c.Kind != changeKindDeploy || c.Scope != changeScopeService {
+			continue
+		}
+		if c.Version == f.Version {
+			pick = i
+			break
+		}
+		if pick < 0 && c.Time >= at.Add(-time.Hour).Unix() {
+			pick = i
+		}
+	}
+	if pick < 0 {
+		return
+	}
+	c := &changes[pick]
+	c.Faulty = f
+	c.Severity = changeSeverityCritical
+	c.Detail = strings.TrimSpace(c.Detail + fmt.Sprintf(" Faulty: version %s fails %.1f%% of its requests in the last 10 minutes (%.0f requests), against %.1f%% for the service before it.",
+		f.Version, f.ErrorRate, f.Requests, f.BeforeRate))
+}

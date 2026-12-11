@@ -59,3 +59,44 @@ export function faultyDeployOf(
 ): FaultyDeploy | undefined {
   return deploys?.find((d) => d.service === service && (!namespace || !d.namespace || d.namespace === namespace));
 }
+
+/**
+ * Which of a service's deploys rolled out its faulty version: the newest deploy of that version,
+ * else the newest new-image deploy in the hour before now (span metrics and image tags can name
+ * versions differently). The same pick as the What changed list (backend markFaultyDeploy).
+ * Returns its index, or -1. Pure.
+ */
+export function faultyDeployIndex(
+  deploys: Array<{ time: number; version?: string; change?: string }>,
+  faulty: FaultyDeploy | undefined,
+  nowSec: number
+): number {
+  if (!faulty) {
+    return -1;
+  }
+  let pick = -1;
+  let pickTime = -Infinity;
+  let fallback = -1;
+  let fallbackTime = -Infinity;
+  deploys.forEach((d, i) => {
+    if (d.change === 'config') {
+      return;
+    }
+    if (d.version === faulty.version && d.time > pickTime) {
+      pick = i;
+      pickTime = d.time;
+    } else if (d.time >= nowSec - 3600 && d.time > fallbackTime) {
+      fallback = i;
+      fallbackTime = d.time;
+    }
+  });
+  return pick >= 0 ? pick : fallback;
+}
+
+/** The numbers behind a faulty mark, in one sentence. */
+export function faultyText(f: FaultyDeploy): string {
+  return (
+    `Faulty: ${f.version} fails ${f.errorRate.toFixed(1)}% of its requests in the last 10 minutes ` +
+    `(${Math.round(f.requests)} requests), against ${f.beforeRate.toFixed(1)}% before it.`
+  );
+}

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Button, Icon, Tooltip, useStyles2, useTheme2 } from '@grafana/ui';
+import { Badge, Button, Icon, Tooltip, useStyles2, useTheme2 } from '@grafana/ui';
 import { TrackedChange, TrackedChangeSource } from '../../api/whatChanged';
 import { CHANGE_KIND_META } from '../../pages/endpoint/changeMarkers';
 import { changeSubject, changeTimeLabel, durationLabel, offsetLabel, sortChanges } from './changeRows';
@@ -83,6 +83,7 @@ function ChangeRow({ change: c, atSec }: { change: TrackedChange; atSec?: number
             />
           )}
           <span className={styles.title}>{c.title}</span>
+          {c.faulty && <Badge text="Faulty" color="red" icon="exclamation-triangle" />}
           {c.count && c.count > 1 && !c.title.includes(String(c.count)) ? (
             <span className={styles.count}>×{c.count}</span>
           ) : null}

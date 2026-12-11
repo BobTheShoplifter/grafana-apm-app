@@ -69,3 +69,44 @@ func TestFaultyDeploys(t *testing.T) {
 		t.Error("no span metrics: nothing to check")
 	}
 }
+
+func TestMarkFaultyDeploy(t *testing.T) {
+	at := time.Unix(10_000, 0)
+	found := []FaultyDeploy{{Service: "payment", Namespace: "shop", Version: "1.7.0", ErrorRate: 55, BeforeRate: 0.4, Requests: 90}}
+	changes := func() []ChangeEvent {
+		return []ChangeEvent{
+			{Time: 6_000, Kind: changeKindDeploy, Scope: changeScopeService, Title: "Deploy 1.6.1", Version: "1.6.1", Severity: changeSeverityInfo},
+			{Time: 9_000, Kind: changeKindDeploy, Scope: changeScopeService, Title: "Deploy 1.7.0", Version: "1.7.0", Severity: changeSeverityInfo},
+			{Time: 9_500, Kind: changeKindRestart, Scope: changeScopeService, Title: "Restart"},
+		}
+	}
+	cs := changes()
+	markFaultyDeploy(cs, found, changeTarget{namespace: "shop", service: "payment"}, at)
+	if cs[1].Faulty == nil || cs[1].Severity != changeSeverityCritical || cs[1].Title != "Deploy 1.7.0" ||
+		!strings.Contains(cs[1].Detail, "fails 55.0% of its requests") {
+		t.Errorf("the 1.7.0 deploy = %+v", cs[1])
+	}
+	if cs[0].Faulty != nil || cs[2].Faulty != nil {
+		t.Error("only the faulty version's deploy is marked")
+	}
+
+	// Image tags that name versions differently: the newest deploy in the hour before.
+	cs = changes()
+	cs[1].Version = "sha-abc"
+	markFaultyDeploy(cs, found, changeTarget{namespace: "shop", service: "payment"}, at)
+	if cs[1].Faulty == nil || cs[0].Faulty != nil {
+		t.Errorf("fallback: %+v", cs)
+	}
+
+	// Another service, or no deploy in the hour: nothing.
+	cs = changes()
+	markFaultyDeploy(cs, found, changeTarget{namespace: "shop", service: "cart"}, at)
+	cs2 := changes()[:1]
+	cs2[0].Version = "x"
+	markFaultyDeploy(cs2, found, changeTarget{namespace: "shop", service: "payment"}, at)
+	for _, c := range append(cs, cs2...) {
+		if c.Faulty != nil {
+			t.Errorf("marked %+v", c)
+		}
+	}
+}

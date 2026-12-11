@@ -45,7 +45,7 @@ func (a *App) deployChanges(ctx context.Context, prom *queries.PrometheusClient,
 // deployEvent words a rollout as a change: a new version, or a new ReplicaSet with the same image.
 func deployEvent(d DeployMarker, workload, scope string) ChangeEvent {
 	ev := ChangeEvent{Time: d.Time, Kind: changeKindDeploy, Scope: scope, Workload: workload, Object: d.ReplicaSet,
-		Severity: changeSeverityInfo, Source: changeSourceReplicaSets}
+		Severity: changeSeverityInfo, Source: changeSourceReplicaSets, Version: d.Version}
 	switch {
 	case d.Change == deployChangeConfig:
 		ev.Kind = changeKindConfig

@@ -74,6 +74,10 @@ type ChangeEvent struct {
 	// Source is the data it came from: replicasets, kube-state-metrics, argo-rollouts, argocd or
 	// kubernetes-events. Deploy markers draw the replicasets ones.
 	Source string `json:"source"`
+	// Version is a deploy's version (its image tag).
+	Version string `json:"version,omitempty"`
+	// Faulty is set on the deploy that looks like it broke the service (faultydeploys.go).
+	Faulty *FaultyDeploy `json:"faulty,omitempty"`
 }
 
 // Change sources.
@@ -358,6 +362,14 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 	}
 
 	resp.Changes = finishChanges(all, from, to)
+	if !t.wholeNamespace() && hasDeploy(resp.Changes) {
+		calls := a.cachedOrDetectCapabilities(ctx).SpanMetrics.CallsMetric
+		if found, err := a.faultyDeploys(ctx, src.prom, calls, environment, to); err == nil {
+			markFaultyDeploy(resp.Changes, found.Deploys, t, to)
+		} else {
+			fail("faulty-deploys", err)
+		}
+	}
 	sort.Strings(resp.Incomplete)
 	if settled && !resp.uncacheable() {
 		changeEventAnswers.set(key, resp, changeRangeKeep)

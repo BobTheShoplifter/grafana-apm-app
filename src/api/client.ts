@@ -1,4 +1,5 @@
 import { getBackendSrv } from '@grafana/runtime';
+import type { FaultyDeploy } from './faultyDeploys';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
 import type { LatencyDistribution } from './trafficShape';
@@ -1293,6 +1294,8 @@ export interface DeployMarker {
   change?: 'image' | 'config';
   /** The previous ReplicaSet's version, when known. */
   previous?: string;
+  /** Set on the deploy that looks like it broke the service (marked in the browser). */
+  faulty?: FaultyDeploy;
 }
 
 export interface DeploysResponse {

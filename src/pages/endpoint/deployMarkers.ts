@@ -11,6 +11,7 @@ import {
 } from '@grafana/scenes';
 import { merge, Unsubscribable } from 'rxjs';
 import { DeployMarker, getDeploys } from '../../api/client';
+import { faultyDeployIndex, faultyDeployOf, faultyText, getFaultyDeploys } from '../../api/faultyDeploys';
 import {
   ChangeMarkersLayer,
   addChangesLinks,
@@ -57,14 +58,31 @@ export function loadDeploys(ref: DeployRef, fromMs: number, toMs: number): Promi
     return hit.deploys;
   }
   const deploys = Promise.resolve()
-    .then(() => getDeploys(ref.namespace, ref.service, fromMs, toMs))
-    .then((r) => r?.deploys ?? [])
+    .then(() =>
+      Promise.all([
+        getDeploys(ref.namespace, ref.service, fromMs, toMs),
+        getFaultyDeploys(ref.environment).catch(() => undefined),
+      ])
+    )
+    .then(([r, f]) => markFaultyMarker(r?.deploys ?? [], f?.deploys, ref))
     .catch(() => {
       loads.delete(key);
       return [];
     });
   loads.set(key, { at: now, deploys });
   return deploys;
+}
+
+/** Marks the deploy that rolled out the service's faulty version, when it has one. Pure. */
+export function markFaultyMarker(
+  deploys: DeployMarker[],
+  faulty: Parameters<typeof faultyDeployOf>[0],
+  ref: DeployRef,
+  nowSec = Date.now() / 1000
+): DeployMarker[] {
+  const f = faultyDeployOf(faulty, ref.service, ref.namespace);
+  const i = faultyDeployIndex(deploys, f, nowSec);
+  return i < 0 || !f ? deploys : deploys.map((d, j) => (j === i ? { ...d, faulty: f } : d));
 }
 
 /** Forget shared loads (tests). */
@@ -78,7 +96,8 @@ export function deployText(d: DeployMarker): string {
     return `Config change${d.version ? `, same image ${d.version}` : ''} (${d.replicaSet})`;
   }
   const text = d.version ? `Deploy ${d.version} (${d.replicaSet})` : `Deploy ${d.replicaSet}`;
-  return d.previous && d.previous !== d.version ? `${text}, replacing ${d.previous}` : text;
+  const full = d.previous && d.previous !== d.version ? `${text}, replacing ${d.previous}` : text;
+  return d.faulty ? `${full}. ${faultyText(d.faulty)}` : full;
 }
 
 /** A rollout's kind in the legend: a config change when it kept the previous image. */
@@ -99,7 +118,7 @@ export function deployAnnotationFrame(deploys: DeployMarker[], color: string, co
         name: 'title',
         type: FieldType.string,
         config: {},
-        values: deploys.map((d) => (config(d) ? 'Config change' : 'Deploy')),
+        values: deploys.map((d) => (config(d) ? 'Config change' : d.faulty ? 'Faulty deploy' : 'Deploy')),
       },
       { name: 'text', type: FieldType.string, config: {}, values: deploys.map(deployText) },
       { name: 'tags', type: FieldType.other, config: {}, values: deploys.map((d) => [deployKind(d)]) },
@@ -107,11 +126,19 @@ export function deployAnnotationFrame(deploys: DeployMarker[], color: string, co
         name: 'color',
         type: FieldType.string,
         config: {},
-        values: deploys.map((d) => (config(d) ? configColor : color)),
+        values: deploys.map((d) => (config(d) ? configColor : d.faulty ? faultyColor() : color)),
       },
       { name: 'isRegion', type: FieldType.boolean, config: {}, values: deploys.map(() => false) },
     ],
   };
+}
+
+function faultyColor(): string {
+  try {
+    return config.theme2.visualization.getColorByName('red') || '#E02F44';
+  } catch {
+    return '#E02F44';
+  }
 }
 
 function markerColor(): string {

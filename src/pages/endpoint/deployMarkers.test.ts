@@ -13,6 +13,11 @@ import {
   withDeployMarkers,
 } from './deployMarkers';
 
+jest.mock('../../api/faultyDeploys', () => ({
+  ...jest.requireActual('../../api/faultyDeploys'),
+  getFaultyDeploys: jest.fn().mockResolvedValue({ deploys: [], at: 0 }),
+}));
+
 jest.mock('../../api/client', () => ({
   getDeploys: jest.fn(),
 }));
@@ -148,5 +153,31 @@ describe('withDeployMarkers', () => {
     } finally {
       deactivate();
     }
+  });
+});
+
+describe('markFaultyMarker', () => {
+  const { markFaultyMarker, deployAnnotationFrame } = jest.requireActual('./deployMarkers');
+  it('marks the faulty version red with its numbers', () => {
+    const faulty = [
+      { service: 'payment', namespace: 'shop', version: '1.7.0', errorRate: 55, beforeRate: 0.4, requests: 90 },
+    ];
+    const marked = markFaultyMarker(
+      [
+        { time: 100, replicaSet: 'payment-a', version: '1.6.1' },
+        { time: 200, replicaSet: 'payment-b', version: '1.7.0', previous: '1.6.1' },
+      ],
+      faulty,
+      { namespace: 'shop', service: 'payment' },
+      300
+    );
+    expect(marked[0].faulty).toBeUndefined();
+    expect(marked[1].faulty?.version).toBe('1.7.0');
+    const frame = deployAnnotationFrame(marked, 'purple');
+    const field = (name: string) => frame.fields.find((f: { name: string }) => f.name === name).values;
+    expect(field('title')).toEqual(['Deploy', 'Faulty deploy']);
+    expect(field('color')[0]).toBe('purple');
+    expect(field('color')[1]).not.toBe('purple');
+    expect(field('text')[1]).toContain('fails 55.0% of its requests');
   });
 });

@@ -1,3 +1,4 @@
+import type { FaultyDeploy } from './faultyDeploys';
 import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
@@ -55,6 +56,10 @@ export interface TrackedChange {
   count?: number;
   /** The data it came from. Deploy markers draw the `replicasets` ones. */
   source: 'replicasets' | 'kube-state-metrics' | 'argo-rollouts' | 'argocd' | 'kubernetes-events' | 'falco';
+  /** A deploy's version (its image tag). */
+  version?: string;
+  /** Set on the deploy that looks like it broke the service. */
+  faulty?: FaultyDeploy;
 }
 
 /** Whether the data behind one kind of change exists. */
