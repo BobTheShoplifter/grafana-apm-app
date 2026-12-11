@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { css, cx } from '@emotion/css';
 import { dateTimeFormat, GrafanaTheme2 } from '@grafana/data';
-import { Alert, FilterPill, Icon, Input, LoadingPlaceholder, TextLink, useStyles2 } from '@grafana/ui';
+import { Alert, Badge, FilterPill, Icon, Input, LoadingPlaceholder, TextLink, useStyles2 } from '@grafana/ui';
 import {
   getServiceSecurity,
   isUrgentPriority,
+  LoadedPackages,
   RuntimeEvent,
   RuntimeSecurity,
   SecurityCVE,
@@ -166,6 +167,7 @@ function Vulnerabilities({
           truncated={!!data.cvesTruncated}
           current={current}
           multiImage={runningCount(data.images) > 1}
+          loaded={data.loaded}
         />
       ) : (
         <p className={styles.muted}>
@@ -188,28 +190,33 @@ function CVETable({
   truncated,
   current,
   multiImage,
+  loaded,
 }: {
   cves: SecurityCVE[];
   truncated: boolean;
   current?: SecurityImage;
   multiImage: boolean;
+  /** The processes' loaded-packages reports; undefined when none came in. */
+  loaded?: LoadedPackages;
 }) {
   const styles = useStyles2(getStyles);
-  const [fixableOnly, setFixableOnly] = useState(false);
+  const [view, setView] = useState<'all' | 'fixable' | 'loaded'>('all');
   const [search, setSearch] = useState('');
   const [showAll, setShowAll] = useState(false);
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return cves.filter(
       (c) =>
-        (!fixableOnly || !!c.fixed) &&
+        (view !== 'fixable' || !!c.fixed) &&
+        (view !== 'loaded' || c.loaded === true) &&
         (!q ||
           c.id.toLowerCase().includes(q) ||
           c.package.toLowerCase().includes(q) ||
           (c.title ?? '').toLowerCase().includes(q))
     );
-  }, [cves, fixableOnly, search]);
+  }, [cves, view, search]);
   const fixable = cves.filter((c) => !!c.fixed).length;
+  const loadedCount = cves.filter((c) => c.loaded === true).length;
   const listed = new Set(cves.map((c) => c.severity));
   // A store may keep the per-CVE series for some severities only (to save series): say which.
   const countsOnly =
@@ -231,9 +238,23 @@ function CVETable({
           value={search}
           onChange={(e) => setSearch(e.currentTarget.value)}
         />
-        <FilterPill label={`All (${cves.length})`} selected={!fixableOnly} onClick={() => setFixableOnly(false)} />
-        <FilterPill label={`Fixable (${fixable})`} selected={fixableOnly} onClick={() => setFixableOnly(true)} />
+        <FilterPill label={`All (${cves.length})`} selected={view === 'all'} onClick={() => setView('all')} />
+        <FilterPill label={`Fixable (${fixable})`} selected={view === 'fixable'} onClick={() => setView('fixable')} />
+        {loaded && (
+          <FilterPill
+            label={`Loaded at runtime (${loadedCount})`}
+            selected={view === 'loaded'}
+            onClick={() => setView('loaded')}
+          />
+        )}
       </div>
+      {loaded && (
+        <p className={styles.muted}>
+          {loadedCount} of {cves.length} are in packages the service&apos;s processes load ({loaded.pods} process
+          {loaded.pods === 1 ? '' : 'es'} reported {loaded.count.toLocaleString('en-US')} packages). The others sit in
+          the image without being loaded.
+        </p>
+      )}
       {countsOnly.length > 0 && (
         <p className={styles.muted}>
           {countsOnly.join(' and ')} CVEs are counted above but not listed: the per-CVE series is kept for the other
@@ -253,6 +274,7 @@ function CVETable({
             <col className={styles.verCol} />
             <col className={styles.verCol} />
             <col className={styles.scoreCol} />
+            {loaded && <col className={styles.runsCol} />}
             {multiImage && <col className={styles.pkgCol} />}
           </colgroup>
           <thead>
@@ -263,6 +285,7 @@ function CVETable({
               <th>Installed</th>
               <th>Fixed in</th>
               <th className={styles.right}>Score</th>
+              {loaded && <th>Runtime</th>}
               {multiImage && <th>Images</th>}
             </tr>
           </thead>
@@ -293,6 +316,19 @@ function CVETable({
                   {c.fixed || 'no fix yet'}
                 </td>
                 <td className={styles.num}>{c.score ? c.score.toFixed(1) : '–'}</td>
+                {loaded && (
+                  <td>
+                    {c.loaded ? (
+                      <Badge
+                        text="Loaded"
+                        color="orange"
+                        tooltip="A process of the service loads this package version"
+                      />
+                    ) : (
+                      <span className={styles.muted}>Not loaded</span>
+                    )}
+                  </td>
+                )}
                 {multiImage && <td className={styles.sub}>{c.images.join(', ')}</td>}
               </tr>
             ))}
@@ -623,6 +659,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   scoreCol: css`
     width: 72px;
+  `,
+  runsCol: css`
+    width: 104px;
   `,
   numCol: css`
     width: 9%;

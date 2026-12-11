@@ -58,10 +58,7 @@ func runSecurityOverviewTool(ctx context.Context, inv *investigation, raw json.R
 	}
 	ctx = withAuthContext(ctx, client)
 	caps := inv.app.cachedOrDetectCapabilities(ctx)
-	var loki *lokiSource
-	if caps.Security.RuntimeEvents {
-		loki = inv.app.changeLoki(inv.headers, inv.token, inv.env)
-	}
+	loki := inv.app.changeLoki(inv.headers, inv.token, inv.env)
 	resp := inv.app.serviceSecurity(ctx, client, loki, caps.Security, ns, svc, inv.env, start, end)
 	return truncate(formatServiceSecurity(svc, ns, resp, start, end), maxToolResultChars), nil
 }
@@ -144,6 +141,16 @@ func writeSecurityVulns(b *strings.Builder, r ServiceSecurityResponse) {
 		return
 	}
 	fmt.Fprintf(b, "CVEs in the running images (%d listed, most severe and fixable first):\n", len(r.CVEs))
+	if r.Loaded != nil {
+		loaded := 0
+		for _, c := range r.CVEs {
+			if c.Loaded != nil && *c.Loaded {
+				loaded++
+			}
+		}
+		fmt.Fprintf(b, "%d of them are in packages the service's processes load (reports from %d processes, %d packages).\n",
+			loaded, r.Loaded.Pods, r.Loaded.Count)
+	}
 	for i, c := range r.CVEs {
 		if i == maxSecurityToolCVEs {
 			fmt.Fprintf(b, "... and %d more.\n", len(r.CVEs)-i)
@@ -152,6 +159,13 @@ func writeSecurityVulns(b *strings.Builder, r ServiceSecurityResponse) {
 		fix := "no fix yet"
 		if c.Fixed != "" {
 			fix = "fixed in " + c.Fixed
+		}
+		if c.Loaded != nil {
+			if *c.Loaded {
+				fix += "; loaded at runtime"
+			} else {
+				fix += "; not loaded by the processes"
+			}
 		}
 		fmt.Fprintf(b, "- %s %s in %s %s (%s)", c.Severity, c.ID, c.Package, c.Installed, fix)
 		if c.Title != "" {

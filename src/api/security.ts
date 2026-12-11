@@ -64,6 +64,18 @@ export interface SecurityCVE {
   url?: string;
   /** The running images that have it. */
   images: string[];
+  /** Whether the service's processes load this package version; missing without their reports. */
+  loaded?: boolean;
+}
+
+/** What the service's processes reported loading (observe's loaded_packages log lines). */
+export interface LoadedPackages {
+  /** Distinct name@version entries. */
+  count: number;
+  /** Processes that reported. */
+  pods: number;
+  /** Newest report, unix ms. */
+  at: number;
 }
 
 export interface SecurityTrendPoint {
@@ -112,6 +124,8 @@ export interface ServiceSecurityResponse {
   trend: SecurityTrendPoint[];
   trendStep: number;
   runtime?: RuntimeSecurity;
+  /** The processes' loaded-packages reports; missing when none came in. */
+  loaded?: LoadedPackages;
   incomplete?: string[];
 }
 

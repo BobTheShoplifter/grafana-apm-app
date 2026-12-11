@@ -80,6 +80,37 @@ describe('SecurityTab', () => {
     expect(within(screen.getByTestId('security-cves')).queryByText('CVE-2026-2')).not.toBeInTheDocument();
   });
 
+  it('marks the CVEs in packages the processes load, from their reports', async () => {
+    respond({
+      cves: [
+        {
+          id: 'CVE-2026-1',
+          severity: 'High',
+          package: 'undici',
+          installed: '6.28.0',
+          images: [running.image],
+          loaded: true,
+        },
+        {
+          id: 'CVE-2026-2',
+          severity: 'High',
+          package: 'tar',
+          installed: '7.5.22',
+          images: [running.image],
+          loaded: false,
+        },
+      ],
+      loaded: { count: 742, pods: 2, at: 1_700_000_000_000 },
+    });
+    renderTab();
+    expect(await screen.findByText(/1 of 2 are in packages the service's processes load/)).toBeInTheDocument();
+    const table = screen.getByTestId('security-cves');
+    expect(within(table).getByText('Loaded')).toBeInTheDocument();
+    expect(within(table).getByText('Not loaded')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Loaded at runtime (1)'));
+    expect(within(screen.getByTestId('security-cves')).queryByText('CVE-2026-2')).not.toBeInTheDocument();
+  });
+
   it('says where the CVE list comes from when the per-CVE metric is off', async () => {
     respond({ sources: { vulnerabilities: true, cveDetail: false, runtimeEvents: false } });
     renderTab();
