@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.42.0
+
+### Bug Fixes
+
+* **backend:** the latency distribution and requests per pod count exactly the window, so they
+  match the service summary (they summed a TraceQL range answer, whose first and last steps reach
+  past the window's edges: 812 requests against the summary's 793). Their percentiles now equal
+  the summary's.
+* **backend:** the Deployments table's per-version requests and error rates, and every error
+  group's count (Backend tab and endpoint page), count exactly the window the same way; the
+  versions add up to the summary, and a version's or group's last seen stays inside the window.
+* **backend:** the change-flags row names only the comparisons it made ("No unusual changes vs
+  last week", "since 2.3.1", "No new error types") instead of "No unusual changes vs ." when
+  nothing could be compared, and says "no data" rather than "only 0%" when last week has none.
+* **backend:** Errors by status code names gRPC errors by their code ("13 INTERNAL"), and failed
+  gRPC requests without one "no status code (gRPC)"; the older `http.status_code` attribute is
+  read too. Over span metrics without any status code, the failed requests show as "no status
+  code" instead of "No failed requests".
+* **backend:** a gRPC service's inbound methods are listed as "gRPC Methods" (or "Endpoints" when
+  protocols mix), not "HTTP Endpoints", and the outbound gRPC group holds only client calls.
+* **databases:** a server is named after its database's address from the exporter's labels
+  (e.g. `astronomy-db:5432`), not after the exporter twice ("postgres-exporter
+  postgres-exporter:9187", which the page also cut to ":9"). Ids are unchanged.
+* **security:** the fleet page's filter reads "Urgent runtime events" (Falco Warning and above),
+  so a 0 there no longer looks wrong next to the Runtime events column.
+* **queues:** Processed counts each consumer service once (a consumer recording both a receive
+  and a process span per message was counted twice), the column says it sums the consumer
+  services, and the time-in-queue note explains why it is empty instead of reporting "0 pairs in
+  0 sampled traces".
+* **service map:** the shared header time picker (an absolute window showed as a raw ISO string),
+  a description that matches the selected view, a graph that fills the page, and the namespaces
+  view until the fleet size is known, so a large fleet does not load the full map for nothing.
+* **ui:** Dependencies, Jobs, Namespace overview, Ops Status and Status Board use the shared
+  header time picker too; an absolute window no longer shows as a raw ISO string.
+
 ## 0.41.0
 
 ### Features
