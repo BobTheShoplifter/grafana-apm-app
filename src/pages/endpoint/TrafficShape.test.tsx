@@ -71,6 +71,8 @@ describe('week comparison text', () => {
     const partial = week(6000, 2000, { partial: true });
     partial.lastWeek.coverage = 0.25;
     expect(weekChangeParts(partial)).toEqual(['data for only 25% of that window, so no comparison']);
+    partial.lastWeek.coverage = 0;
+    expect(weekChangeParts(partial)).toEqual(['no data for that window, so no comparison']);
     expect(weekChangeParts(week(0, 0, { failed: true }))).toEqual(['the metrics store did not answer']);
     expect(weekChangeParts(undefined)).toEqual([]);
   });

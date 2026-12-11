@@ -82,13 +82,10 @@ export function ChangeFlagsView({
     return null;
   }
   const deploy = data.deploy;
-  const compared = [
-    data.lastWeekChecked && 'last week',
-    data.deployChecked && deploy && `before ${deployName(deploy)}`,
-  ].filter(Boolean);
+  const calm = calmText(data);
   const missing = data.incomplete ?? [];
   const notes = changeNotes(data);
-  if (data.flags.length === 0 && compared.length === 0 && missing.length === 0 && notes.length === 0) {
+  if (data.flags.length === 0 && !calm && missing.length === 0 && notes.length === 0) {
     return null;
   }
   const bar = (
@@ -112,12 +109,12 @@ export function ChangeFlagsView({
             </button>
           );
         })
-      ) : (
+      ) : calm ? (
         <span className={styles.calm}>
           <Icon name="check-circle" className={styles.calmIcon} />
-          No unusual changes vs {compared.join(' or ')}.
+          {calm}
         </span>
-      )}
+      ) : null}
       {deploy?.version && (
         <button
           type="button"
@@ -148,12 +145,31 @@ export function ChangeFlagsView({
   );
 }
 
+/**
+ * The line for a window without flags, naming what it was compared with: "No unusual changes vs
+ * last week or since 1.42.0.", or "No new error types." when that was the only check. Null when
+ * nothing was compared (the notes say why). Pure, for tests.
+ */
+export function calmText(data: ServiceChangesResponse): string | null {
+  const compared = [
+    data.lastWeekChecked ? 'vs last week' : '',
+    data.deployChecked && data.deploy ? `since ${deployName(data.deploy)}` : '',
+  ].filter(Boolean);
+  if (compared.length > 0) {
+    return `No unusual changes ${compared.join(' or ')}.`;
+  }
+  return data.errorTypesChecked ? 'No new error types.' : null;
+}
+
 /** What the window could not be compared with, and why. Pure, for tests. */
 export function changeNotes(data: ServiceChangesResponse): string[] {
   const out: string[] = [];
   if (data.lastWeekPartial) {
+    const pct = Math.round((data.lastWeekCoverage ?? 0) * 100);
     out.push(
-      `Not compared with last week: span metrics cover only ${Math.round((data.lastWeekCoverage ?? 0) * 100)}% of those hours.`
+      pct > 0
+        ? `Not compared with last week: span metrics cover only ${pct}% of those hours.`
+        : 'Not compared with last week: span metrics have no data for those hours.'
     );
   }
   if (data.errorTypesChecked && data.errorTypesWindow) {

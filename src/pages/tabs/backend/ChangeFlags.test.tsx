@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChangeFlag, ServiceChangesResponse, getServiceChanges } from '../../../api/changes';
-import { ChangeFlags, ChangeFlagsView, changeNotes, flagAction, flagTitle } from './ChangeFlags';
+import { ChangeFlags, ChangeFlagsView, calmText, changeNotes, flagAction, flagTitle } from './ChangeFlags';
 import { backendSectionId } from './changeLinks';
 
 jest.mock('../../../api/changes', () => ({
@@ -70,9 +70,41 @@ describe('ChangeFlags', () => {
         onCompare={onCompare}
       />
     );
-    expect(screen.getByText(/No unusual changes vs last week or before sha-a1b2c3d4e5f6\./)).toBeInTheDocument();
+    expect(screen.getByText('No unusual changes vs last week or since sha-a1b2c3d4e5f6.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Deployed sha-a1b2c3d4e5f6 .* Compare/ }));
     expect(onCompare).toHaveBeenCalledWith('sha-a1b2c3d4e5f6abc');
+  });
+
+  it('names only what the window was compared with', () => {
+    const deploy = { version: '1.42.0', at: deployedAt, source: 'version' as const };
+    const none = { ...base, lastWeekChecked: false, errorTypesChecked: false };
+    expect(calmText({ ...base, deployChecked: true, deploy })).toBe('No unusual changes vs last week or since 1.42.0.');
+    expect(calmText(base)).toBe('No unusual changes vs last week.');
+    expect(calmText({ ...none, deployChecked: true, deploy })).toBe('No unusual changes since 1.42.0.');
+    expect(calmText({ ...none, deployChecked: true, deploy: { at: deployedAt, source: 'replicaset' } })).toBe(
+      'No unusual changes since the last rollout.'
+    );
+    // A deploy too recent to compare is not a comparison.
+    expect(calmText({ ...base, deploy })).toBe('No unusual changes vs last week.');
+    expect(calmText({ ...none, errorTypesChecked: true })).toBe('No new error types.');
+    expect(calmText(none)).toBeNull();
+  });
+
+  it('claims no comparison it did not make', () => {
+    // Last week without span metrics, no deploy, traces too short to tell a new error type.
+    render(
+      <ChangeFlagsView
+        data={{ ...base, lastWeekChecked: false, errorTypesChecked: false, lastWeekPartial: true, lastWeekCoverage: 0 }}
+        loading={false}
+        error={null}
+        onCompare={jest.fn()}
+      />
+    );
+    expect(screen.queryByText(/No unusual changes/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ vs \./)).not.toBeInTheDocument();
+    expect(
+      screen.getByText('Not compared with last week: span metrics have no data for those hours.')
+    ).toBeInTheDocument();
   });
 
   it('shows nothing for a quiet service', () => {
@@ -133,6 +165,9 @@ describe('changeNotes', () => {
       'New error types checked over the last 24 hours (they need the traces before).',
     ]);
     expect(changeNotes(base)).toEqual([]);
+    expect(changeNotes({ ...base, lastWeekPartial: true, lastWeekCoverage: 0 })).toEqual([
+      'Not compared with last week: span metrics have no data for those hours.',
+    ]);
   });
 
   it('shows the notes on a window with nothing else to say', () => {

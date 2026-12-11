@@ -49,7 +49,10 @@ export function weekChangeParts(week: WeekOverWeek | undefined): string[] {
   const t = week.thisWeek;
   const l = week.lastWeek;
   if (week.partial) {
-    return [`data for only ${Math.round(l.coverage * 100)}% of that window, so no comparison`];
+    const pct = Math.round(l.coverage * 100);
+    return [
+      pct > 0 ? `data for only ${pct}% of that window, so no comparison` : 'no data for that window, so no comparison',
+    ];
   }
   if (!(l.requests > 0)) {
     return ['no requests then'];
