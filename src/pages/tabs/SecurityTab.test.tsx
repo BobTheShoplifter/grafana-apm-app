@@ -160,6 +160,21 @@ describe('SecurityTab', () => {
     expect(screen.getByText(/No Falco events in the service/)).toBeInTheDocument();
   });
 
+  it('keeps the previous answer dimmed with "Updating…" while a new range loads', async () => {
+    respond({});
+    const { rerender } = renderTab();
+    await screen.findByText('registry/shop/api:2');
+    expect(screen.queryByText(/Updating/)).not.toBeInTheDocument();
+    (getServiceSecurity as jest.Mock).mockReturnValue(new Promise(() => {}));
+    rerender(
+      <MemoryRouter>
+        <SecurityTab service="api" namespace="shop" environment="dev" />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText(/Updating/)).toBeInTheDocument();
+    expect(screen.getByText('registry/shop/api:2')).toBeInTheDocument();
+  });
+
   it('needs a namespace', () => {
     renderTab('');
     expect(screen.getByText('No namespace')).toBeInTheDocument();

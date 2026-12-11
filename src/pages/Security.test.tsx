@@ -95,7 +95,7 @@ describe('Security page', () => {
     expect(rows[0]).toHaveTextContent('shop/api');
     expect(rows[1]).toHaveTextContent('13 (3 urgent)');
     fireEvent.click(rows[0]);
-    expect(mockNavigate).toHaveBeenCalledWith('services/shop/api?tab=security');
+    expect(mockNavigate).toHaveBeenCalledWith('services/shop/api', { tab: 'security', environment: '' });
     // A platform container is not an APM service: no link.
     fireEvent.click(rows[1]);
     expect(mockNavigate).toHaveBeenCalledTimes(1);
