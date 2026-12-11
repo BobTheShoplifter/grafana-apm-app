@@ -29,8 +29,8 @@ func TestFaultyQueries(t *testing.T) {
 			t.Errorf("check lacks %q:\n%s", want, check)
 		}
 	}
-	if !strings.HasPrefix(before, "sum by (service_name, service_namespace, deployment_environment) (rate(") ||
-		!strings.Contains(before, "[1h] offset 1h)) / sum by") {
+	if !strings.HasPrefix(before, "(sum by (service_name, service_namespace, deployment_environment) (rate(") ||
+		!strings.Contains(before, "[1h] offset 1h)) * 0) / sum by") {
 		t.Errorf("before = %s", before)
 	}
 }

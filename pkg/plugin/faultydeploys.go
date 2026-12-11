@@ -80,8 +80,10 @@ func (a *App) faultyQueries(callsMetric, env string) (check, before string) {
 	w := promDuration(faultyWindow)
 	all := func(rangeOffset string) string { return fmt.Sprintf("%s{%s}[%s]", callsMetric, sel, rangeOffset) }
 	errs := func(rangeOffset string) string { return fmt.Sprintf("%s{%s}[%s]", callsMetric, errSel, rangeOffset) }
-	before = fmt.Sprintf("sum by (%s) (rate(%s offset 1h)) / sum by (%s) (rate(%s offset 1h))",
-		svcBy, errs("1h"), svcBy, all("1h"))
+	// A service without a single error in that hour has no error series: count it as zero, or
+	// the comparison below finds no match and a healthy service could never be flagged.
+	before = fmt.Sprintf("(sum by (%[1]s) (rate(%[2]s offset 1h)) or sum by (%[1]s) (rate(%[3]s offset 1h)) * 0) / sum by (%[1]s) (rate(%[3]s offset 1h))",
+		svcBy, errs("1h"), all("1h"))
 	check = fmt.Sprintf(
 		"((sum by (%[1]s) (rate(%[3]s)) / sum by (%[1]s) (rate(%[4]s))) > %[6]g "+
 			"and on (%[1]s) sum by (%[1]s) (increase(%[4]s)) >= %[7]d) "+
