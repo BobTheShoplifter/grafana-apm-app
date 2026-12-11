@@ -450,8 +450,10 @@ func commonRequestQueries(s endpointSelectors, r, rErr string, serviceScope bool
 		{key: "downP95", query: r + " >> " + s.outbound("") + ` | quantile_over_time(span:duration, .95) ` + peerBy, instant: true},
 		{key: "downTime", query: r + " >> " + s.outbound("") + ` | sum_over_time(span:duration) ` + peerBy, instant: true},
 
-		// Deployed versions, bucketed so first and last seen fall out of the series.
+		// Deployed versions, bucketed so first and last seen fall out of the series, and their
+		// requests over exactly the window (buildVersions).
 		{key: "verCount", query: r + ` | count_over_time() by (resource.service.version)`},
+		{key: "verTotal", query: r + ` | count_over_time() by (resource.service.version)`, instant: true},
 		{key: "verErrors", query: rErr + ` | count_over_time() by (resource.service.version)`, instant: true},
 		{key: "verP95", query: r + ` | quantile_over_time(span:duration, .95) by (resource.service.version)`, instant: true},
 
@@ -599,7 +601,7 @@ func assembleEndpointDetail(name, kind string, r map[string][]tmSeries, from, to
 		resp.Summary.UntracedRate = (count - traced) / secs
 	}
 	resp.Downstreams = buildDownstreams(r, count, totalTime, secs)
-	resp.Versions = buildVersions(r, secs, step)
+	resp.Versions = buildVersions(r, from, to, step)
 	resp.SpansDownstream = buildSpanRows(r["spDownCount"], r["spDownTime"], r["spDownErrors"], count, totalTime, false)
 	resp.SpansUpstream = buildSpanRows(r["spUpCount"], r["spUpTime"], r["spUpErrors"], count, totalTime, true)
 	resp.Errors = buildErrorGroups(r["errSelf"], r["errInner"])
@@ -726,7 +728,14 @@ func buildDownstreams(r map[string][]tmSeries, requests, totalTime, secs float64
 	return out
 }
 
-func buildVersions(r map[string][]tmSeries, secs float64, step time.Duration) []EndpointVersion {
+// buildVersions lists the versions that served requests in the window. Their requests are the
+// instant count's, exactly the window's like the summary's: summed, the bucketed count would
+// also count its first and last steps' time outside the window. First and last seen come from
+// the bucketed count, whose sample at T counts (T-step, T] (windowPoints drops the one before
+// the window).
+func buildVersions(r map[string][]tmSeries, from, to time.Time, step time.Duration) []EndpointVersion {
+	secs := math.Max(to.Sub(from).Seconds(), 1)
+	stepMs := step.Milliseconds()
 	errsBy := map[string]float64{}
 	for _, s := range r["verErrors"] {
 		errsBy[s.Labels["resource.service.version"]] += finite(s.Value)
@@ -735,8 +744,13 @@ func buildVersions(r map[string][]tmSeries, secs float64, step time.Duration) []
 	for _, s := range r["verP95"] {
 		p95By[s.Labels["resource.service.version"]] = finite(s.Value) * 1000
 	}
+	requestsBy := map[string]float64{}
+	for _, s := range r["verTotal"] {
+		requestsBy[s.Labels["resource.service.version"]] += finite(s.Value)
+	}
+	counts := windowPoints(r["verCount"], from, to, step)
 	var lastBucket int64
-	for _, s := range r["verCount"] {
+	for _, s := range counts {
 		for _, p := range s.Points {
 			if p.TimeMs > lastBucket {
 				lastBucket = p.TimeMs
@@ -744,32 +758,29 @@ func buildVersions(r map[string][]tmSeries, secs float64, step time.Duration) []
 		}
 	}
 	out := []EndpointVersion{}
-	for _, s := range r["verCount"] {
-		v := EndpointVersion{Version: s.Labels["resource.service.version"]}
+	for _, s := range counts {
+		key := s.Labels["resource.service.version"]
+		v := EndpointVersion{Version: key, Requests: requestsBy[key]}
 		if v.Version == "" {
 			v.Version = "unknown"
 		}
+		var firstEnd, lastEnd int64
 		for _, p := range s.Points {
-			val := finite(p.Value)
-			if val <= 0 {
+			if finite(p.Value) <= 0 {
 				continue
 			}
-			if v.Requests == 0 || p.TimeMs < v.FirstSeen {
-				v.FirstSeen = p.TimeMs
+			if firstEnd == 0 || p.TimeMs < firstEnd {
+				firstEnd = p.TimeMs
 			}
-			v.Requests += val
-			if p.TimeMs > v.LastSeen {
-				v.LastSeen = p.TimeMs
-			}
+			lastEnd = max(lastEnd, p.TimeMs)
 		}
-		if v.Requests <= 0 {
+		if v.Requests <= 0 || lastEnd == 0 {
 			continue
 		}
-		// A bucket is stamped with its start; the version was last seen within it.
-		v.LastSeen += step.Milliseconds()
-		v.Active = lastBucket > 0 && v.LastSeen-step.Milliseconds() >= lastBucket
+		v.FirstSeen = max(firstEnd-stepMs, from.UnixMilli())
+		v.LastSeen = min(lastEnd, to.UnixMilli())
+		v.Active = lastEnd >= lastBucket
 		v.Rate = v.Requests / secs
-		key := s.Labels["resource.service.version"]
 		v.ErrorRate = pct(errsBy[key], v.Requests)
 		v.P95Ms = p95By[key]
 		out = append(out, v)

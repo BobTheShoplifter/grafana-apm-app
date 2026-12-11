@@ -161,7 +161,8 @@ func emptyErrorTracking(note string) ErrorTrackingResponse {
 
 // errorQueries are the TraceQL queries of the error tracking.
 type errorQueries struct {
-	// window: errors in the window by identity and version, bucketed.
+	// window: errors in the window by identity and version, bucketed; also asked as an instant
+	// query for the counts (groupErrorSeries).
 	window string
 	// history: the same over the lookback, without the version (resource attributes cost a
 	// scan of every span's resource).
@@ -223,11 +224,12 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 
 	var (
 		wg                         sync.WaitGroup
-		window                     []tmSeries
+		window, totals             []tmSeries
 		hist                       *errorHistory
 		vers                       *errVersionTimeline
 		sample                     []tempoTrace
-		wErr, hErr, vErr, sErr     error
+		wErr, tErr, hErr, vErr     error
+		sErr                       error
 		histFrom, histEnd, verFrom time.Time
 	)
 	histEnd = ceilTime(from, errorHistoryStep)
@@ -236,8 +238,9 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 	if from.Before(verFrom) {
 		verFrom = from
 	}
-	wg.Add(4)
+	wg.Add(5)
 	go func() { defer wg.Done(); window, wErr = api.metricsRange(ctx, q.window, from, to, step) }()
+	go func() { defer wg.Done(); totals, tErr = api.metricsInstant(ctx, q.window, from, to) }()
 	go func() {
 		defer wg.Done()
 		hist, hErr = cachedErrorHistory(ctx, api, scope+"|"+namespace+"|"+service, q.history, histFrom, histEnd)
@@ -256,8 +259,13 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 		return emptyErrorTracking("Tempo did not answer the TraceQL metrics query. Try a shorter time range.")
 	}
 
-	groups := groupErrorSeries(window, from, to, step)
 	resp := ErrorTrackingResponse{Mode: "traceql", BucketMs: step.Milliseconds(), LookbackFrom: from.UnixMilli()}
+	if tErr != nil {
+		logger.Warn("error counts query failed", "error", tErr)
+		resp.Incomplete = append(resp.Incomplete, "exact counts")
+		totals = nil
+	}
+	groups := groupErrorSeries(window, totals, from, to, step)
 	if hErr != nil {
 		logger.Warn("error history query failed", "error", hErr)
 		resp.Incomplete = append(resp.Incomplete, "first seen before the window")
@@ -452,15 +460,27 @@ func windowSlots(from, to time.Time, step time.Duration) (first int64, n int) {
 	return first, int((last-first)/s) + 1
 }
 
-// groupErrorSeries folds the window query into groups. Pure, for tests.
-func groupErrorSeries(series []tmSeries, from, to time.Time, step time.Duration) map[string]*errorGroupAcc {
+// groupErrorSeries folds the window query into groups: the trend from its range answer
+// (series), the counts from its instant answer over exactly the window (totals, matched by
+// labels). The range answer's first and last slots reach past the window's edges, so its sum
+// also counts errors outside the window; it is the count only when totals is nil (the instant
+// query did not answer). Pure, for tests.
+func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.Duration) map[string]*errorGroupAcc {
 	first, n := windowSlots(from, to, step)
 	s := step.Milliseconds()
+	exact := make(map[string]float64, len(totals))
+	for _, t := range totals {
+		exact[labelsKey(t.Labels)] += finite(t.Value)
+	}
 	groups := map[string]*errorGroupAcc{}
 	for _, se := range series {
 		id, ok := identifyErrorSeries(se.Labels)
 		if !ok {
 			continue
+		}
+		want, known := exact[labelsKey(se.Labels)]
+		if totals != nil && (!known || want <= 0) {
+			continue // only outside the window
 		}
 		var count float64
 		acc := groups[id.fp]
@@ -485,6 +505,9 @@ func groupErrorSeries(series []tmSeries, from, to time.Time, step time.Duration)
 		}
 		if count == 0 {
 			continue
+		}
+		if totals != nil {
+			count = want
 		}
 		acc.g.Count += count
 		acc.whereCount[id.where] += count

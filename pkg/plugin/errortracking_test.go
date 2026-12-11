@@ -61,7 +61,7 @@ func TestGroupErrorSeries(t *testing.T) {
 		errSeries("server", "GET /orders/:id", "", "", "v2", tmPoint{TimeMs: 240_000, Value: 3}),
 		errSeries("internal", "OrderController.get", "", "", "v2", tmPoint{TimeMs: 240_000, Value: 9}),
 	}
-	groups := groupErrorSeries(series, from, to, step)
+	groups := groupErrorSeries(series, nil, from, to, step)
 	if len(groups) != 2 {
 		t.Fatalf("groups = %d, want the stack group and the failed request", len(groups))
 	}
@@ -92,6 +92,23 @@ func TestGroupErrorSeries(t *testing.T) {
 	if st.g.Count != 3 || st.g.Where != "GET /orders/:id" || st.g.SpanKind != "server" {
 		t.Errorf("failed request group = %+v", st.g)
 	}
+
+	// With the instant answer the counts are exactly the window's: the last slot (10 min) also
+	// counts the 15s after a window ending at 9:45, and a series seen only there is no group.
+	end := time.UnixMilli(585_000)
+	edge := errSeries("server", "GET /late", "", "", "v2", tmPoint{TimeMs: 600_000, Value: 2})
+	totals := []tmSeries{
+		instant(series[0].Labels, 3), instant(series[1].Labels, 4), instant(series[2].Labels, 2), instant(series[3].Labels, 9),
+	}
+	exact := groupErrorSeries(append(series, edge), totals, from, end, step)
+	if len(exact) != 2 {
+		t.Fatalf("groups = %d, want the two in the window", len(exact))
+	}
+	for _, g := range exact {
+		if want := map[string]float64{"exception": 7, "status": 2}[g.g.Kind]; g.g.Count != want || g.g.LastSeen > end.UnixMilli() {
+			t.Errorf("%s group = %v errors, last seen %d; want %v", g.g.Kind, g.g.Count, g.g.LastSeen, want)
+		}
+	}
 }
 
 func TestHistoryDeployAndNew(t *testing.T) {
@@ -103,7 +120,7 @@ func TestHistoryDeployAndNew(t *testing.T) {
 	fresh := errSeries("internal", "OrderService.place", "OrderNotFoundError", freshStack, "v2", tmPoint{TimeMs: from.UnixMilli() + 1_800_000, Value: 1})
 	both := errSeries("server", "GET /a", "", "", "v1", tmPoint{TimeMs: from.UnixMilli() + 1_800_000, Value: 1})
 	both2 := errSeries("server", "GET /a", "", "", "v2", tmPoint{TimeMs: from.UnixMilli() + 2_400_000, Value: 1})
-	groups := groupErrorSeries([]tmSeries{old, fresh, both, both2}, from, to, step)
+	groups := groupErrorSeries([]tmSeries{old, fresh, both, both2}, nil, from, to, step)
 
 	hist := buildErrorHistory([]tmSeries{
 		errSeries("internal", "OrderService.get", "OrderNotFoundError", testStack, "",
@@ -143,7 +160,7 @@ func TestHistoryDeployAndNew(t *testing.T) {
 		t.Errorf("single version deploy = %+v", d)
 	}
 	// A version the errors show but the cached timeline does not know yet is the newest.
-	g := groupErrorSeries([]tmSeries{errSeries("server", "GET /b", "", "", "v3", tmPoint{TimeMs: from.UnixMilli() + 3_000_000, Value: 1})}, from, to, step)
+	g := groupErrorSeries([]tmSeries{errSeries("server", "GET /b", "", "", "v3", tmPoint{TimeMs: from.UnixMilli() + 3_000_000, Value: 1})}, nil, from, to, step)
 	if d := latestDeploy(&timeline, g, step.Milliseconds()); d.Version != "v3" || d.Previous != "v2" || d.At != from.UnixMilli()+2_940_000 {
 		t.Errorf("fresh deploy = %+v", d)
 	}
@@ -154,7 +171,7 @@ func TestHistoryDeployAndNew(t *testing.T) {
 
 func TestFirstSeenBeyondLookback(t *testing.T) {
 	from := time.UnixMilli(10 * 3_600_000)
-	groups := groupErrorSeries([]tmSeries{errSeries("server", "GET /a", "", "", "", tmPoint{TimeMs: from.UnixMilli() + 60_000, Value: 1})}, from, from.Add(time.Hour), time.Minute)
+	groups := groupErrorSeries([]tmSeries{errSeries("server", "GET /a", "", "", "", tmPoint{TimeMs: from.UnixMilli() + 60_000, Value: 1})}, nil, from, from.Add(time.Hour), time.Minute)
 	hist := buildErrorHistory([]tmSeries{errSeries("server", "GET /a", "", "", "", tmPoint{TimeMs: 3_600_000, Value: 1})}, time.UnixMilli(3_000_000), 10*time.Minute)
 	applyErrorHistory(groups, &hist)
 	for _, acc := range groups {
@@ -175,7 +192,7 @@ func TestAttachErrorTrackingExamples(t *testing.T) {
 		errSeries("internal", "OrderService.get", "OrderNotFoundError", testStack, "v1", tmPoint{TimeMs: 120_000, Value: 5}),
 		errSeries("server", "GET /orders/:id", "", "", "v1", tmPoint{TimeMs: 120_000, Value: 5}),
 		errSeries("client", "POST", "", "", "v1", tmPoint{TimeMs: 120_000, Value: 2}),
-	}, from, to, time.Minute)
+	}, nil, from, to, time.Minute)
 	req := tempoSpan{SpanID: "r1", Name: "GET /orders/:id", StartMs: 1000, Duration: 50 * time.Millisecond,
 		Attrs: map[string]string{"kind": "server", "status": "error", "http.response.status_code": "500"}}
 	exc := tempoSpan{SpanID: "e1", Name: "OrderService.get", StartMs: 1010, Duration: 10 * time.Millisecond,

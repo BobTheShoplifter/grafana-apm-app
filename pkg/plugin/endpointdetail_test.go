@@ -165,10 +165,12 @@ func TestAssembleEndpointDetail(t *testing.T) {
 		"downErrors": {instant(geo, 1)},
 		"downTime":   {instant(mysql, 8), instant(geo, 30)}, // parallel calls: more than the endpoint
 		"downP95":    {instant(mysql, 0.01)},
+		// Bucketed by Tempo, the sample at T counting (T-step, T]: the one at 0 is before the window.
 		"verCount": {
-			{Labels: map[string]string{"resource.service.version": "v1"}, Points: []tmPoint{{0, 50}, {10000, 50}, {20000, 0}}},
-			{Labels: map[string]string{"resource.service.version": "v2"}, Points: []tmPoint{{10000, 0}, {80000, 60}, {90000, 40}}},
+			{Labels: map[string]string{"resource.service.version": "v1"}, Points: []tmPoint{{0, 7}, {10000, 50}, {20000, 50}, {30000, 0}}},
+			{Labels: map[string]string{"resource.service.version": "v2"}, Points: []tmPoint{{20000, 0}, {90000, 60}, {100000, 40}}},
 		},
+		"verTotal":  {instant(map[string]string{"resource.service.version": "v1"}, 100), instant(map[string]string{"resource.service.version": "v2"}, 100)},
 		"verErrors": {instant(map[string]string{"resource.service.version": "v2"}, 10)},
 		"errSelf": {{Labels: map[string]string{"event.exception.type": "TimeoutError", "span.http.response.status_code": "504"},
 			Points: []tmPoint{{0, 0}, {50000, 4}, {60000, 6}}}},
@@ -211,7 +213,7 @@ func TestAssembleEndpointDetail(t *testing.T) {
 	if v2.Version != "v2" || !v2.Active || v2.FirstSeen != 80000 || v2.LastSeen != 100000 {
 		t.Errorf("v2 = %+v", v2)
 	}
-	if v1.Version != "v1" || v1.Active || v1.LastSeen != 20000 || v1.Requests != 100 {
+	if v1.Version != "v1" || v1.Active || v1.FirstSeen != 0 || v1.LastSeen != 20000 || v1.Requests != 100 {
 		t.Errorf("v1 = %+v", v1)
 	}
 	approx(t, "v2 errorRate", v2.ErrorRate, 10)

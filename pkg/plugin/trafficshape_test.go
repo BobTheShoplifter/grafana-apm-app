@@ -467,25 +467,34 @@ func tsFakeTempo(t *testing.T, fail string) *httptest.Server {
 }
 
 // gridTempo is Tempo 2.10 over one request span every 10 seconds (20ms, pod web-1, version
-// v1): an instant query counts the spans in (start, end]; a range query answers on its step
-// grid, from the step at or before start to the first at or after end, the sample at T
-// counting (T-step, T]. It answers the summary's request count and the traffic shape's
-// queries; everything else is empty.
+// v1), every third of them failed: an instant query counts the spans in (start, end]; a range
+// query answers on its step grid, from the step at or before start to the first at or after
+// end, the sample at T counting (T-step, T]. It answers the summary's request count, the
+// versions' counts, the traffic shape's queries and the error tracking's window query;
+// everything else is empty.
 func gridTempo(t *testing.T) *tempoAPI {
 	t.Helper()
-	spans := func(a, b int64) float64 { // spans in (a, b], unix seconds
-		return float64(floorDiv(b, 10) - floorDiv(a, 10))
-	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := r.URL.Query()
 		q := v.Get("q")
 		start, _ := strconv.ParseInt(v.Get("start"), 10, 64)
 		end, _ := strconv.ParseInt(v.Get("end"), 10, 64)
+		every := int64(10)
+		spans := func(a, b int64) float64 { // spans in (a, b], unix seconds
+			return float64(floorDiv(b, every) - floorDiv(a, every))
+		}
 		labels := []any{}
 		add := func(k, val string) {
 			labels = append(labels, map[string]any{"key": k, "value": map[string]any{"stringValue": val}})
 		}
 		switch {
+		case strings.Contains(q, "status=error} | count_over_time() by (span:kind, span:name"):
+			every = 30
+			add("kind", "server")
+			add("name", "GET /x")
+			add(versionAttr, "v1")
+		case strings.Contains(q, "} | count_over_time() by ("+versionAttr+")") && !strings.Contains(q, "status=error"):
+			add(versionAttr, "v1")
 		case strings.HasSuffix(q, "} | count_over_time()") && !strings.Contains(q, "status=error"):
 		case strings.Contains(q, "histogram_over_time(span:duration) by ("+podAttr):
 			add(podAttr, "web-1")
