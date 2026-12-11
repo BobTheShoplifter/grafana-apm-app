@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import ServiceMap from './ServiceMap';
 import { getClusteredServiceMap } from '../api/servicemap';
+import { getServiceMap } from '../api/client';
 
 // Swappable per-test fixtures (must be `mock`-prefixed for jest.mock factories).
 let mockClusteredResp: {
@@ -116,6 +117,23 @@ describe('ServiceMap — global clustered view', () => {
     expect(screen.queryByText('svc-one')).not.toBeInTheDocument();
     // Cluster summary line reflects the aggregation.
     expect(screen.getByText(/2 namespaces · 60 services · 1 cross-namespace/)).toBeInTheDocument();
+  });
+
+  it('never requests the full services map of a large fleet, not even while the clustered map loads', async () => {
+    (getServiceMap as jest.Mock).mockClear();
+    renderMap();
+    // Before the clustered map answers, the page assumes the scaled (namespaces) view.
+    expect(screen.getByText(/Each node is one namespace/)).toBeInTheDocument();
+    await screen.findByText('team-alpha');
+    expect(getServiceMap).not.toHaveBeenCalled();
+  });
+
+  it('requests the full services map once the clustered map shows a small fleet', async () => {
+    mockClusteredResp = smallClustered();
+    (getServiceMap as jest.Mock).mockClear();
+    renderMap();
+    expect(await screen.findByText('svc-one')).toBeInTheDocument();
+    expect(getServiceMap).toHaveBeenCalledTimes(1);
   });
 
   it('defaults to the Services (full) view for small deployments (<=50 services)', async () => {

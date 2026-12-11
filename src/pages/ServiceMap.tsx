@@ -62,10 +62,15 @@ function ServiceMap() {
 
   // Default to namespaces at scale (>50 services); services view for small
   // deployments. An explicit ?view= param always wins. Before data loads we
-  // assume the scaled (namespaces) default so we never flash the hairball.
+  // assume the scaled (namespaces) default so we never flash the hairball, nor
+  // request it: the full map is fetched only once the fleet is known to be small.
   const urlView = searchParams.get('view');
   const view: MapView =
-    urlView === 'services' || urlView === 'namespaces' ? urlView : totalServices > 50 ? 'namespaces' : 'services';
+    urlView === 'services' || urlView === 'namespaces'
+      ? urlView
+      : clusteredData && totalServices <= 50
+        ? 'services'
+        : 'namespaces';
 
   // Full unclustered map is fetched lazily, only when the Services view is active.
   const { data: fullData, loading: fullLoading } = useFetch<ServiceMapResponse>(
