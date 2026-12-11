@@ -1,9 +1,11 @@
-import { DataFrame, FieldType } from '@grafana/data';
+import { DataFrame, DataTopic, FieldType } from '@grafana/data';
 import {
+  STATUS_ATTRIBUTES,
   endpointSelectors,
   isErrorSeries,
   latencyName,
   labelValue,
+  nameAndMergeSeries,
   nameSeries,
   outboundSelector,
   peerName,
@@ -14,9 +16,11 @@ import {
   shareWindowNote,
   timeShareFrames,
   topSeries,
+  traceQLStatusName,
   traceQLString,
 } from './endpointScene';
 import { formatMs, shortVersion, timeAgo } from './format';
+import { grpcCodeName, statusCodeLabel, statusCodeName } from './statusCodes';
 
 function frame(refId: string, labels: Record<string, string>, points: Array<[number, number]>): DataFrame {
   return {
@@ -73,6 +77,80 @@ describe('labels and names', () => {
     const [out] = nameSeries([frame('A', { p: '0.5' }, [[1, 1]])], (l) => percentileName(labelValue(l, 'p')));
     expect(out.fields[1].config.displayName).toBe('p50');
     expect(out.fields[0].config.displayName).toBeUndefined();
+  });
+});
+
+describe('errors by status code', () => {
+  // The Tempo datasource's labels: strings quoted, ints bare, "nil" where a span has none.
+  const grpcFailed = { 'span.rpc.grpc.status_code': '13', 'span.rpc.system': '"grpc"' };
+
+  it("names a gRPC request's error by its gRPC status code, not as no status code", () => {
+    expect(traceQLStatusName(grpcFailed)).toBe('13 INTERNAL');
+    expect(traceQLStatusName({ 'span.rpc.grpc.status_code': '2', 'span.http.response.status_code': '200' })).toBe(
+      '2 UNKNOWN'
+    );
+    // A gRPC handler that failed without a code.
+    expect(traceQLStatusName({ 'span.http.status_code': 'nil', 'span.rpc.system': '"grpc"' })).toBe(
+      'no status code (gRPC)'
+    );
+  });
+
+  it('keeps HTTP status codes, under either attribute name', () => {
+    expect(traceQLStatusName({ 'span.http.response.status_code': '500', 'span.http.status_code': 'nil' })).toBe('500');
+    expect(traceQLStatusName({ 'span.http.status_code': '503' })).toBe('503');
+    expect(traceQLStatusName({ 'span.http.status_code': 'nil' })).toBe('no status code');
+    expect(traceQLStatusName(undefined)).toBe('no status code');
+  });
+
+  it('groups by every attribute a status code can be in', () => {
+    expect(STATUS_ATTRIBUTES).toEqual([
+      'span.http.response.status_code',
+      'span.http.status_code',
+      'span.rpc.grpc.status_code',
+      'span.rpc.system',
+    ]);
+  });
+
+  it('sums the series that get one name, so the legend lists each code once', () => {
+    const frames = [
+      frame('A', { 'span.http.response.status_code': '500', 'span.http.status_code': 'nil' }, [
+        [1000, 1],
+        [2000, 2],
+      ]),
+      frame('A', grpcFailed, [[1000, 4]]),
+      frame('A', { 'span.http.status_code': '500' }, [
+        [2000, 3],
+        [3000, 5],
+      ]),
+    ];
+    const exemplars: DataFrame = { ...frame('A', {}, [[1500, 0.5]]), meta: { dataTopic: DataTopic.Annotations } };
+    const out = nameAndMergeSeries([...frames, exemplars], traceQLStatusName);
+    expect(out.map((f) => f.fields[1].config.displayName)).toEqual(['500', '13 INTERNAL', undefined]);
+    expect(out[0].fields[0].values).toEqual([1000, 2000, 3000]);
+    expect(out[0].fields[1].values).toEqual([1, 5, 5]);
+    expect(out[0].length).toBe(3);
+    // A series with a name of its own is left as it was, named; exemplars as they are.
+    expect(out[1]).toEqual(nameSeries([frames[1]], () => '13 INTERNAL')[0]);
+    expect(out[2]).toBe(exemplars);
+  });
+});
+
+describe('status code names', () => {
+  it('names gRPC codes, and leaves HTTP codes as they are', () => {
+    expect(grpcCodeName('0')).toBe('0 OK');
+    expect(grpcCodeName('14')).toBe('14 UNAVAILABLE');
+    expect(grpcCodeName('16')).toBe('16 UNAUTHENTICATED');
+    expect(grpcCodeName('17')).toBe('17');
+    expect(statusCodeName('500', 'http')).toBe('500');
+    expect(statusCodeName('', 'grpc')).toBe('no status code (gRPC)');
+    expect(statusCodeName('')).toBe('no status code');
+  });
+
+  it("labels the table's rows with their protocol", () => {
+    expect(statusCodeLabel('500', 'http')).toBe('HTTP 500');
+    expect(statusCodeLabel('13', 'grpc')).toBe('gRPC 13 INTERNAL');
+    expect(statusCodeLabel('', 'grpc')).toBe('gRPC, no status code');
+    expect(statusCodeLabel('')).toBe('No status code');
   });
 });
 

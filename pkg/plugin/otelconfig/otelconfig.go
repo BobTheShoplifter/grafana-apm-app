@@ -27,10 +27,16 @@ type Labels struct {
 	HTTPMethod     string
 	HTTPRoute      string
 	HTTPStatusCode string
+	// HTTPStatusCodeOld is the status code under its name before semconv 1.23 (http.status_code),
+	// which older SDKs and proxies such as Envoy still send.
+	HTTPStatusCodeOld string
 
 	// gRPC
 	RPCService string
 	RPCMethod  string
+	// RPCSystem is "grpc" on gRPC spans, RPCGRPCStatusCode their gRPC status code (0-16).
+	RPCSystem         string
+	RPCGRPCStatusCode string
 
 	// Database
 	DBSystem    string
@@ -402,12 +408,15 @@ func Default() Config {
 			SpanKind:         "span_kind",
 			StatusCode:       "status_code",
 
-			HTTPMethod:     "http_method",
-			HTTPRoute:      "http_route",
-			HTTPStatusCode: "http_response_status_code",
+			HTTPMethod:        "http_method",
+			HTTPRoute:         "http_route",
+			HTTPStatusCode:    "http_response_status_code",
+			HTTPStatusCodeOld: "http_status_code",
 
-			RPCService: "rpc_service",
-			RPCMethod:  "rpc_method",
+			RPCService:        "rpc_service",
+			RPCMethod:         "rpc_method",
+			RPCSystem:         "rpc_system",
+			RPCGRPCStatusCode: "rpc_grpc_status_code",
 
 			DBSystem:    "db_system",
 			DBName:      "db_name",

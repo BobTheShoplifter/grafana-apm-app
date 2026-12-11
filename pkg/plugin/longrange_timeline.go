@@ -28,8 +28,9 @@ type SpanMetricsTimeline struct {
 	Errors   []float64 `json:"errors"`
 	// Latency are p50, p75, p90, p95 and p99 in milliseconds, named "0.5" to "0.99".
 	Latency []ChartSeries `json:"latency"`
-	// ErrorsByStatus are failed requests per second by HTTP status code ("" for none), from
-	// the response's statusCodesFrom on.
+	// ErrorsByStatus are failed requests per second by status code, named by statusName ("500",
+	// "13 INTERNAL", "no status code (gRPC)", "" for none), from the response's statusCodesFrom
+	// on.
 	ErrorsByStatus []ChartSeries `json:"errorsByStatus"`
 	// CallTime is the seconds the whole service spent in calls out per bucket, by peer: every
 	// client and producer span, background jobs included.
@@ -226,10 +227,12 @@ func (a *App) spanMetricsTimeline(d spanMetricsData, plan smPlan, unit string, r
 	return t
 }
 
+// timelineStatusErrors charts the failed requests by status code like the table
+// (spanMetricStatusErrors), each series named by statusName.
 func (a *App) timelineStatusErrors(series []smSeries, grid timelineGrid, secs []float64) []ChartSeries {
 	l := a.otelCfg.Labels
 	b := newSeriesBuilder(grid)
-	coverage, _, ok := labelCoverage(series, l.HTTPStatusCode)
+	coverage, _, ok := coverageOf(series, a.hasStatus)
 	if !ok {
 		return []ChartSeries{}
 	}
@@ -237,10 +240,10 @@ func (a *App) timelineStatusErrors(series []smSeries, grid timelineGrid, secs []
 		if s.labels[l.StatusCode] != a.otelCfg.StatusCodes.Error {
 			continue
 		}
-		code := s.labels[l.HTTPStatusCode]
+		code, protocol := a.spanStatus(s.labels)
 		for _, p := range s.points {
-			if countsFor(code != "", p, coverage) {
-				b.add(code, p)
+			if countsFor(code != "" || protocol != "", p, coverage) {
+				b.add(statusName(code, protocol), p)
 			}
 		}
 	}

@@ -558,6 +558,8 @@ const (
 	fakeCalls   = "traces_spanmetrics_calls_total"
 	fakeLatency = "traces_spanmetrics_latency_bucket"
 	fakeLatSum  = "traces_spanmetrics_latency_sum"
+	// fakeStatusBy is the labels the errors by status code are read by.
+	fakeStatusBy = "|http_response_status_code, http_status_code, rpc_grpc_status_code, rpc_system, status_code"
 )
 
 // serviceModel is a service over a window: "GET /a" answers 2/s (0.1/s failing with HTTP 500),
@@ -586,7 +588,7 @@ func serviceModel(labelsSince int64) map[string][]fakeSeries {
 			{fakeLabels("service_version", "2.0.0", "status_code", "STATUS_CODE_UNSET"), steady(2.9, labelsSince, 0)},
 			{fakeLabels("service_version", "2.0.0", "status_code", "STATUS_CODE_ERROR"), steady(0.1, labelsSince, 0)},
 		},
-		fakeCalls + "|http_response_status_code, status_code": {
+		fakeCalls + fakeStatusBy: {
 			{fakeLabels("status_code", "STATUS_CODE_UNSET"), steady(2.9, 0, labelsSince)},
 			{fakeLabels("status_code", "STATUS_CODE_ERROR"), steady(0.1, 0, labelsSince)},
 			{fakeLabels("http_response_status_code", "200", "status_code", "STATUS_CODE_UNSET"), steady(1.9, labelsSince, 0)},
@@ -729,7 +731,7 @@ func checkLabelCoverage(t *testing.T, resp EndpointDetailResponse, labelsSince i
 		t.Errorf("version = %+v", v)
 	}
 	approx(t, "version rate", v.Rate, v.Requests/(float64(to.UnixMilli()-coverage)/1000))
-	if len(resp.ErrorsByStatus) != 1 || resp.ErrorsByStatus[0].StatusCode != "500" {
+	if len(resp.ErrorsByStatus) != 1 || resp.ErrorsByStatus[0].StatusCode != "500" || resp.ErrorsByStatus[0].Protocol != "http" {
 		t.Fatalf("errors by status = %+v", resp.ErrorsByStatus)
 	}
 	st := resp.ErrorsByStatus[0]
@@ -793,7 +795,7 @@ func TestSpanMetricsDailyWindow(t *testing.T) {
 		}
 		// Versions and status codes are read by the hour, the rest in the window's 6-hour steps.
 		step := int64(21600)
-		if strings.HasSuffix(c.keys[0], "|service_version, status_code") || strings.HasSuffix(c.keys[0], "|http_response_status_code, status_code") {
+		if strings.HasSuffix(c.keys[0], "|service_version, status_code") || strings.HasSuffix(c.keys[0], fakeStatusBy) {
 			step = 3600
 		}
 		if c.step != step || c.start%step != 0 || c.end%step != 0 {
@@ -841,7 +843,7 @@ func TestSpanMetricsPartialAndFailedAnswers(t *testing.T) {
 	to := time.Now().Truncate(time.Hour).Add(-20 * time.Minute)
 	from := to.Add(-48 * time.Hour)
 	model := serviceModel(from.Unix())
-	srv, _ := fakeSpanMetricsStore(t, model, map[string]bool{"traces_service_graph_request_failed_total|client, connection_type": true, fakeCalls + "|http_response_status_code, status_code": true}, 0)
+	srv, _ := fakeSpanMetricsStore(t, model, map[string]bool{"traces_service_graph_request_failed_total|client, connection_type": true, fakeCalls + fakeStatusBy: true}, 0)
 	a, src := longRangeApp(t, srv.URL)
 	resp := a.detail(context.Background(), src, detailTarget{service: "api"}, detailScope{service: true}, from, to, log.DefaultLogger)
 	// A failed query takes the rest of its batch with it: the status codes the versions.
@@ -1003,7 +1005,12 @@ func TestFormatRequestDetailFromSpanMetrics(t *testing.T) {
 	r.TraceFrom, r.TraceTo = now.Add(-24*time.Hour).UnixMilli(), now.UnixMilli()
 	r.VersionsFrom = now.Add(-5 * time.Hour).UnixMilli()
 	r.LatencyCapMs = 4100
-	r.ErrorsByStatus = []EndpointStatusErrors{{StatusCode: "500", Count: 12}, {Count: 3}}
+	r.ErrorsByStatus = []EndpointStatusErrors{
+		{StatusCode: "500", Protocol: "http", Count: 12},
+		{StatusCode: "13", Protocol: "grpc", Count: 5},
+		{Protocol: "grpc", Count: 4},
+		{Count: 3},
+	}
 	r.StatusCodesFrom = r.VersionsFrom
 	r.Incomplete = []string{"callers"}
 	out := formatRequestDetail("Service api", r, now.Add(-14*24*time.Hour), now)
@@ -1013,7 +1020,7 @@ func TestFormatRequestDetailFromSpanMetrics(t *testing.T) {
 		"From the traces of 2026-12-06T12:00:00Z to 2026-12-07T12:00:00Z only: error groups.",
 		"Versions cover only 2026-12-07T07:00:00Z onwards",
 		"INCOMPLETE: no answer for callers.",
-		"Failed requests by HTTP status (from 2026-12-07T07:00:00Z on only): 500 12, no status 3",
+		"Failed requests by status code (from 2026-12-07T07:00:00Z on only): HTTP 500 12, gRPC 13 INTERNAL 5, gRPC without a status code 4, no status 3",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)

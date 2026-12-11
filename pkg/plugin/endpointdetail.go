@@ -98,11 +98,15 @@ type EndpointErrorGroup struct {
 	SpanID     string    `json:"spanId,omitempty"`
 }
 
-// EndpointStatusErrors is the failed requests with one HTTP status code (span metrics only).
+// EndpointStatusErrors is the failed requests with one status code, HTTP or gRPC (span metrics
+// only).
 type EndpointStatusErrors struct {
-	// StatusCode is "" for failed requests that carry no HTTP status code.
-	StatusCode string  `json:"statusCode"`
-	Count      float64 `json:"count"`
+	// StatusCode is "" for failed requests that carry no status code.
+	StatusCode string `json:"statusCode"`
+	// Protocol is "http" or "grpc" (a gRPC request without a code too); "" when the requests
+	// carry no status code at all.
+	Protocol string  `json:"protocol,omitempty"`
+	Count    float64 `json:"count"`
 	// Buckets are the counts per whole span-metric step (MetricsStepMs) from the first step the
 	// status code is known in.
 	Buckets []float64 `json:"buckets"`
@@ -148,8 +152,8 @@ type EndpointDetailResponse struct {
 	// VersionsFrom (unix ms) is set when the versions cover only the window from then on: span
 	// metrics carry the version only from that time.
 	VersionsFrom int64 `json:"versionsFrom,omitempty"`
-	// ErrorsByStatus are the failed requests by HTTP status code (span metrics only), from
-	// StatusCodesFrom (unix ms) on when that is set.
+	// ErrorsByStatus are the failed requests by HTTP or gRPC status code (span metrics only),
+	// from StatusCodesFrom (unix ms) on when that is set.
 	ErrorsByStatus  []EndpointStatusErrors `json:"errorsByStatus,omitempty"`
 	StatusCodesFrom int64                  `json:"statusCodesFrom,omitempty"`
 	// LatencyCapMs is the span-metric histogram's highest finite bucket: a percentile at this

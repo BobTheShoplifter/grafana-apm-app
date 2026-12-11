@@ -1,4 +1,4 @@
-import { DataFrame, Field, FieldColorModeId, FieldType, Labels } from '@grafana/data';
+import { DataFrame, DataTopic, Field, FieldColorModeId, FieldType, Labels } from '@grafana/data';
 import {
   CustomTransformOperator,
   EmbeddedScene,
@@ -23,6 +23,7 @@ import {
   comparisonName,
   withComparisonStyle,
 } from './weekComparison';
+import { statusCodeName } from './statusCodes';
 
 /**
  * The endpoint page's charts. Every one is a TraceQL metrics query on the traces datasource,
@@ -111,6 +112,104 @@ const named =
   () =>
   (source) =>
     source.pipe(map((frames) => nameSeries(frames, name)));
+
+/**
+ * Names each series like nameSeries, and sums the series that get the same name into one, so a
+ * legend never lists a name twice: several label sets can name one thing (an HTTP status code
+ * under its two attribute names, say). A merged series keeps the first one's field configs.
+ * Frames that are no series (exemplars) pass as they are. Pure, for tests.
+ */
+export function nameAndMergeSeries(
+  frames: DataFrame[],
+  name: (labels: Labels | undefined, frame: DataFrame) => string
+): DataFrame[] {
+  const groups = new Map<string, DataFrame[]>();
+  const order: Array<string | DataFrame> = [];
+  for (const frame of frames) {
+    const v = valueField(frame);
+    if (!v || frame.meta?.dataTopic === DataTopic.Annotations) {
+      order.push(frame);
+      continue;
+    }
+    const n = name(v.labels, frame);
+    const group = groups.get(n);
+    if (group) {
+      group.push(frame);
+    } else {
+      groups.set(n, [frame]);
+      order.push(n);
+    }
+  }
+  return order.flatMap((entry) => {
+    if (typeof entry !== 'string') {
+      return [entry];
+    }
+    const group = groups.get(entry)!;
+    if (group.length === 1) {
+      return nameSeries(group, () => entry);
+    }
+    const sums = new Map<number, number>();
+    group.forEach((frame) => series(frame).forEach((val, ts) => sums.set(ts, (sums.get(ts) ?? 0) + val)));
+    const times = Array.from(sums.keys()).sort((a, b) => a - b);
+    const first = group[0];
+    const t = timeField(first)!;
+    const v = valueField(first)!;
+    return [
+      {
+        ...first,
+        length: times.length,
+        fields: [
+          { ...t, values: times },
+          {
+            ...v,
+            labels: undefined,
+            config: { ...v.config, displayName: entry },
+            values: times.map((ts) => sums.get(ts)!),
+          },
+        ],
+      },
+    ];
+  });
+}
+
+const namedAndMerged =
+  (name: (labels: Labels | undefined, frame: DataFrame) => string): CustomTransformOperator =>
+  () =>
+  (source) =>
+    source.pipe(map((frames) => nameAndMergeSeries(frames, name)));
+
+/**
+ * The span attributes the errors-by-status chart groups by: the HTTP status code under both its
+ * names (http.status_code before semconv 1.23, still sent by Envoy and older SDKs), the gRPC
+ * status code, and the RPC system, which tells a gRPC request that failed without a code.
+ */
+export const STATUS_ATTRIBUTES = [
+  'span.http.response.status_code',
+  'span.http.status_code',
+  'span.rpc.grpc.status_code',
+  'span.rpc.system',
+];
+
+/** The errors-by-status chart's description. */
+export const STATUS_CHART_NOTE =
+  'Failed requests per second by status code: the HTTP status code, and for gRPC requests the gRPC status code.';
+
+/**
+ * A TraceQL error series' status, named like the span-metric chart's (statusCodeName): the gRPC
+ * status code first (the HTTP status of a gRPC call is 200 whatever its outcome), else the HTTP
+ * one.
+ */
+export function traceQLStatusName(labels: Labels | undefined): string {
+  const grpc = labelValue(labels, 'span.rpc.grpc.status_code');
+  if (grpc) {
+    return statusCodeName(grpc, 'grpc');
+  }
+  const http = labelValue(labels, 'span.http.response.status_code') || labelValue(labels, 'span.http.status_code');
+  if (http) {
+    return statusCodeName(http, 'http');
+  }
+  return statusCodeName('', labelValue(labels, 'span.rpc.system') === 'grpc' ? 'grpc' : '');
+}
 
 /** "0.95" → "p95". */
 export function percentileName(p: string): string {
@@ -389,7 +488,7 @@ export function buildSummaryScene({
     tempoQuery('B', `${rErr} | rate() by (status)`),
   ]);
   addWeekComparison(requests, comparison, 'requests');
-  const errorsByCode = runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (span.http.response.status_code)`)]);
+  const errorsByCode = runner(tracesUid, [tempoQuery('A', `${rErr} | rate() by (${STATUS_ATTRIBUTES.join(', ')})`)]);
   const latency = runner(tracesUid, [
     tempoQuery('A', `${r} | quantile_over_time(span:duration, .5, .75, .9, .95, .99)`),
     tempoQuery('B', `${r} | max_over_time(span:duration)`),
@@ -440,11 +539,8 @@ export function buildSummaryScene({
             height: 230,
             body: bars()
               .setTitle('Errors by status code')
-              .setData(
-                transformed(errorsByCode, [
-                  named((l) => labelValue(l, 'span.http.response.status_code') || 'no status code'),
-                ])
-              )
+              .setDescription(STATUS_CHART_NOTE)
+              .setData(transformed(errorsByCode, [namedAndMerged(traceQLStatusName)]))
               .setUnit('reqps')
               .setColor(paletteColor)
               .build(),

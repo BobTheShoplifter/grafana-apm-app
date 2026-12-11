@@ -401,12 +401,12 @@ func formatRequestDetail(title string, r EndpointDetailResponse, start, end time
 	return truncate(b.String(), maxToolResultChars)
 }
 
-// writeStatusErrors lists the failed requests by HTTP status code (span metrics only).
+// writeStatusErrors lists the failed requests by HTTP or gRPC status code (span metrics only).
 func writeStatusErrors(b *strings.Builder, r EndpointDetailResponse) {
 	if len(r.ErrorsByStatus) == 0 {
 		return
 	}
-	b.WriteString("\nFailed requests by HTTP status")
+	b.WriteString("\nFailed requests by status code")
 	if r.StatusCodesFrom > 0 {
 		fmt.Fprintf(b, " (from %s on only)", fmtTime(r.StatusCodesFrom))
 	}
@@ -415,7 +415,7 @@ func writeStatusErrors(b *strings.Builder, r EndpointDetailResponse) {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		fmt.Fprintf(b, "%s %s", orDefault(e.StatusCode, "no status"), fmtNum(e.Count))
+		fmt.Fprintf(b, "%s %s", statusText(e.StatusCode, e.Protocol), fmtNum(e.Count))
 	}
 	b.WriteString("\n")
 }

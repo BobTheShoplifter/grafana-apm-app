@@ -12,8 +12,17 @@ import {
 import { BarGaugeDisplayMode, DashboardCursorSync, StackingMode, VizOrientation } from '@grafana/schema';
 import { ChartSeries, EndpointPeer, LastWeekTimeline, SpanMetricsTimeline } from '../../api/client';
 import { LayeredDataNode } from './deployMarkers';
-import { bars, fixedColor, paletteColor, percentileName, rollingShareFrames, shareWindowNote } from './endpointScene';
+import {
+  STATUS_CHART_NOTE,
+  bars,
+  fixedColor,
+  paletteColor,
+  percentileName,
+  rollingShareFrames,
+  shareWindowNote,
+} from './endpointScene';
 import { chartFrames, seriesFrame, timelineData } from './longRange';
+import { statusCodeName } from './statusCodes';
 import { COMPARISON_NAMES, withComparisonStyle } from './weekComparison';
 
 /**
@@ -34,7 +43,7 @@ export interface LongRangeSceneInput {
   to: string;
   /** What the requests are: "this endpoint" (default) or "the service". */
   subject?: string;
-  /** Set when span metrics carry the HTTP status code (or the version) only from then (ms). */
+  /** Set when span metrics carry the status code (or the version) only from then (ms). */
   statusCodesFrom?: number;
   versionsFrom?: number;
   /**
@@ -229,11 +238,12 @@ function summaryContent(input: LongRangeSceneInput): SceneContent {
       description: `Every request to ${subject} per interval, counted from span metrics.${hasWeek ? LAST_WEEK_REQUESTS : ''}`,
     },
     byCode: {
-      frames: chartFrames(t.times, t.errorsByStatus, 1, (n) => n || 'no status code'),
+      // The backend names the series (statusName in statuscodes.go); "" is no status code.
+      frames: chartFrames(t.times, t.errorsByStatus, 1, (n) => n || statusCodeName('')),
       title: `Errors by status code${sinceNote(statusCodesFrom)}`,
       description: statusCodesFrom
-        ? `Span metrics carry the HTTP status code from ${dateTimeFormat(statusCodesFrom)} on, so this chart starts then.`
-        : 'Failed requests per second by HTTP status code, from span metrics.',
+        ? `${STATUS_CHART_NOTE} Span metrics carry the status code from ${dateTimeFormat(statusCodesFrom)} on, so this chart starts then.`
+        : `${STATUS_CHART_NOTE} From span metrics.`,
     },
     latency: {
       frames: [...chartFrames(t.times, t.latency, MS, percentileName), ...week.latency],

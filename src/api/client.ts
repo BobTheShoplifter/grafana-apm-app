@@ -1546,8 +1546,10 @@ export interface EndpointErrorGroup {
 }
 
 export interface EndpointStatusErrors {
-  /** Empty for failed requests without an HTTP status code. */
+  /** Empty for failed requests without a status code. */
   statusCode: string;
+  /** "http" or "grpc" (a gRPC request without a code too); absent when there is no status code. */
+  protocol?: 'http' | 'grpc';
   count: number;
   /** Per span-metric step (metricsStepMs), from the step the status code starts in. */
   buckets: number[];
@@ -1569,7 +1571,10 @@ export interface SpanMetricsTimeline {
   errors: number[];
   /** p50 to p99 in ms, named "0.5" to "0.99". */
   latency: ChartSeries[];
-  /** Failed requests per second by HTTP status code, from statusCodesFrom on. */
+  /**
+   * Failed requests per second by status code, from statusCodesFrom on, named for the chart:
+   * "500", "13 INTERNAL", "no status code (gRPC)", "" for no status code.
+   */
   errorsByStatus: ChartSeries[];
   /** Seconds spent in calls out per bucket by peer: the whole service, background jobs included. */
   callTime: ChartSeries[];
@@ -1621,7 +1626,7 @@ export interface EndpointDetailResponse {
   traceTo?: number;
   /** Set when the versions cover only the window from this time on. */
   versionsFrom?: number;
-  /** Span metrics: failed requests by HTTP status code. */
+  /** Span metrics: failed requests by status code, HTTP or gRPC. */
   errorsByStatus?: EndpointStatusErrors[];
   /** Set when errorsByStatus covers only the window from this time on. */
   statusCodesFrom?: number;

@@ -728,7 +728,8 @@ func spanMetricTarget(t detailTarget) bool {
 }
 
 // spanMetricQueries lists the queries for a target: its requests by endpoint, version and
-// HTTP status; for the whole service also its calls out and its callers (service graph).
+// status code (HTTP or gRPC); for the whole service also its calls out and its callers
+// (service graph).
 func (a *App) spanMetricQueries(caps queries.Capabilities, t detailTarget, serviceScope bool) []smQuery {
 	l, kinds := a.otelCfg.Labels, a.otelCfg.SpanKinds
 	sm := caps.SpanMetrics
@@ -757,7 +758,7 @@ func (a *App) spanMetricQueries(caps queries.Capabilities, t detailTarget, servi
 		{key: "smTime", batch: "requests", metric: sums, filter: req, by: by(l.SpanName, l.SpanKind)},
 		{key: "smVersionLatency", batch: "requests", metric: buckets, filter: req, by: by(l.ServiceVersion, l.Le)},
 		{key: "smVersions", batch: "labels", hourly: true, metric: calls, filter: req, by: by(l.ServiceVersion, l.StatusCode)},
-		{key: "smStatus", batch: "labels", hourly: true, metric: calls, filter: req, by: by(l.HTTPStatusCode, l.StatusCode)},
+		{key: "smStatus", batch: "labels", hourly: true, metric: calls, filter: req, by: by(l.HTTPStatusCode, l.HTTPStatusCodeOld, l.RPCGRPCStatusCode, l.RPCSystem, l.StatusCode)},
 	}
 	out := base + fmt.Sprintf(`, %s=~"%s|%s"`, l.SpanKind, kinds.Client, kinds.Producer)
 	if !serviceScope {
@@ -1153,9 +1154,15 @@ func (a *App) serviceGraphCallers(d spanMetricsData) map[string][]tmSeries {
 // gained the label then); without such requests the label covers the window. ok is false when
 // no series carries the label.
 func labelCoverage(series []smSeries, label string) (startMs int64, partial, ok bool) {
+	return coverageOf(series, func(s smSeries) bool { return s.labels[label] != "" })
+}
+
+// coverageOf is labelCoverage for what has tells about a series: whether it carries the
+// information the label would (the status, for instance, which several labels hold).
+func coverageOf(series []smSeries, has func(smSeries) bool) (startMs int64, partial, ok bool) {
 	startMs = math.MaxInt64
 	for _, s := range series {
-		if s.labels[label] == "" || len(s.points) == 0 {
+		if !has(s) || len(s.points) == 0 {
 			continue
 		}
 		if s.points[0].startMs < startMs {
@@ -1166,7 +1173,7 @@ func labelCoverage(series []smSeries, label string) (startMs int64, partial, ok 
 		return 0, false, false
 	}
 	for _, s := range series {
-		if s.labels[label] != "" {
+		if has(s) {
 			continue
 		}
 		for _, p := range s.points {
@@ -1275,14 +1282,14 @@ func (a *App) spanMetricVersions(calls, latency []smSeries, plan smPlan, unit st
 	return out, fromMs
 }
 
-// spanMetricStatusErrors counts the failed requests by HTTP status code (series read in hours),
-// with one bucket per whole step of the window's plan from the step the status code starts in.
-// It covers only the part of the window where span metrics carry the status code: fromMs is
-// when that part starts, 0 when it is the whole window. Failed requests without a status code
-// are the row with an empty code.
+// spanMetricStatusErrors counts the failed requests by status code, HTTP or gRPC (series read
+// in hours), with one bucket per whole step of the window's plan from the step the status code
+// starts in. It covers only the part of the window where span metrics carry the status code:
+// fromMs is when that part starts, 0 when it is the whole window. Failed requests without a
+// status code are the row with an empty code (protocol "grpc" for gRPC requests).
 func (a *App) spanMetricStatusErrors(series []smSeries, plan smPlan) (out []EndpointStatusErrors, fromMs int64) {
 	l := a.otelCfg.Labels
-	coverage, partial, ok := labelCoverage(series, l.HTTPStatusCode)
+	coverage, partial, ok := coverageOf(series, a.hasStatus)
 	if !ok {
 		return nil, 0
 	}
@@ -1304,20 +1311,21 @@ func (a *App) spanMetricStatusErrors(series []smSeries, plan smPlan) (out []Endp
 			n = steps - skip
 		}
 	}
-	byCode := map[string]*EndpointStatusErrors{}
+	byCode := map[[2]string]*EndpointStatusErrors{}
 	for _, s := range series {
 		if s.labels[l.StatusCode] != a.otelCfg.StatusCodes.Error {
 			continue
 		}
-		code := s.labels[l.HTTPStatusCode]
+		code, protocol := a.spanStatus(s.labels)
 		for _, p := range s.points {
-			if !countsFor(code != "", p, coverage) {
+			if !countsFor(code != "" || protocol != "", p, coverage) {
 				continue
 			}
-			row, seen := byCode[code]
+			key := [2]string{protocol, code}
+			row, seen := byCode[key]
 			if !seen {
-				row = &EndpointStatusErrors{StatusCode: code, Buckets: make([]float64, n)}
-				byCode[code] = row
+				row = &EndpointStatusErrors{StatusCode: code, Protocol: protocol, Buckets: make([]float64, n)}
+				byCode[key] = row
 			}
 			row.Count += p.value
 			if n > 0 && p.startMs >= firstStart && p.endMs <= lastEnd {
@@ -1334,6 +1342,9 @@ func (a *App) spanMetricStatusErrors(series []smSeries, plan smPlan) (out []Endp
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
+		}
+		if out[i].Protocol != out[j].Protocol {
+			return out[i].Protocol < out[j].Protocol
 		}
 		return out[i].StatusCode < out[j].StatusCode
 	})

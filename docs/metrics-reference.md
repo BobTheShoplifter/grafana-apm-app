@@ -100,10 +100,12 @@ connectors:
       - name: deployment.environment
       - name: http.method
       - name: http.status_code
+      - name: http.response.status_code
       - name: http.route
       - name: rpc.system
       - name: rpc.service
       - name: rpc.method
+      - name: rpc.grpc.status_code
       - name: peer.service
       - name: db.system
       - name: db.operation
@@ -248,9 +250,12 @@ These are the Prometheus label names on span metrics after
 | `status_code` | — | Span status (see below) |
 | `http_method` | `http.method` | HTTP method |
 | `http_route` | `http.route` | HTTP route pattern |
-| `http_response_status_code` | `http.status_code` | HTTP response code |
+| `http_response_status_code` | `http.response.status_code` | HTTP response code |
+| `http_status_code` | `http.status_code` | HTTP response code, the name before semconv 1.23 (Envoy, older SDKs) |
+| `rpc_system` | `rpc.system` | RPC system (`grpc`) |
 | `rpc_service` | `rpc.service` | gRPC service name |
 | `rpc_method` | `rpc.method` | gRPC method name |
+| `rpc_grpc_status_code` | `rpc.grpc.status_code` | gRPC status code (0-16) |
 | `db_system` | `db.system` | Database system (postgres, redis, etc.) |
 | `messaging_system` | `messaging.system` | Messaging system (kafka, etc.) |
 | `telemetry_sdk_language` | `telemetry.sdk.language` | SDK language (java, go, nodejs, etc.) |
@@ -284,8 +289,10 @@ endpoints by protocol. Removing a dimension disables the corresponding feature:
 
 | Dimension | Required For |
 |-----------|-------------|
-| `http.method`, `http.route`, `http.status_code` | Backend tab (HTTP endpoints) |
+| `http.method`, `http.route` | Backend tab (HTTP endpoints) |
+| `http.response.status_code` or `http.status_code` | Errors by status code (HTTP) |
 | `rpc.service`, `rpc.method` | Backend tab (gRPC endpoints) |
+| `rpc.grpc.status_code`, `rpc.system` | Errors by status code (gRPC) |
 | `db.system`, `db.operation` | Database tab |
 | `messaging.system`, `messaging.operation` | Backend tab (messaging endpoints) |
 | `peer.service` | Dependency detection |

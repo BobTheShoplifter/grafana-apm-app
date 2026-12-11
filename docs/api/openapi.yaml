@@ -2787,11 +2787,12 @@ components:
         versionsFrom: { type: integer, format: int64, description: "Set when the versions cover only the window from this time (Unix ms) on: span metrics carry the version from then." }
         errorsByStatus:
           type: array
-          description: Span metrics only. Failed requests by HTTP status code ("" when none).
+          description: Span metrics only. Failed requests by HTTP or gRPC status code ("" when none).
           items:
             type: object
             properties:
               statusCode: { type: string }
+              protocol: { type: string, enum: [http, grpc], description: 'Absent when the requests carry no status code; "grpc" with an empty statusCode for gRPC requests that failed without one.' }
               count: { type: number }
               buckets: { type: array, items: { type: number }, description: Per metricsStepMs. }
         statusCodesFrom: { type: integer, format: int64, description: Like versionsFrom, for errorsByStatus. }

@@ -12,6 +12,7 @@ import {
 import { openTraceDrawer } from '../../components/TraceDrawer/traceLinks';
 import { formatErrorRate, formatRate } from '../../utils/format';
 import { formatMs, shortVersion, timeAgo } from './format';
+import { statusCodeLabel } from './statusCodes';
 
 /**
  * Deployed versions that served this endpoint in the window, newest first. With onCompare,
@@ -176,8 +177,8 @@ function Sparkline({ buckets }: { buckets: number[] }) {
 }
 
 /**
- * Failed requests by HTTP status code over the window (span metrics), with their volume per
- * step. `since` is set when span metrics carry the status code only from that time on.
+ * Failed requests by status code, HTTP or gRPC, over the window (span metrics), with their
+ * volume per step. `since` is set when span metrics carry the status code only from that time on.
  */
 export function StatusErrors({ rows, since }: { rows: EndpointStatusErrors[]; since?: number }) {
   const styles = useStyles2(getStyles);
@@ -187,7 +188,7 @@ export function StatusErrors({ rows, since }: { rows: EndpointStatusErrors[]; si
   return (
     <>
       <div className={styles.caption}>
-        Failed requests by HTTP status
+        Failed requests by status code
         {since ? `, since ${dateTimeFormat(since)} (span metrics carry it from then on)` : ''}
       </div>
       <table className={styles.table}>
@@ -200,8 +201,8 @@ export function StatusErrors({ rows, since }: { rows: EndpointStatusErrors[]; si
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={r.statusCode}>
-              <td>{r.statusCode ? `HTTP ${r.statusCode}` : 'No status code'}</td>
+            <tr key={`${r.protocol ?? ''}|${r.statusCode}`}>
+              <td>{statusCodeLabel(r.statusCode, r.protocol)}</td>
               <td className={styles.num}>{Math.round(r.count).toLocaleString()}</td>
               <td>{r.buckets.length > 1 && <Sparkline buckets={r.buckets} />}</td>
             </tr>

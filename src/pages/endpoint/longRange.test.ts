@@ -224,6 +224,28 @@ describe('span-metric scenes across answers', () => {
     expect(range.state.from).toBe('now-3h');
   });
 
+  it("charts a gRPC service's errors by the names the backend gives its status codes", () => {
+    const grpc: SpanMetricsTimeline = {
+      ...timeline,
+      errorsByStatus: [
+        { name: 'no status code (gRPC)', values: [0, 0.3, 0, 0] },
+        { name: '13 INTERNAL', values: [0, 0.2, 0, 0] },
+        { name: '', values: [0, 0.1, 0, 0] },
+      ],
+    };
+    const scene = buildLongSummaryScene({ ...input, timeline: grpc });
+    const panel = (sceneGraph.findAllObjects(scene, (o) => o instanceof VizPanel) as VizPanel[]).find((p) =>
+      p.state.title.startsWith('Errors by status code')
+    )!;
+    const series = (panel.state.$data as SceneDataNode).state.data.series;
+    expect(series.map((f) => f.fields[1].config.displayName)).toEqual([
+      'no status code (gRPC)',
+      '13 INTERNAL',
+      'no status code',
+    ]);
+    expect(panel.state.description).toContain('gRPC status code');
+  });
+
   it('updates the titles that depend on the answer, and refuses other scenes', () => {
     const scene = buildLongVersionScene({ ...input, versionsFrom: H });
     const titles = () =>
