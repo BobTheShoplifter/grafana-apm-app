@@ -13,6 +13,7 @@ Contracts and reference material — keep these current with the product.
 
 | Document | Contents |
 |----------|----------|
+| [features.md](features.md) | Feature guide with screenshots: Backend tab, what changed, deployment comparison, faulty deploys, error groups, jobs & handlers, security, databases, queues, AI investigation, weekly report — and what data each needs |
 | [configuration.md](configuration.md) | Datasource setup, per-environment overrides, authentication, auto-detection, framework-detection troubleshooting, deploy annotations, metrics pipeline |
 | [metrics-reference.md](metrics-reference.md) | Complete metrics, labels, dimensions, query patterns, collector configuration, and endpoint classification |
 | [url-contract.md](url-contract.md) | Stable URL/query-param API — tab routes (incl. legacy `tab=server`/`tab=runtime` → `tab=backend` aliases), fleet routes, Exception Drawer deep links, issue facets |

@@ -27,7 +27,7 @@ with a bad payment deploy (1.7.0) injected, so they show the app catching a real
 - **AI investigation** — an _Investigate_ button that reads the service's metrics, traces, logs, deploys and error groups read-only and writes up the cause with the evidence behind it. _Explain this_ on any chart asks it about that chart.
 - **Weekly report** — this week against last week per service, ready to paste into Slack.
 
-See the [Tour](#tour) below for screenshots of each.
+See the [Tour](#tour) below for screenshots, and the [feature guide](docs/features.md) for what each feature needs.
 
 ![Service Inventory](https://raw.githubusercontent.com/nais/grafana-apm-app/main/src/img/screenshot-service-inventory.png)
 
