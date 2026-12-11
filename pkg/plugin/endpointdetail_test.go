@@ -221,7 +221,7 @@ func TestAssembleEndpointDetail(t *testing.T) {
 	if len(resp.Errors) != 1 {
 		t.Fatalf("errors = %+v", resp.Errors)
 	}
-	if e := resp.Errors[0]; e.Type != "TimeoutError" || e.StatusCode != "504" || e.Count != 10 || e.FirstSeen != 50000 || e.LastSeen != 60000 || len(e.Buckets) != 3 {
+	if e := resp.Errors[0]; e.Type != "TimeoutError" || e.StatusCode != "504" || e.Count != 10 || e.FirstSeen != 50000 || e.LastSeen != 60000 || len(e.Buckets) != 2 { // the sample at from counts only time before the window
 		t.Errorf("error group = %+v", e)
 	}
 }
@@ -341,7 +341,7 @@ func TestBuildServiceEndpoints(t *testing.T) {
 
 func TestServiceErrorGroupsNameTheEndpoint(t *testing.T) {
 	self := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "TypeError"}, Points: []tmPoint{{1000, 2}}}}
-	groups := buildErrorGroups(self, nil)
+	groups := buildErrorGroups(self, nil, nil, nil, time.UnixMilli(10_000))
 	if len(groups) != 1 || groups[0].Where != "GET /a" {
 		t.Fatalf("groups: %+v", groups)
 	}
@@ -445,13 +445,52 @@ func TestBuildErrorGroupsMergesSameKey(t *testing.T) {
 	}
 	self := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "E"}, Points: pts(1, 0, 2)}}
 	inner := []tmSeries{{Labels: map[string]string{"name": "GET /a", "event.exception.type": "E"}, Points: pts(0, 3, 0)}}
-	groups := buildErrorGroups(self, inner)
+	groups := buildErrorGroups(self, inner, nil, nil, time.UnixMilli(10_000))
 	if len(groups) != 1 {
 		t.Fatalf("groups = %+v, want one", groups)
 	}
 	g := groups[0]
 	if g.Count != 6 || g.FirstSeen != 1000 || g.LastSeen != 3000 || g.Buckets[1] != 3 {
 		t.Errorf("merged group = %+v", g)
+	}
+}
+
+// The range answer's last slot reaches past the window's end: the counts come from the
+// instant answer over exactly the window, a series seen only after the window makes no group,
+// and last seen stays inside the window.
+func TestBuildErrorGroupsCountExactlyTheWindow(t *testing.T) {
+	a := map[string]string{"name": "GET /a", "event.exception.type": "E"}
+	late := map[string]string{"name": "GET /b", "event.exception.type": "E"}
+	self := []tmSeries{
+		{Labels: a, Points: []tmPoint{{TimeMs: 60_000, Value: 4}, {TimeMs: 120_000, Value: 3}}},
+		{Labels: late, Points: []tmPoint{{TimeMs: 120_000, Value: 2}}},
+	}
+	totals := map[string]float64{labelsKey(a): 5} // 4 + the 1 of the last slot inside the window
+	end := time.UnixMilli(90_000)
+	groups := buildErrorGroups(self, nil, totals, map[string]float64{}, end)
+	if len(groups) != 1 || groups[0].Where != "GET /a" {
+		t.Fatalf("groups = %+v, want only GET /a", groups)
+	}
+	if g := groups[0]; g.Count != 5 || g.LastSeen != 90_000 {
+		t.Errorf("group = %+v, want count 5 and last seen at the window's end", g)
+	}
+	// Without the instant answer (its query failed) the range sum is the count.
+	if g := buildErrorGroups(self[:1], nil, nil, nil, end)[0]; g.Count != 7 {
+		t.Errorf("fallback count = %v, want 7", g.Count)
+	}
+}
+
+func TestExactTotals(t *testing.T) {
+	l := map[string]string{"event.exception.type": "E"}
+	r := map[string][]tmSeries{"ok": {{Labels: l, Value: 2}, {Labels: l, Value: 1}}, "empty": nil}
+	if got := exactTotals(r, "ok"); got[labelsKey(l)] != 3 {
+		t.Errorf("ok = %v", got)
+	}
+	if got := exactTotals(r, "empty"); got == nil || len(got) != 0 {
+		t.Errorf("an answered query with no series must be an empty, non-nil map: %v", got)
+	}
+	if got := exactTotals(r, "failed"); got != nil {
+		t.Errorf("a failed query must be nil: %v", got)
 	}
 }
 

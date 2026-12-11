@@ -691,7 +691,9 @@ func longRangeIncomplete(smFailed, traceFailed []string) []string {
 func traceOnlyKeys(scope detailScope) map[string]bool {
 	keys := map[string]bool{}
 	if scope.errorGroups {
-		keys["errSelf"], keys["errInner"] = true, true
+		for k := range errorGroupQueries {
+			keys[k] = true
+		}
 	}
 	if !scope.service {
 		for _, k := range []string{"count", "totalTime", "upCount", "upErrors", "upP95", "downCount", "downErrors", "downP95", "downTime",
@@ -834,7 +836,7 @@ func (a *App) spanMetricsDetail(ctx context.Context, src detailSources, caps que
 	if traceOK {
 		resp.TraceFrom, resp.TraceTo = tFrom.UnixMilli(), tTo.UnixMilli()
 		resp.BucketMs = tStep.Milliseconds()
-		applyTraceOnly(&resp, trace.series, tTo.Sub(tFrom).Seconds(), scope)
+		applyTraceOnly(&resp, trace.series, tFrom, tTo, tStep, scope)
 	}
 	resp.Incomplete = longRangeIncomplete(smFailed, trace.failed)
 	if len(resp.Incomplete) > 0 {
@@ -846,15 +848,18 @@ func (a *App) spanMetricsDetail(ctx context.Context, src detailSources, caps que
 	return resp
 }
 
-// applyTraceOnly fills the trace-only sections from the trace-window queries. secs is the
-// trace window's length: callers' and calls' rates are over it, and calls per request and
-// shares of time are relative to the requests in it. Pure.
-func applyTraceOnly(resp *EndpointDetailResponse, r map[string][]tmSeries, secs float64, scope detailScope) {
+// applyTraceOnly fills the trace-only sections from the trace-window queries over [from, to]
+// (step: the range queries'). Callers' and calls' rates are over that window, and calls per
+// request and shares of time are relative to the requests in it. Pure.
+func applyTraceOnly(resp *EndpointDetailResponse, r map[string][]tmSeries, from, to time.Time, step time.Duration, scope detailScope) {
+	secs := to.Sub(from).Seconds()
 	if secs <= 0 {
 		secs = 1
 	}
 	if scope.errorGroups {
-		resp.Errors = buildErrorGroups(r["errSelf"], r["errInner"])
+		resp.Errors = buildErrorGroups(
+			windowPoints(r["errSelf"], from, to, step), windowPoints(r["errInner"], from, to, step),
+			exactTotals(r, "errSelfTotal"), exactTotals(r, "errInnerTotal"), to)
 	}
 	if scope.service {
 		return

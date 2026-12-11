@@ -358,7 +358,7 @@ type detailScope struct {
 }
 
 // errorGroupQueries are the query keys only the error groups read.
-var errorGroupQueries = map[string]bool{"errSelf": true, "errInner": true}
+var errorGroupQueries = map[string]bool{"errSelf": true, "errInner": true, "errSelfTotal": true, "errInnerTotal": true}
 
 // requestDetail computes the detail payload for the requests `s.ep` matches: one endpoint, or
 // every request of the service (scope.service).
@@ -413,8 +413,10 @@ func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuer
 			endpointQuery{key: "epErrors", query: rErr + ` | count_over_time()` + by, instant: true},
 			endpointQuery{key: "epQuantiles", query: r + ` | quantile_over_time(span:duration, .5, .95, .99)` + by, instant: true},
 			endpointQuery{key: "epTime", query: r + ` | sum_over_time(span:duration)` + by, instant: true},
-			// Errors per endpoint, so each group names where it happened.
+			// Errors per endpoint, so each group names where it happened; the instant twin
+			// counts exactly the window (buildErrorGroups).
 			endpointQuery{key: "errSelf", query: rErr + ` | count_over_time() by (span:name, event.exception.type, span.http.response.status_code)`},
+			endpointQuery{key: "errSelfTotal", query: rErr + ` | count_over_time() by (span:name, event.exception.type, span.http.response.status_code)`, instant: true},
 		)
 	}
 	return append(commonRequestQueries(s, r, rErr, false),
@@ -426,6 +428,7 @@ func buildEndpointQueries(s endpointSelectors, serviceScope bool) []endpointQuer
 		endpointQuery{key: "spUpTime", query: r + ` << {} | sum_over_time(span:duration) by (resource.service.name, span:name, span:kind)`, instant: true},
 		endpointQuery{key: "spUpErrors", query: r + ` << {status=error} | count_over_time() by (resource.service.name, span:name, span:kind)`, instant: true},
 		endpointQuery{key: "errSelf", query: rErr + ` | count_over_time() by (event.exception.type, span.http.response.status_code)`},
+		endpointQuery{key: "errSelfTotal", query: rErr + ` | count_over_time() by (event.exception.type, span.http.response.status_code)`, instant: true},
 	)
 }
 
@@ -464,6 +467,7 @@ func commonRequestQueries(s endpointSelectors, r, rErr string, serviceScope bool
 		// Errors on the service's own spans inside the requests (errors on the request span
 		// itself are scope-specific: errSelf).
 		{key: "errInner", query: r + ` >> {` + inner + `} | count_over_time() by (span:name, event.exception.type)`},
+		{key: "errInnerTotal", query: r + ` >> {` + inner + `} | count_over_time() by (span:name, event.exception.type)`, instant: true},
 	}
 }
 
@@ -608,7 +612,9 @@ func assembleEndpointDetail(name, kind string, r map[string][]tmSeries, from, to
 	resp.Versions = buildVersions(r, from, to, step)
 	resp.SpansDownstream = buildSpanRows(r["spDownCount"], r["spDownTime"], r["spDownErrors"], count, totalTime, false)
 	resp.SpansUpstream = buildSpanRows(r["spUpCount"], r["spUpTime"], r["spUpErrors"], count, totalTime, true)
-	resp.Errors = buildErrorGroups(r["errSelf"], r["errInner"])
+	resp.Errors = buildErrorGroups(
+		windowPoints(r["errSelf"], from, to, step), windowPoints(r["errInner"], from, to, step),
+		exactTotals(r, "errSelfTotal"), exactTotals(r, "errInnerTotal"), to)
 	return resp
 }
 
@@ -848,12 +854,33 @@ func errorGroupKey(where, typ, code string) string {
 	return where + "\x00" + typ + "\x00" + code
 }
 
-func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
+// exactTotals indexes an instant query's answer by label set (labelsKey). nil when the query
+// failed (its key is missing), so the counts fall back to the range answer.
+func exactTotals(r map[string][]tmSeries, key string) map[string]float64 {
+	series, ok := r[key]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]float64, len(series))
+	for _, s := range series {
+		out[labelsKey(s.Labels)] += finite(s.Value)
+	}
+	return out
+}
+
+// buildErrorGroups folds the error queries into groups: the trend, first and last seen from
+// the range answers (self, inner; already without the sample wholly before the window), the
+// counts from their instant twins over exactly the window (selfTotals, innerTotals, matched by
+// labels). A range answer's last slot reaches past the window's end, so its sum alone would
+// also count errors after it; it is the count only when the instant query failed (nil totals).
+// Last seen is capped at the window's end.
+func buildErrorGroups(self, inner []tmSeries, selfTotals, innerTotals map[string]float64, to time.Time) []EndpointErrorGroup {
 	out := []EndpointErrorGroup{}
+	end := to.UnixMilli()
 	// Series with the same where, type and code (e.g. a "nil" and a missing attribute) make
 	// one group, so each group is listed once.
 	index := map[string]int{}
-	add := func(where, typ, code string, s tmSeries) {
+	add := func(where, typ, code string, s tmSeries, totals map[string]float64) {
 		g := EndpointErrorGroup{Where: where, Type: typ, StatusCode: code, Buckets: make([]float64, 0, len(s.Points))}
 		for _, p := range s.Points {
 			v := finite(p.Value)
@@ -866,8 +893,11 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 			}
 			g.Count += v
 			if p.TimeMs > g.LastSeen {
-				g.LastSeen = p.TimeMs
+				g.LastSeen = min(p.TimeMs, end)
 			}
+		}
+		if totals != nil {
+			g.Count = totals[labelsKey(s.Labels)] // 0: only outside the window
 		}
 		if g.Count <= 0 {
 			return
@@ -895,10 +925,10 @@ func buildErrorGroups(self, inner []tmSeries) []EndpointErrorGroup {
 	}
 	for _, s := range self {
 		// The service overview groups by endpoint (name); one endpoint's own errors have none.
-		add(s.Labels["name"], s.Labels["event.exception.type"], s.Labels["span.http.response.status_code"], s)
+		add(s.Labels["name"], s.Labels["event.exception.type"], s.Labels["span.http.response.status_code"], s, selfTotals)
 	}
 	for _, s := range inner {
-		add(s.Labels["name"], s.Labels["event.exception.type"], "", s)
+		add(s.Labels["name"], s.Labels["event.exception.type"], "", s, innerTotals)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].LastSeen != out[j].LastSeen {
