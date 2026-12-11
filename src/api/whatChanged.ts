@@ -27,6 +27,7 @@ export const TRACKED_CHANGE_KINDS = [
   'restart',
   'node',
   'event',
+  'security',
   'sync',
 ] as const;
 
@@ -53,7 +54,7 @@ export interface TrackedChange {
   /** How many of the same change the entry stands for. */
   count?: number;
   /** The data it came from. Deploy markers draw the `replicasets` ones. */
-  source: 'replicasets' | 'kube-state-metrics' | 'argo-rollouts' | 'argocd' | 'kubernetes-events';
+  source: 'replicasets' | 'kube-state-metrics' | 'argo-rollouts' | 'argocd' | 'kubernetes-events' | 'falco';
 }
 
 /** Whether the data behind one kind of change exists. */

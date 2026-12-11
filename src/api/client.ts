@@ -2,6 +2,7 @@ import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
 import type { LatencyDistribution } from './trafficShape';
+import type { SecuritySources } from './security';
 import { errorText } from '../utils/errorText';
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
@@ -38,6 +39,8 @@ export interface Capabilities {
   environments?: string[];
   tempoByEnv?: Record<string, DataSourceStatus>;
   lokiByEnv?: Record<string, DataSourceStatus>;
+  /** Optional security sources (Trivy Operator, Falco); missing on older backends. */
+  security?: SecuritySources;
 }
 
 export interface DataPoint {

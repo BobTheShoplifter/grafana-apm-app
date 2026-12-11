@@ -46,11 +46,13 @@ export const CHANGE_KIND_META: Record<TrackedChangeKind, { label: string; color:
   restart: { label: 'Restarts', color: 'orange', icon: 'history' },
   node: { label: 'Nodes', color: 'yellow', icon: 'cube' },
   event: { label: 'Kubernetes events', color: 'dark-orange', icon: 'exclamation-triangle' },
+  security: { label: 'Runtime security', color: 'red', icon: 'shield-exclamation' },
   sync: { label: 'Argo CD', color: 'dark-blue', icon: 'cloud-upload' },
 };
 
 /** Which kind's color a marker of several kinds takes: the likeliest cause first. */
 const MARKER_PRIORITY: TrackedChangeKind[] = [
+  'security',
   'restart',
   'node',
   'event',

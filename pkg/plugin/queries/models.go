@@ -110,6 +110,13 @@ type PluginSettings struct {
 	// broker and says so.
 	QueueBrokerSelectors map[string]string `json:"queueBrokerSelectors,omitempty"`
 
+	// ClusterSelectors scopes cluster-wide data that carries no environment label (Trivy's
+	// vulnerability reports, Falco's runtime events) to an environment: environment name →
+	// label matchers, e.g. {"prod": "cluster=\"prod-eu\""}. The matchers apply to the metrics
+	// store and to the logs store alike. Without an entry QueueBrokerSelectors is used, and
+	// without either the namespace alone scopes them.
+	ClusterSelectors map[string]string `json:"clusterSelectors,omitempty"`
+
 	// SourceCode names the repositories of services whose telemetry does not, so stack frames
 	// and profile functions can link to the code that was running.
 	SourceCode SourceCodeSettings `json:"sourceCode,omitempty"`
@@ -164,7 +171,26 @@ type Capabilities struct {
 	// Per-environment datasource availability
 	TempoByEnv map[string]DataSourceStatus `json:"tempoByEnv,omitempty"`
 	LokiByEnv  map[string]DataSourceStatus `json:"lokiByEnv,omitempty"`
+
+	// Security says which optional security sources exist: Trivy Operator's vulnerability
+	// metrics and Falco's runtime events (falcosidekick's Loki output). The Security tab and
+	// page show only when one does.
+	Security SecurityCapability `json:"security"`
 }
+
+// SecurityCapability describes the detected security sources.
+type SecurityCapability struct {
+	// Vulnerabilities: Trivy Operator's per-image counts (trivy_image_vulnerabilities).
+	Vulnerabilities bool `json:"vulnerabilities"`
+	// CVEDetail: the per-vulnerability series (trivy_vulnerability_id, the operator's
+	// metricsVulnIdEnabled), which name each CVE, package and fixed version.
+	CVEDetail bool `json:"cveDetail"`
+	// RuntimeEvents: Falco events in Loki, labelled with rule, priority, namespace and pod.
+	RuntimeEvents bool `json:"runtimeEvents"`
+}
+
+// Any says whether any security source exists.
+func (s SecurityCapability) Any() bool { return s.Vulnerabilities || s.RuntimeEvents }
 
 // PyroscopeCapability describes a detected Pyroscope (or legacy Phlare)
 // profiling datasource. UID is the datasource UID used by the frontend

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+* **security:** a Security tab on the service page and a Security page for every running
+  container, both optional: they show when Trivy Operator's metrics or Falco's events in Loki
+  exist, each part with its own source. Vulnerabilities: the images a service's pods ran (by
+  digest, so old ReplicaSets with a report left do not count) with Critical/High/Medium/Low,
+  exposed secrets, how many Critical and High have a fixed version, a trend of the running
+  images' Critical and High over the window, the CVE list (package, installed and fixed
+  version, score, advisory link; needs the operator's `metricsVulnIdEnabled`) and the images of
+  the window side by side to compare a deploy with the one before. Runtime threats: the Falco
+  rules that fired in the service's container (by the event's `container_name`), with priority,
+  count, last seen, pods and MITRE ATT&CK tags, and the latest events with their fields. The
+  Security page lists every container with its image's counts, fixable count and Falco events,
+  most severe first, linking app containers to their service.
+* **what changed:** Falco events of Warning priority and above are a new kind of change
+  ("Runtime security") on the change markers and in the list.
+* **investigation:** a `security_overview` tool gives the model the Security tab (event command
+  lines stay out).
+* **config:** `clusterSelectors` (environment → label matchers) scopes the security data to an
+  environment's cluster; `queueBrokerSelectors` is used without an entry.
+
 ## 0.40.0
 
 ### Features

@@ -17,6 +17,7 @@ const ServiceMap = React.lazy(() => import('../../pages/ServiceMap'));
 const DependencyDetail = React.lazy(() => import('../../pages/DependencyDetail'));
 const EndpointDetail = React.lazy(() => import('../../pages/EndpointDetail'));
 const Queues = React.lazy(() => import('../../pages/Queues'));
+const Security = React.lazy(() => import('../../pages/Security'));
 const QueueDetail = React.lazy(() => import('../../pages/QueueDetail'));
 const Databases = React.lazy(() => import('../../pages/Databases'));
 const DatabaseServer = React.lazy(() => import('../../pages/DatabaseServer'));
@@ -193,6 +194,14 @@ function App(props: AppRootProps) {
             element={
               <ErrorBoundary label="Queues">
                 <Queues />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path={ROUTES.Security}
+            element={
+              <ErrorBoundary label="Security">
+                <Security />
               </ErrorBoundary>
             }
           />

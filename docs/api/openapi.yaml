@@ -971,6 +971,35 @@ paths:
               schema: { $ref: "#/components/schemas/ServiceHandlersResponse" }
         "400": { $ref: "#/components/responses/MissingService" }
 
+  /services/{namespace}/{service}/security:
+    get:
+      tags: [experimental]
+      summary: The vulnerabilities in the service's images (Trivy Operator) and the runtime threats in its container (Falco).
+      description: >
+        Optional sources, each found on its own (`sources`). Vulnerabilities: the images the
+        service's pods ran in the window (kube_pod_container_info's image_id for containers named
+        after the service, in its namespace) joined by digest with trivy_image_vulnerabilities and
+        trivy_image_exposedsecrets; with trivy_vulnerability_id (the operator's
+        metricsVulnIdEnabled) the CVEs of the running images and each image's fixable count; the
+        trend is the Critical and High of the running images over the window. Runtime threats:
+        Falco events in Loki (falcosidekick's labels rule, priority, k8s_ns_name, k8s_pod_name),
+        kept to the service's container by the event's container_name field. An environment with a
+        clusterSelectors (or queueBrokerSelectors) entry adds its matchers to every query. A
+        partial answer names the missing parts in `incomplete` and is not cached.
+      parameters:
+        - { $ref: "#/components/parameters/namespacePath" }
+        - { $ref: "#/components/parameters/servicePath" }
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The service's security data.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceSecurityResponse" }
+        "400": { $ref: "#/components/responses/MissingService" }
+
   /services/{namespace}/{service}/deploys:
     get:
       tags: [experimental]
@@ -1976,6 +2005,26 @@ paths:
                   unusedNote: { type: string }
                   windowSeconds: { type: integer }
                   incomplete: { type: array, items: { type: string } }
+
+  /security:
+    get:
+      tags: [experimental]
+      summary: Every running container with its image's vulnerabilities and its Falco events.
+      description: >
+        One row per (cluster, namespace, container) running at the window's end (or with Falco
+        events in the window), with the counts of its images (each distinct image once in
+        `totals`), the fixable Critical and High CVEs with the per-CVE series, and its Falco
+        events (from the event's container_name field). Most severe first, at most 1000 rows.
+      parameters:
+        - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
+        - { $ref: "#/components/parameters/to" }
+      responses:
+        "200":
+          description: The containers, most severe first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecurityFleetResponse" }
 
   /queues:
     get:
@@ -3287,6 +3336,127 @@ components:
         go: { type: object }
         dbPool: { type: object }
         kafka: { type: object }
+
+    SeverityCounts:
+      type: object
+      properties:
+        critical: { type: integer }
+        high: { type: integer }
+        medium: { type: integer }
+        low: { type: integer }
+        unknown: { type: integer }
+
+    SecuritySources:
+      type: object
+      properties:
+        vulnerabilities: { type: boolean, description: Trivy Operator's trivy_image_vulnerabilities exists. }
+        cveDetail: { type: boolean, description: Its per-CVE series trivy_vulnerability_id exists. }
+        runtimeEvents: { type: boolean, description: Loki holds Falco events with a namespace and pod. }
+
+    ServiceSecurityResponse:
+      type: object
+      properties:
+        sources: { $ref: "#/components/schemas/SecuritySources" }
+        images:
+          type: array
+          description: Images the service ran in the window, running ones first (at most 25).
+          items: { $ref: "#/components/schemas/SecurityImage" }
+        current: { $ref: "#/components/schemas/SecurityImage" }
+        cves:
+          type: array
+          description: CVEs of the running images, most severe, fixable and highest score first (at most 300).
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              severity: { type: string }
+              package: { type: string }
+              packageType: { type: string }
+              installed: { type: string }
+              fixed: { type: string, description: Empty without a fixed version. }
+              title: { type: string }
+              score: { type: number }
+              published: { type: string }
+              url: { type: string, description: The advisory (Aqua for CVEs, GitHub for GHSA ids). }
+              images: { type: array, items: { type: string } }
+        cvesTruncated: { type: boolean }
+        trend:
+          type: array
+          items:
+            type: object
+            properties:
+              t: { type: integer, description: Unix seconds. }
+              critical: { type: integer }
+              high: { type: integer }
+        trendStep: { type: integer, description: Seconds between trend points. }
+        runtime:
+          type: object
+          properties:
+            rules:
+              type: array
+              items:
+                type: object
+                properties:
+                  rule: { type: string }
+                  priority: { type: string }
+                  count: { type: integer }
+                  lastSeen: { type: integer, description: Unix ms of the newest event read. }
+                  pods: { type: array, items: { type: string } }
+                  tags: { type: array, items: { type: string } }
+            events:
+              type: array
+              description: Newest first, at most 500.
+              items:
+                type: object
+                properties:
+                  time: { type: integer, description: Unix ms. }
+                  rule: { type: string }
+                  priority: { type: string }
+                  namespace: { type: string }
+                  pod: { type: string }
+                  message: { type: string }
+                  fields: { type: object, additionalProperties: { type: string } }
+            total: { type: integer }
+            truncated: { type: boolean }
+        incomplete: { type: array, items: { type: string } }
+
+    SecurityImage:
+      type: object
+      properties:
+        image: { type: string, description: "repository:tag, or the pod spec's image without a Trivy report." }
+        digest: { type: string }
+        running: { type: boolean }
+        pods: { type: integer }
+        scanned: { type: boolean, description: Trivy has a report; without one the counts are unknown. }
+        counts: { $ref: "#/components/schemas/SeverityCounts" }
+        exposedSecrets: { type: integer }
+        fixable: { type: integer, description: Critical and High CVEs with a fixed version (with the per-CVE series). }
+
+    SecurityFleetResponse:
+      type: object
+      properties:
+        sources: { $ref: "#/components/schemas/SecuritySources" }
+        workloads:
+          type: array
+          items:
+            type: object
+            properties:
+              cluster: { type: string }
+              namespace: { type: string }
+              container: { type: string }
+              images: { type: array, items: { type: string } }
+              pods: { type: integer }
+              scanned: { type: boolean }
+              counts: { $ref: "#/components/schemas/SeverityCounts" }
+              exposedSecrets: { type: integer }
+              fixable: { type: integer }
+              runtimeEvents: { type: integer }
+              runtimeUrgent: { type: integer, description: Events of warning priority and above. }
+              running: { type: boolean }
+        totals: { $ref: "#/components/schemas/SeverityCounts" }
+        images: { type: integer, description: Distinct running images. }
+        truncated: { type: boolean }
+        incomplete: { type: array, items: { type: string } }
 
     ServiceHandlersResponse:
       type: object
