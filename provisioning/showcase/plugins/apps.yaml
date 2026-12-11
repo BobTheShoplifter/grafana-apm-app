@@ -1,0 +1,23 @@
+apiVersion: 1
+
+apps:
+  - type: nais-apm-app
+    org_id: 1
+    disabled: false
+    jsonData:
+      metricsDataSource: { uid: mimir, type: prometheus }
+      tracesDataSource: { uid: tempo, type: tempo }
+      logsDataSource: { uid: loki, type: loki }
+      labelOverrides:
+        deploymentEnvLabel: deployment_environment
+      clusterSelectors:
+        production: 'cluster="demo-eu-1"'
+      investigation:
+        effort: medium
+        context: >-
+          This is a demo: the OpenTelemetry demo shop (Astronomy Shop) in namespace
+          opentelemetry-demo, environment production, with simulated Kubernetes, Trivy and
+          Falco data.
+    secureJsonData:
+      # Empty without showcase.env: the AI investigation stays off.
+      anthropicApiKey: $ANTHROPIC_API_KEY

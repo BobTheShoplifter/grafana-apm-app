@@ -1,0 +1,98 @@
+# Collector for the showcase stack: the demo shop's traces, logs and metrics, span metrics and
+# the service graph, with every service in the "production" environment.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins: ["http://*", "https://*"]
+
+connectors:
+  spanmetrics:
+    namespace: traces.span.metrics
+    histogram:
+      explicit:
+        buckets: [2ms, 4ms, 6ms, 8ms, 10ms, 25ms, 50ms, 100ms, 200ms, 400ms, 800ms, 1s, 1.4s, 2s, 5s, 10s, 15s]
+    dimensions:
+      - name: service.namespace
+      - name: service.version
+      - name: deployment.environment
+      - name: http.method
+      - name: http.request.method
+      - name: http.status_code
+      - name: http.response.status_code
+      - name: http.route
+      - name: rpc.system
+      - name: rpc.service
+      - name: rpc.method
+      - name: rpc.grpc.status_code
+      - name: peer.service
+      - name: server.address
+      - name: db.system
+      - name: db.system.name
+      - name: db.operation
+      - name: db.name
+      - name: messaging.system
+      - name: messaging.operation
+      - name: messaging.destination.name
+    exemplars:
+      enabled: true
+    resource_metrics_key_attributes:
+      - service.name
+      - service.namespace
+      - telemetry.sdk.language
+
+  servicegraph:
+    latency_histogram_buckets: [2ms, 4ms, 6ms, 8ms, 10ms, 50ms, 100ms, 200ms, 400ms, 800ms, 1s, 1.4s, 2s, 5s, 10s, 15s]
+    dimensions:
+      - db.system
+      - messaging.system
+    virtual_node_peer_attributes:
+      - peer.service
+      - db.name
+      - db.system
+      - server.address
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 1000
+  resource/env:
+    attributes:
+      - key: deployment.environment
+        value: production
+        action: upsert
+
+exporters:
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+    tls:
+      insecure: true
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+  prometheusremotewrite/mimir:
+    endpoint: http://mimir:9009/api/v1/push
+    tls:
+      insecure: true
+    resource_to_telemetry_conversion:
+      enabled: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resource/env, batch]
+      exporters: [otlphttp/tempo, spanmetrics, servicegraph]
+    metrics:
+      receivers: [otlp, spanmetrics, servicegraph]
+      processors: [resource/env, batch]
+      exporters: [prometheusremotewrite/mimir]
+    logs:
+      receivers: [otlp]
+      processors: [resource/env, batch]
+      exporters: [otlphttp/loki]

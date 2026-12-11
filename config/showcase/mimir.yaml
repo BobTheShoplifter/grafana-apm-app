@@ -1,0 +1,59 @@
+# Single-binary Mimir for the showcase stack (filesystem storage, one replica).
+multitenancy_enabled: false
+
+server:
+  http_listen_port: 9009
+  grpc_listen_port: 9095
+  log_level: warn
+
+common:
+  storage:
+    backend: filesystem
+    filesystem:
+      dir: /data/mimir
+
+blocks_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/mimir/blocks
+  tsdb:
+    dir: /data/mimir/tsdb
+
+compactor:
+  data_dir: /data/mimir/compactor
+  sharding_ring:
+    kvstore:
+      store: memberlist
+
+distributor:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: memberlist
+
+ingester:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: memberlist
+    replication_factor: 1
+
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/mimir/rules
+
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+
+limits:
+  native_histograms_ingestion_enabled: true
+  # Exemplars link latency charts to traces.
+  max_global_exemplars_per_user: 100000
+  out_of_order_time_window: 1h
+  ingestion_rate: 100000
+  ingestion_burst_size: 200000
+  max_global_series_per_user: 0
+  # The demo's SDKs add many resource attributes (container, host, process) to every series.
+  max_label_names_per_series: 60

@@ -57,3 +57,7 @@ helm-charts/
 apm-client/
 # Nais docs (external repo for documenting nais apm online for users)
 nais-doc/
+# Showcase stack: the optional AI key and screenshots
+showcase.env
+showcase-shots/
+__pycache__/

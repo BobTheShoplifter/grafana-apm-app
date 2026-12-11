@@ -1,0 +1,27 @@
+# Prometheus in agent mode: scrapes the generator and the demo databases' exporters and
+# writes to Mimir, like a cluster's Prometheus.
+global:
+  scrape_interval: 15s
+  external_labels:
+    cluster: demo-eu-1
+
+scrape_configs:
+  - job_name: kube-state-metrics
+    honor_labels: true
+    static_configs:
+      - targets: ["fakegen:9100"]
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+        labels:
+          namespace: opentelemetry-demo
+          db_address: astronomy-db:5432
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+        labels:
+          namespace: opentelemetry-demo
+          db_address: valkey-cart:6379
+
+remote_write:
+  - url: http://mimir:9009/api/v1/push
