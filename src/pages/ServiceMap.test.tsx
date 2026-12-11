@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import ServiceMap from './ServiceMap';
+import { getClusteredServiceMap } from '../api/servicemap';
 
 // Swappable per-test fixtures (must be `mock`-prefixed for jest.mock factories).
 let mockClusteredResp: {
@@ -146,5 +147,51 @@ describe('ServiceMap — global clustered view', () => {
     await screen.findByText('team-alpha');
     fireEvent.click(screen.getByText('Services'));
     expect(await screen.findByText('svc-one')).toBeInTheDocument();
+  });
+});
+
+describe('ServiceMap — header', () => {
+  beforeEach(() => {
+    mockClusteredResp = smallClustered();
+    mockFullResp = fullMap();
+    (getClusteredServiceMap as jest.Mock).mockClear();
+  });
+
+  it('uses the shared header time picker, so an absolute window reads as a range, not a raw ISO value', async () => {
+    // Set by another page's picker (or a zoom) and carried over in the URL.
+    renderMap('/service-map?view=services&from=2026-12-11T03:13:00.000Z&to=2026-12-11T04:01:45.000Z');
+    await screen.findByText('svc-one');
+    expect(screen.getByTestId('header-time-controls')).toBeInTheDocument();
+    expect(screen.getByText('2026-12-11 03:13:00 to 2026-12-11 04:01:45')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(/2026-12-11T03:13/)).not.toBeInTheDocument();
+    expect(getClusteredServiceMap).toHaveBeenLastCalledWith(
+      Date.parse('2026-12-11T03:13:00.000Z'),
+      Date.parse('2026-12-11T04:01:45.000Z'),
+      undefined
+    );
+  });
+
+  it("moving the header's window back refetches the map for the new window", async () => {
+    renderMap('/service-map?view=services&from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z');
+    await screen.findByText('svc-one');
+    fireEvent.click(screen.getByLabelText(/Move time range backwards/i));
+    await waitFor(() =>
+      expect(getClusteredServiceMap).toHaveBeenLastCalledWith(
+        Date.parse('2026-12-11T02:00:00.000Z'),
+        Date.parse('2026-12-11T03:00:00.000Z'),
+        undefined
+      )
+    );
+  });
+
+  it('describes the view that is shown', async () => {
+    mockClusteredResp = bigClustered();
+    renderMap();
+    await screen.findByText('team-alpha');
+    expect(screen.getByText(/Each node is one namespace/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Services'));
+    await screen.findByText('svc-one');
+    expect(screen.getByText(/Each node is one service or a dependency it calls/)).toBeInTheDocument();
+    expect(screen.queryByText(/Each node is one namespace/)).not.toBeInTheDocument();
   });
 });

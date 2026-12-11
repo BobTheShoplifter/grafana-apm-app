@@ -60,6 +60,14 @@ const nodeTypes: NodeTypes = {
   collapse: CollapseNode,
 };
 
+/**
+ * How the graph is fitted into its panel: a 10% margin, and never past 1:1, so a small graph
+ * shows at its natural size instead of blown up (the user can still zoom in to 2x). The old
+ * 30% margin left the layout only 77% of the panel's height, which on a wide fleet map drew
+ * every label too small to read.
+ */
+export const FIT_VIEW_OPTIONS = { padding: 0.1, maxZoom: 1 } as const;
+
 const defaultEdgeOptions: DefaultEdgeOptions = {
   type: 'smoothstep',
   animated: false,
@@ -225,7 +233,7 @@ function ServiceGraphInner({
   // Fit view after layout completes
   React.useEffect(() => {
     if (!loading && layoutedNodes.length > 0) {
-      const timer = setTimeout(() => fitView({ padding: 0.3, duration: 400 }), 200);
+      const timer = setTimeout(() => fitView({ ...FIT_VIEW_OPTIONS, duration: 400 }), 200);
       return () => clearTimeout(timer);
     }
     return undefined;
@@ -244,7 +252,7 @@ function ServiceGraphInner({
         defaultEdgeOptions={defaultEdgeOptions}
         onNodeClick={handleNodeClick}
         fitView
-        fitViewOptions={{ padding: 0.3 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.1}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}

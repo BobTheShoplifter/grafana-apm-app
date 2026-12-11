@@ -7,17 +7,24 @@ import { useSearchParams } from 'react-router-dom';
 import { getServiceMap, ServiceMapResponse } from '../api/client';
 import { getClusteredServiceMap, ClusteredServiceMapResponse, totalClusteredServices } from '../api/servicemap';
 import { useTimeRange } from '../utils/timeRange';
-import { QUICK_TIME_RANGES } from '../utils/timeRangeOptions';
 import { useAppNavigate, sanitizeParam } from '../utils/navigation';
 import { useUrlParams } from '../utils/useUrlState';
 import { useConfiguredEnvironments } from '../utils/datasources';
 import { useFetch } from '../utils/useFetch';
 import { ServiceGraph, toGraphData } from '../components/ServiceGraph';
 import { CopyMermaidButton } from '../components/CopyMermaidButton';
-import { RefreshControl } from '../components/RefreshControl';
+import { HeaderTimeControls } from '../components/HeaderTimeControls';
 import { DataState } from '../components/DataState';
 
 type MapView = 'namespaces' | 'services';
+
+/** What the map shows, per view: the namespace view draws teams, the services view every service. */
+const VIEW_DESCRIPTIONS: Record<MapView, string> = {
+  namespaces:
+    'Global service topology grouped by team. Each node is one namespace and edges show traffic between teams — click a team to drill into its own map.',
+  services:
+    'Global service topology, service by service. Each node is one service or a dependency it calls, and edges show traffic between them — click a service to find it in the service list.',
+};
 
 /**
  * Global Service Map (issue #22). The unclustered fleet map is ~1200 service
@@ -33,7 +40,8 @@ function ServiceMap() {
   const appNavigate = useAppNavigate();
   const [searchParams] = useSearchParams();
   const setUrlParams = useUrlParams();
-  const { from, fromMs, toMs, setTimeRange, refresh: refreshTimeRange } = useTimeRange();
+  // The window is the shared from/to of every page, set by the header's time picker.
+  const { fromMs, toMs } = useTimeRange();
   const envFilter = sanitizeParam(searchParams.get('environment') ?? '');
 
   const configuredEnvs = useConfiguredEnvironments();
@@ -45,7 +53,6 @@ function ServiceMap() {
     data: clusteredData,
     loading: clusteredLoading,
     error: clusteredError,
-    refetch: refetchClustered,
   } = useFetch<ClusteredServiceMapResponse>(
     () => getClusteredServiceMap(fromMs, toMs, envFilter || undefined),
     [fromMs, toMs, envFilter]
@@ -61,25 +68,11 @@ function ServiceMap() {
     urlView === 'services' || urlView === 'namespaces' ? urlView : totalServices > 50 ? 'namespaces' : 'services';
 
   // Full unclustered map is fetched lazily, only when the Services view is active.
-  const {
-    data: fullData,
-    loading: fullLoading,
-    refetch: refetchFull,
-  } = useFetch<ServiceMapResponse>(
+  const { data: fullData, loading: fullLoading } = useFetch<ServiceMapResponse>(
     () => getServiceMap(fromMs, toMs, undefined, undefined, envFilter || undefined),
     [fromMs, toMs, envFilter],
     { skip: view !== 'services' }
   );
-
-  const isRelativeRange = from.startsWith('now');
-  const handleRefresh = useCallback(() => {
-    if (isRelativeRange) {
-      refreshTimeRange();
-      return;
-    }
-    refetchClustered();
-    refetchFull();
-  }, [isRelativeRange, refreshTimeRange, refetchClustered, refetchFull]);
 
   const setView = useCallback(
     (next: MapView) => {
@@ -118,34 +111,13 @@ function ServiceMap() {
   ];
 
   const loading = view === 'namespaces' ? clusteredLoading : clusteredLoading || fullLoading;
-  const panelHeight = Math.min(900, Math.max(500, graphNodes.length * 22));
 
   return (
     <PluginPage layout={PageLayoutType.Canvas}>
       <div className={styles.container}>
         <div className={styles.headerRow}>
-          <p className={styles.description}>
-            Global service topology grouped by team. Each node is one namespace and edges show traffic between teams —
-            click a team to drill into its own map.
-          </p>
-          <div className={styles.headerControls}>
-            {envOptions.length > 0 && (
-              <Combobox
-                options={[{ label: 'All environments', value: '' }, ...envOptions]}
-                value={envFilter}
-                onChange={(v) => setEnvFilter(v?.value ?? '')}
-                width={22}
-                placeholder="Environment"
-              />
-            )}
-            <Combobox
-              options={QUICK_TIME_RANGES}
-              value={from}
-              onChange={(v) => setTimeRange(v?.value ?? 'now-1h', 'now')}
-              width={22}
-            />
-            <RefreshControl onRefresh={handleRefresh} />
-          </div>
+          <p className={styles.description}>{VIEW_DESCRIPTIONS[view]}</p>
+          <HeaderTimeControls />
         </div>
 
         <div className={styles.toolbar}>
@@ -156,6 +128,15 @@ function ServiceMap() {
             onChange={(v) => v && setView(v)}
             size="sm"
           />
+          {envOptions.length > 0 && (
+            <Combobox
+              options={[{ label: 'All environments', value: '' }, ...envOptions]}
+              value={envFilter}
+              onChange={(v) => setEnvFilter(v?.value ?? '')}
+              width={22}
+              placeholder="Environment"
+            />
+          )}
           {view === 'namespaces' && clusteredData && (
             <span className={styles.counts}>
               {clusteredData.nodes.length} namespaces · {totalServices} services · {clusteredData.edges.length}{' '}
@@ -187,7 +168,7 @@ function ServiceMap() {
           emptyMessage="No service-to-service traffic found for the selected time range and environment."
           loadingText="Loading service map..."
         >
-          <div className={styles.graphPanel} style={{ height: panelHeight }}>
+          <div className={styles.graphPanel} data-testid="service-map-panel">
             <ServiceGraph
               nodes={graphNodes}
               edges={graphEdges}
@@ -224,11 +205,6 @@ const getStyles = (theme: GrafanaTheme2) => ({
     gap: ${theme.spacing(1)};
     flex-wrap: wrap;
   `,
-  headerControls: css`
-    display: flex;
-    align-items: center;
-    gap: ${theme.spacing(1)};
-  `,
   toolbar: css`
     display: flex;
     align-items: center;
@@ -251,7 +227,12 @@ const getStyles = (theme: GrafanaTheme2) => ({
   spacer: css`
     margin-left: auto;
   `,
+  // The map is the page: it takes the height the header leaves, so the graph fits at a size
+  // its labels can be read at. A fixed height (it was nodes × 22px, 500 to 900) left the
+  // panel half the screen and the fit zoomed far out to get the layout into it.
   graphPanel: css`
+    flex: 1 1 auto;
+    min-height: 500px;
     background: ${theme.colors.background.secondary};
     border: 1px solid ${theme.colors.border.weak};
     border-radius: ${theme.shape.radius.default};
