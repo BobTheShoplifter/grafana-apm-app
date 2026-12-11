@@ -3,7 +3,8 @@ import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
 
 // Faulty deploys (pkg/plugin/faultydeploys.go): service versions that started serving within the
-// last hour and fail far more of their requests than the service did before them.
+// last hour and fail far more of their requests than the service's other versions (normally the
+// previous one) did in the last hour.
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
 
@@ -14,10 +15,12 @@ export interface FaultyDeploy {
   version: string;
   /** Percent of the version's requests that failed in the last 10 minutes. */
   errorRate: number;
-  /** Percent the service failed in the hour before the version. */
+  /** Percent the service's other versions failed in the last hour. */
   beforeRate: number;
   /** The version's requests in the last 10 minutes. */
   requests: number;
+  /** Those other versions, the most requests first. */
+  previousVersions?: string[];
 }
 
 export interface FaultyDeploysResponse {
@@ -93,10 +96,23 @@ export function faultyDeployIndex(
   return pick >= 0 ? pick : fallback;
 }
 
+/** What a faulty version was compared with: "1.6.1", "1.6.1 and 1.6.0", "1.6.1 and 2 other versions". */
+export function previousVersionsText(versions: string[] | undefined): string {
+  const vs = versions ?? [];
+  if (vs.length === 0) {
+    return 'the previous version';
+  }
+  if (vs.length <= 2) {
+    return vs.join(' and ');
+  }
+  return `${vs[0]} and ${vs.length - 1} other versions`;
+}
+
 /** The numbers behind a faulty mark, in one sentence. */
 export function faultyText(f: FaultyDeploy): string {
   return (
     `Faulty: ${f.version} fails ${f.errorRate.toFixed(1)}% of its requests in the last 10 minutes ` +
-    `(${Math.round(f.requests)} requests), against ${f.beforeRate.toFixed(1)}% before it.`
+    `(${Math.round(f.requests)} requests), against ${f.beforeRate.toFixed(1)}% for ` +
+    `${previousVersionsText(f.previousVersions)} in the last hour.`
   );
 }

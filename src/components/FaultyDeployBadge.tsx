@@ -1,6 +1,12 @@
 import React from 'react';
 import { Badge } from '@grafana/ui';
-import { FaultyDeploy, faultyDeployOf, FaultyDeploysResponse, getFaultyDeploys } from '../api/faultyDeploys';
+import {
+  FaultyDeploy,
+  faultyDeployOf,
+  FaultyDeploysResponse,
+  getFaultyDeploys,
+  previousVersionsText,
+} from '../api/faultyDeploys';
 import { useFetch } from '../utils/useFetch';
 
 /** The faulty deploys of the environment, asked once a minute at most. */
@@ -21,7 +27,8 @@ export function FaultyDeployBadge({ deploy }: { deploy?: FaultyDeploy }) {
       tooltip={
         `Version ${deploy.version} started serving within the last hour and fails ${deploy.errorRate.toFixed(1)}% ` +
         `of its requests (${Math.round(deploy.requests)} in the last 10 minutes), against ` +
-        `${deploy.beforeRate.toFixed(1)}% before it. Compare it with the previous version under Backend, Deployments.`
+        `${deploy.beforeRate.toFixed(1)}% for ${previousVersionsText(deploy.previousVersions)} in the last hour. ` +
+        'Compare the versions under Backend, Deployments.'
       }
     />
   );
