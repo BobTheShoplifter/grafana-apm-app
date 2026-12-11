@@ -78,33 +78,37 @@ func (a *App) queryEndpoints(
 	if environment != "" {
 		baseFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
 	}
-
-	// Define query groups for each protocol category
-	type endpointCategory struct {
-		name       string
-		filter     string
-		groupBy    string
-		keyExtract func(queries.PromResult) queries.EndpointSummary
-	}
+	// A span is gRPC when it carries the gRPC service: the "grpc" category's rule, which also
+	// tells which inbound endpoints are gRPC methods.
+	rpc := fmt.Sprintf(`, %s!=""`, a.otelCfg.Labels.RPCService)
+	server := baseFilter + fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.SpanKind, a.otelCfg.SpanKinds.Server)
 
 	categories := []endpointCategory{
 		{
-			name:    "http",
-			filter:  baseFilter + fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.SpanKind, a.otelCfg.SpanKinds.Server),
-			groupBy: a.otelCfg.Labels.SpanName,
+			// Every inbound endpoint, HTTP or gRPC: Protocol says which, where it is known.
+			name:       "http",
+			filter:     server,
+			groupBy:    a.otelCfg.Labels.SpanName,
+			grpcFilter: server + rpc,
 			keyExtract: func(r queries.PromResult) queries.EndpointSummary {
 				name := r.Metric[a.otelCfg.Labels.SpanName]
 				method, route := parseHTTPSpanName(name)
+				protocol := ""
+				if method != "" {
+					protocol = protocolHTTP
+				}
 				return queries.EndpointSummary{
 					SpanName:   name,
 					HTTPMethod: method,
 					HTTPRoute:  route,
+					Protocol:   protocol,
 				}
 			},
 		},
 		{
+			// The gRPC methods the service calls; the ones it serves are inbound endpoints.
 			name:    "grpc",
-			filter:  baseFilter + fmt.Sprintf(`, %s!=""`, a.otelCfg.Labels.RPCService),
+			filter:  baseFilter + rpc + fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.SpanKind, a.otelCfg.SpanKinds.Client),
 			groupBy: a.otelCfg.Labels.RPCService + ", " + a.otelCfg.Labels.RPCMethod,
 			keyExtract: func(r queries.PromResult) queries.EndpointSummary {
 				return queries.EndpointSummary{
@@ -151,7 +155,8 @@ func (a *App) queryEndpoints(
 			},
 		},
 		{
-			// Outbound CLIENT spans excluding database (has its own section) and gRPC (has its own section)
+			// Outbound CLIENT spans by span name, database calls aside (they have their own
+			// section). gRPC calls are here too, by span name, besides the gRPC section's methods.
 			name:    "client",
 			filter:  baseFilter + fmt.Sprintf(`, %s="%s", %s=""`, a.otelCfg.Labels.SpanKind, a.otelCfg.SpanKinds.Client, a.otelCfg.Labels.DBSystem),
 			groupBy: a.otelCfg.Labels.SpanName,
@@ -189,8 +194,7 @@ func (a *App) queryEndpoints(
 		wg.Add(1)
 		go func(c endpointCategory) {
 			defer wg.Done()
-			eps := a.queryEndpointCategory(ctx, logger, c.filter, c.groupBy,
-				callsMetric, durationBucket, rangeStr, durationUnit, to, c.keyExtract)
+			eps := a.queryEndpointCategory(ctx, logger, c, callsMetric, durationBucket, rangeStr, durationUnit, to)
 			ch <- categoryResult{name: c.name, endpoints: eps}
 		}(cat)
 	}
@@ -220,27 +224,42 @@ func (a *App) queryEndpoints(
 	return groups
 }
 
+// endpointCategory is one group of the endpoints response: the spans its filter matches, one
+// endpoint per groupBy value.
+type endpointCategory struct {
+	name       string
+	filter     string
+	groupBy    string
+	keyExtract func(queries.PromResult) queries.EndpointSummary
+	// grpcFilter, when set, marks the endpoints whose spans match it too as gRPC (Protocol).
+	grpcFilter string
+}
+
 func (a *App) queryEndpointCategory(
 	ctx context.Context,
 	logger log.Logger,
-	filter, groupBy,
+	c endpointCategory,
 	callsMetric, durationBucket, rangeStr, durationUnit string,
 	at time.Time,
-	keyExtract func(queries.PromResult) queries.EndpointSummary,
 ) []queries.EndpointSummary {
+	filter, groupBy, keyExtract := c.filter, c.groupBy, c.keyExtract
 	rateQ := otelconfig.Rate(callsMetric, filter, groupBy, rangeStr)
 	errorQ := otelconfig.Rate(callsMetric, a.otelCfg.ErrorFilter(filter), groupBy, rangeStr)
 	p50Q := otelconfig.Quantile(0.50, durationBucket, filter, groupBy, a.otelCfg.Labels.Le, rangeStr)
 	p95Q := otelconfig.Quantile(0.95, durationBucket, filter, groupBy, a.otelCfg.Labels.Le, rangeStr)
 	p99Q := otelconfig.Quantile(0.99, durationBucket, filter, groupBy, a.otelCfg.Labels.Le, rangeStr)
 
-	resultMap := a.runInstantQueries(ctx, at, []QueryJob{
+	jobs := []QueryJob{
 		{"rate", rateQ},
 		{"error", errorQ},
 		{"p50", p50Q},
 		{"p95", p95Q},
 		{"p99", p99Q},
-	}, logger)
+	}
+	if c.grpcFilter != "" {
+		jobs = append(jobs, QueryJob{"grpc", otelconfig.Rate(callsMetric, c.grpcFilter, groupBy, rangeStr)})
+	}
+	resultMap := a.runInstantQueries(ctx, at, jobs, logger)
 
 	// Build endpoint map keyed by span name
 	epsMap := make(map[string]*queries.EndpointSummary)
@@ -282,6 +301,13 @@ func (a *App) queryEndpointCategory(
 		v := r.Value.Float()
 		if isValidMetricValue(v) {
 			ep.P99Duration = roundDuration(v, durationUnit)
+		}
+	}
+
+	// gRPC methods, whatever their names look like.
+	for _, r := range resultMap["grpc"] {
+		if ep, ok := epsMap[keyExtract(r).SpanName]; ok {
+			ep.Protocol = protocolGRPC
 		}
 	}
 

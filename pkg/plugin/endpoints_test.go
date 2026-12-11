@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +60,85 @@ func TestHandleEndpointsUsesSelectedRange(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected endpoint rate query spanning selected hour; queries: %v", *captured)
+	}
+}
+
+// The inbound endpoints say which are gRPC methods (their spans carry the gRPC service, the gRPC
+// group's rule) and which HTTP routes, so a gRPC service's methods do not read as HTTP. The gRPC
+// group holds the methods the service calls, not the ones it serves.
+func TestHandleEndpointsTellsGRPCFromHTTP(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	value := queries.NewPromValue(float64(now.Unix()), "0.5")
+	result := func(kv ...string) queries.PromResult {
+		return queries.PromResult{Metric: fakeLabels(kv...), Value: value}
+	}
+	// First match wins: the gRPC marker query is a server query too.
+	rules := []struct {
+		match   string
+		results []queries.PromResult
+	}{
+		{`span_kind="SPAN_KIND_SERVER", rpc_service!=""`, []queries.PromResult{result("span_name", "grpc.shop.PaymentService/Charge")}},
+		{`span_kind="SPAN_KIND_SERVER"`, []queries.PromResult{
+			result("span_name", "grpc.shop.PaymentService/Charge"),
+			result("span_name", "GET /health"),
+			result("span_name", "ingress"),
+		}},
+		{`rpc_service!="", span_kind="SPAN_KIND_CLIENT"`, []queries.PromResult{result("rpc_service", "flagd.Service", "rpc_method", "Resolve")}},
+	}
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.FormValue("query")
+		mu.Lock()
+		seen = append(seen, query)
+		mu.Unlock()
+		results := []queries.PromResult{}
+		for _, rule := range rules {
+			if strings.Contains(query, rule.match) {
+				results = rule.results
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector", Result: results}})
+	}))
+	defer srv.Close()
+
+	app := newTestApp(t, srv.URL, defaultCaps())
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/services/shop/payment/endpoints?from=%d&to=%d", now.Add(-time.Hour).Unix(), now.Unix()), nil)
+	req.SetPathValue("namespace", "shop")
+	req.SetPathValue("service", "payment")
+	w := httptest.NewRecorder()
+	app.handleEndpoints(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var groups queries.EndpointGroups
+	if err := json.Unmarshal(w.Body.Bytes(), &groups); err != nil {
+		t.Fatal(err)
+	}
+	protocols := map[string]string{}
+	for _, ep := range groups.HTTP {
+		protocols[ep.SpanName] = ep.Protocol
+	}
+	want := map[string]string{"grpc.shop.PaymentService/Charge": "grpc", "GET /health": "http", "ingress": ""}
+	if len(protocols) != len(want) {
+		t.Fatalf("inbound endpoints = %+v", groups.HTTP)
+	}
+	for name, p := range want {
+		if got, ok := protocols[name]; !ok || got != p {
+			t.Errorf("%s: protocol %q, want %q", name, got, p)
+		}
+	}
+	if len(groups.GRPC) != 1 || groups.GRPC[0].SpanName != "flagd.Service/Resolve" {
+		t.Errorf("gRPC calls = %+v", groups.GRPC)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, q := range seen {
+		if strings.Contains(q, `rpc_service!=""`) && !strings.Contains(q, "SPAN_KIND_SERVER") && !strings.Contains(q, "SPAN_KIND_CLIENT") {
+			t.Errorf("gRPC query not limited to client spans: %s", q)
+		}
 	}
 }
 

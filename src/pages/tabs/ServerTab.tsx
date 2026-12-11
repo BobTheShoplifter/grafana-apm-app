@@ -39,6 +39,23 @@ interface ServerData {
   graphql: GraphQLMetricsResponse | null;
 }
 
+const GRPC_INBOUND_TITLE = 'gRPC Methods';
+
+/**
+ * The inbound endpoints' title, by the protocol they are known to speak (EndpointSummary.protocol):
+ * "gRPC Methods" when every one is a gRPC method, "HTTP Endpoints" when every one is an HTTP
+ * route, and "Endpoints" when they mix or some do not tell.
+ */
+export function inboundEndpointsTitle(endpoints: EndpointSummary[]): string {
+  if (endpoints.length > 0 && endpoints.every((ep) => ep.protocol === 'grpc')) {
+    return GRPC_INBOUND_TITLE;
+  }
+  if (endpoints.every((ep) => ep.protocol === 'http')) {
+    return 'HTTP Endpoints';
+  }
+  return 'Endpoints';
+}
+
 export function ServerTab({
   service,
   namespace,
@@ -74,6 +91,7 @@ export function ServerTab({
   }
 
   const { endpoints, graphql } = data;
+  const inboundTitle = inboundEndpointsTitle(endpoints.http);
 
   const hasHTTP = endpoints.http.length > 0;
   const hasGRPC = endpoints.grpc.length > 0;
@@ -113,9 +131,9 @@ export function ServerTab({
 
       {hasHTTP && (
         <EndpointSection
-          title="HTTP Endpoints"
+          title={inboundTitle}
           subtitle="Inbound"
-          icon="cloud"
+          icon={inboundTitle === GRPC_INBOUND_TITLE ? 'exchange-alt' : 'cloud'}
           color="blue"
           endpoints={endpoints.http}
           durationUnit={endpoints.durationUnit}
@@ -125,8 +143,11 @@ export function ServerTab({
           urlPrefix="ep"
           renderName={(ep) => (
             <span className={styles.httpEndpoint}>
-              <span className={styles.httpMethod}>{ep.httpMethod}</span>
-              <span>{ep.httpRoute}</span>
+              {ep.httpMethod && <span className={styles.httpMethod}>{ep.httpMethod}</span>}
+              {ep.protocol === 'grpc' && inboundTitle !== GRPC_INBOUND_TITLE && (
+                <span className={styles.httpMethod}>gRPC</span>
+              )}
+              <span>{ep.httpRoute || ep.spanName}</span>
             </span>
           )}
         />

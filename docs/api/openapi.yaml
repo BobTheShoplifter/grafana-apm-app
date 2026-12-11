@@ -3071,8 +3071,8 @@ components:
     EndpointGroups:
       type: object
       properties:
-        http: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
-        grpc: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
+        http: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" }, description: "Every inbound (server) endpoint, HTTP or gRPC: see protocol." }
+        grpc: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" }, description: The gRPC methods the service calls (client spans with rpc_service). }
         database: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
         messaging: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
         internal: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
@@ -3094,6 +3094,12 @@ components:
         rpcMethod: { type: string }
         dbSystem: { type: string }
         messagingKind: { type: string }
+        protocol:
+          type: string
+          enum: [http, grpc]
+          description: >-
+            Inbound endpoints: http when the span name starts with an HTTP method, grpc when the spans carry
+            rpc_service; absent when neither tells.
     QueueRow:
       type: object
       properties:

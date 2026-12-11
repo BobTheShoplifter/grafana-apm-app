@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { BackendTab } from './BackendTab';
-import { ServerTab } from './ServerTab';
+import { ServerTab, inboundEndpointsTitle } from './ServerTab';
 import { RuntimeTab } from './RuntimeTab';
 import {
   getEndpoints,
@@ -53,12 +53,22 @@ const httpEndpoint: EndpointSummary = {
   spanName: 'GET /health',
   httpMethod: 'GET',
   httpRoute: '/health',
+  protocol: 'http',
   rate: 5,
   errorRate: 0,
   p50Duration: 1,
   p95Duration: 3,
   p99Duration: 5,
   durationUnit: 'ms',
+};
+
+// A gRPC server method, as the backend lists it among the inbound endpoints.
+const grpcEndpoint: EndpointSummary = {
+  ...httpEndpoint,
+  spanName: 'grpc.oteldemo.PaymentService/Charge',
+  httpMethod: undefined,
+  httpRoute: 'grpc.oteldemo.PaymentService/Charge',
+  protocol: 'grpc',
 };
 
 const emptyRuntime: RuntimeResponse = {};
@@ -151,6 +161,48 @@ describe('ServerTab (standalone, backward-compat)', () => {
 
     expect(await screen.findByText('/health')).toBeInTheDocument();
     expect(screen.getByText('HTTP Endpoints')).toBeInTheDocument();
+  });
+
+  it("titles a gRPC service's inbound methods as gRPC, not HTTP", async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, http: [grpcEndpoint] });
+
+    render(
+      <MemoryRouter>
+        <ServerTab service="payment" namespace="team-a" fromMs={1000} toMs={2000} />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('grpc.oteldemo.PaymentService/Charge')).toBeInTheDocument();
+    expect(screen.getByText('gRPC Methods')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP Endpoints')).not.toBeInTheDocument();
+    // No empty HTTP method badge, and no gRPC badge where the title says it.
+    expect(screen.queryByText('gRPC')).not.toBeInTheDocument();
+  });
+
+  it('titles mixed inbound endpoints neutrally and badges the gRPC ones', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, http: [httpEndpoint, grpcEndpoint] });
+
+    render(
+      <MemoryRouter>
+        <ServerTab service="gateway" namespace="team-a" fromMs={1000} toMs={2000} />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('/health')).toBeInTheDocument();
+    expect(screen.getByText('Endpoints')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP Endpoints')).not.toBeInTheDocument();
+    expect(screen.getByText('gRPC')).toBeInTheDocument();
+    expect(screen.getByText('GET')).toBeInTheDocument();
+  });
+});
+
+describe('inboundEndpointsTitle', () => {
+  it('names the protocol only when every inbound endpoint tells it', () => {
+    expect(inboundEndpointsTitle([httpEndpoint])).toBe('HTTP Endpoints');
+    expect(inboundEndpointsTitle([grpcEndpoint, grpcEndpoint])).toBe('gRPC Methods');
+    expect(inboundEndpointsTitle([httpEndpoint, grpcEndpoint])).toBe('Endpoints');
+    // A span name like "ingress" tells neither.
+    expect(inboundEndpointsTitle([httpEndpoint, { ...httpEndpoint, protocol: undefined }])).toBe('Endpoints');
   });
 });
 

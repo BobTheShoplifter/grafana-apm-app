@@ -984,10 +984,17 @@ export interface EndpointSummary {
   rpcMethod?: string;
   dbSystem?: string;
   messagingKind?: string;
+  /**
+   * An inbound endpoint's protocol: "http" (its span name starts with an HTTP method), "grpc"
+   * (its spans carry the gRPC service); absent when neither tells.
+   */
+  protocol?: 'http' | 'grpc';
 }
 
 export interface EndpointGroups {
+  /** Every inbound (server) endpoint, HTTP or gRPC: see EndpointSummary.protocol. */
   http: EndpointSummary[];
+  /** The gRPC methods the service calls. */
   grpc: EndpointSummary[];
   database: EndpointSummary[];
   messaging: EndpointSummary[];

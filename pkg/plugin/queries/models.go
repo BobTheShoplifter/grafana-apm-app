@@ -295,6 +295,10 @@ type EndpointSummary struct {
 	RPCService string `json:"rpcService,omitempty"`
 	RPCMethod  string `json:"rpcMethod,omitempty"`
 
+	// Protocol of an inbound endpoint: "http" (its span name starts with an HTTP method),
+	// "grpc" (its spans carry the gRPC service), or "" when neither tells.
+	Protocol string `json:"protocol,omitempty"`
+
 	// Database-specific
 	DBSystem string `json:"dbSystem,omitempty"`
 

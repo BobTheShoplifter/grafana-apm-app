@@ -330,8 +330,8 @@ The app classifies span metrics into protocol groups based on label presence:
 
 | Protocol | Detection Logic | Labels Used |
 |----------|----------------|-------------|
-| **HTTP** | `span_kind=SPAN_KIND_SERVER` (default) | `span_name`, `http_method`, `http_route` |
-| **gRPC** | `rpc_service!=""` | `rpc_service`, `rpc_method` |
+| **Inbound** | `span_kind=SPAN_KIND_SERVER` | `span_name`; gRPC when `rpc_service!=""`, HTTP when the span name starts with an HTTP method |
+| **gRPC (outbound)** | `rpc_service!=""`, `span_kind=SPAN_KIND_CLIENT` | `rpc_service`, `rpc_method` |
 | **Database** | `db_system!=""` | `db_system`, `span_name` |
 | **Messaging** | `span_kind=~CONSUMER\|PRODUCER` | `messaging_system`, `span_name`, `span_kind` |
 | **Internal** | `span_kind=SPAN_KIND_INTERNAL` | `span_name` |

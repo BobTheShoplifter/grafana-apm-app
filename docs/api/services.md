@@ -164,12 +164,15 @@ at `to`. Cached 30 s.
 
 `http`, `grpc`, `database`, `messaging`, `internal`, `client` — each an
 array&lt;EndpointSummary&gt; — plus `durationUnit`. Noisy static-asset routes are
-filtered out of `http`/`client`.
+filtered out of `http`/`client`. `http` holds every inbound (server) endpoint,
+HTTP or gRPC; `grpc` the gRPC methods the service calls.
 
 **EndpointSummary**: `spanName`, `rate`, `errorRate`, `p50Duration`,
 `p95Duration`, `p99Duration`, `durationUnit`, plus optional
 `httpMethod`, `httpRoute`, `rpcService`, `rpcMethod`, `dbSystem`,
-`messagingKind` (`Consumer`/`Producer`).
+`messagingKind` (`Consumer`/`Producer`), and for inbound endpoints `protocol`:
+`http` when the span name starts with an HTTP method, `grpc` when the spans
+carry `rpc_service`, absent when neither tells.
 
 ```bash
 curl -s ".../services/teamsykmelding/syk-dig-backend/endpoints?from=1783176000&to=1783180000"
