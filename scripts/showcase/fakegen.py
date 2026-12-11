@@ -35,6 +35,8 @@ NAMESPACE = os.environ.get("NAMESPACE", "opentelemetry-demo")
 ENVIRONMENT = os.environ.get("ENVIRONMENT", "production")
 LOKI = os.environ.get("LOKI_PUSH_URL", "http://loki:3100/loki/api/v1/push")
 PORT = int(os.environ.get("PORT", "9100"))
+# The cluster label a cluster's log shippers add (the Prometheus agent adds it to the metrics).
+CLUSTER = os.environ.get("CLUSTER", "demo-eu-1")
 REGISTRY = "registry.example.com/shop"
 NODES = ["node-pool-a-7xk2p", "node-pool-a-9fq4m", "node-pool-b-2hd8c"]
 START = time.time()
@@ -408,13 +410,14 @@ def falco(t, service, pod_index, rule, priority, message, tags, **f):
     when = time.strftime("%H:%M:%S", time.gmtime(t)) + f".{int((t % 1) * 1e9):09d}"
     line = f"{when}: {priority} {message} | " + FALCO_FIELDS.format(**fields)
     return {"stream": {"source": "syscall", "rule": rule, "priority": priority, "k8s_ns_name": NAMESPACE,
-                       "k8s_pod_name": pod.name, "hostname": pod.node, "tags": tags},
+                       "k8s_pod_name": pod.name, "hostname": pod.node, "tags": tags, "cluster": CLUSTER},
             "values": [[ns_time(t), line]]}
 
 
 def k8s_event(t, kind, name, reason, msg):
     line = json.dumps({"type": "Warning", "kind": kind, "name": name, "reason": reason, "msg": msg, "namespace": NAMESPACE})
-    return {"stream": {"job": "kubernetes-events", "namespace": NAMESPACE}, "values": [[ns_time(t), line]]}
+    return {"stream": {"job": "kubernetes-events", "namespace": NAMESPACE, "cluster": CLUSTER},
+            "values": [[ns_time(t), line]]}
 
 
 def package_lines(t, service):
@@ -427,7 +430,7 @@ def package_lines(t, service):
                            "message": "Loaded packages", "context": "observe", "event": "loaded_packages",
                            "batch": batch, "part": 1, "parts": 1, "total": len(pkgs), "packages": pkgs})
         streams.append({"stream": {"namespace": NAMESPACE, "container": service, "pod": pod.name,
-                                   "job": "kubernetes-pods", "service_name": service},
+                                   "job": "kubernetes-pods", "service_name": service, "cluster": CLUSTER},
                         "values": [[ns_time(t), line]]})
     return streams
 

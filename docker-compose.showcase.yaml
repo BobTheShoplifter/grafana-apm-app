@@ -229,6 +229,8 @@ services:
 
   shipping:
     environment:
+      - FLAGD_HOST=flagd
+      - FLAGD_PORT=8013
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
       - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 
