@@ -251,7 +251,95 @@ type queueAcc struct {
 	// prodBuckets are each producer's spans per bucket, for the producers of a queue that only
 	// traces tie to it (the queue page's publish chart).
 	prodBuckets map[string][]float64
-	brokerIns   []*brokerInstance
+	// consBuckets, consErrBuckets and consBucketH are each consumer operation's spans, failed
+	// spans and durations per bucket, until countProcessed picks the ones the row adds up.
+	consBuckets    map[string][]float64
+	consErrBuckets map[string][]float64
+	consBucketH    map[string][]histogram
+	brokerIns      []*brokerInstance
+}
+
+// countProcessed adds the consumers up into the row's processed messages, failures, series and
+// durations: each consumer service once, by the operation processingOperations picks. A
+// service can record two consumer spans per message (a Kafka client's "orders receive" around
+// the poll and "orders process" around the handler); adding up both counted its messages twice.
+func (q *queueAcc) countProcessed() {
+	for _, k := range processingOperations(q.consumers) {
+		sv := q.consumers[k]
+		q.row.Processed += sv.Count
+		q.row.ProcessErrors += sv.Errors
+		addSeries(q.process, q.consBuckets[k])
+		addSeries(q.errors, q.consErrBuckets[k])
+		q.hist.merge(q.consHist[k])
+		for i, h := range q.consBucketH[k] {
+			if h == nil || i >= len(q.bucketH) {
+				continue
+			}
+			if q.bucketH[i] == nil {
+				q.bucketH[i] = histogram{}
+			}
+			q.bucketH[i].merge(h)
+		}
+	}
+}
+
+// processingOperations picks, for each consumer service (service and namespace), the operation
+// whose spans count its messages: a process or deliver span, which messaging instrumentations
+// record once per message, before a receive span, which can cover a batch, before any other
+// span; the busiest of equals. It returns their keys, sorted. Pure.
+func processingOperations(consumers map[string]*QueueService) []string {
+	best := map[string]string{}
+	for k, sv := range consumers {
+		svc := sv.Service + "\x00" + sv.Namespace
+		if cur, ok := best[svc]; !ok || betterProcessingOperation(sv, consumers[cur]) {
+			best[svc] = k
+		}
+	}
+	keys := make([]string, 0, len(best))
+	for _, k := range best {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func betterProcessingOperation(a, b *QueueService) bool {
+	ra, rb := consumerOperationRank(a.Operation), consumerOperationRank(b.Operation)
+	if ra != rb {
+		return ra < rb
+	}
+	if a.Count != b.Count {
+		return a.Count > b.Count
+	}
+	return a.Operation < b.Operation
+}
+
+// consumerOperationRank orders a consumer span name's operation: process and deliver first,
+// then receive, then anything else. Pure.
+func consumerOperationRank(spanName string) int {
+	switch operationFromSpanName(spanName) {
+	case "process", "deliver":
+		return 0
+	case "receive":
+		return 1
+	}
+	return 2
+}
+
+// addSeries adds src to dst, bucket by bucket.
+func addSeries(dst, src []float64) {
+	for i, v := range src {
+		if i < len(dst) {
+			dst[i] += v
+		}
+	}
+}
+
+// merge adds o's buckets to h.
+func (h histogram) merge(o histogram) {
+	for le, v := range o {
+		h[le] += v
+	}
 }
 
 func serviceKey(service, namespace, operation string) string {
@@ -296,6 +384,7 @@ func (a *App) assembleQueues(s queueSnapshot, env string) queueAssembly {
 				row:       QueueRow{System: k.system, Name: k.name, Kind: k.kind},
 				producers: map[string]*QueueService{}, consumers: map[string]*QueueService{},
 				consHist: map[string]histogram{}, hist: histogram{}, prodBuckets: map[string][]float64{},
+				consBuckets: map[string][]float64{}, consErrBuckets: map[string][]float64{}, consBucketH: map[string][]histogram{},
 				publish: make([]float64, len(buckets)), process: make([]float64, len(buckets)),
 				errors: make([]float64, len(buckets)), bucketH: make([]histogram, len(buckets)),
 			}
@@ -335,14 +424,18 @@ func (a *App) assembleQueues(s queueSnapshot, env string) queueAssembly {
 			addPoints(q.prodBuckets[pk], grid, sr.points)
 			continue
 		}
+		// Per operation: the row adds up one operation per service (countProcessed).
 		sv := svcOf(q.consumers, sr.labels)
 		sv.Count += v
-		q.row.Processed += v
-		addPoints(q.process, grid, sr.points)
+		ck := serviceKey(sv.Service, sv.Namespace, sv.Operation)
+		if q.consBuckets[ck] == nil {
+			q.consBuckets[ck] = make([]float64, len(buckets))
+			q.consErrBuckets[ck] = make([]float64, len(buckets))
+		}
+		addPoints(q.consBuckets[ck], grid, sr.points)
 		if failed {
 			sv.Errors += v
-			q.row.ProcessErrors += v
-			addPoints(q.errors, grid, sr.points)
+			addPoints(q.consErrBuckets[ck], grid, sr.points)
 		}
 	}
 	for _, sr := range s.latency {
@@ -356,20 +449,24 @@ func (a *App) assembleQueues(s queueSnapshot, env string) queueAssembly {
 			continue
 		}
 		v := sr.total()
-		q.hist.add(m[l.Le], v)
 		sk := serviceKey(m[l.ServiceName], m[l.ServiceNamespace], m[l.SpanName])
 		if q.consHist[sk] == nil {
 			q.consHist[sk] = histogram{}
+			q.consBucketH[sk] = make([]histogram, len(buckets))
 		}
 		q.consHist[sk].add(m[l.Le], v)
+		bh := q.consBucketH[sk]
 		for _, p := range sr.points {
-			if i := grid.at(p); i >= 0 {
-				if q.bucketH[i] == nil {
-					q.bucketH[i] = histogram{}
+			if i := grid.at(p); i >= 0 && i < len(bh) {
+				if bh[i] == nil {
+					bh[i] = histogram{}
 				}
-				q.bucketH[i].add(m[l.Le], p.value)
+				bh[i].add(m[l.Le], p.value)
 			}
 		}
+	}
+	for _, q := range accs {
+		q.countProcessed()
 	}
 
 	scope := s.broker.scopeFor(env)

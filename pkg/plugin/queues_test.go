@@ -789,3 +789,96 @@ func TestRelatedQueues(t *testing.T) {
 		t.Errorf("an exchange has no related queues: %v", names(got))
 	}
 }
+
+func TestOperationFromSpanName(t *testing.T) {
+	for in, want := range map[string]string{
+		"orders process": "process", "process orders": "process", "Orders Receive": "receive",
+		"publish orders": "publish", "orders": "", "process": "", "GET /orders": "",
+	} {
+		if got := operationFromSpanName(in); got != want {
+			t.Errorf("operationFromSpanName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestProcessingOperations(t *testing.T) {
+	svc := func(service, op string, count float64) *QueueService {
+		return &QueueService{Service: service, Namespace: "shop", Operation: op, Count: count}
+	}
+	set := map[string]*QueueService{}
+	for _, sv := range []*QueueService{
+		// A batch poll: fewer receive spans than messages; the process spans count them.
+		svc("ledger", "payments receive", 3), svc("ledger", "payments process", 30),
+		// Receive and settle: the receive spans.
+		svc("audit", "payments settle", 30), svc("audit", "payments receive", 30),
+		// No operation word: the busiest.
+		svc("legacy", "handle payment", 5), svc("legacy", "payment handler", 25),
+	} {
+		set[serviceKey(sv.Service, sv.Namespace, sv.Operation)] = sv
+	}
+	var got []string
+	for _, k := range processingOperations(set) {
+		got = append(got, set[k].Service+": "+set[k].Operation)
+	}
+	want := []string{"audit: payments receive", "ledger: payments process", "legacy: payment handler"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("processingOperations = %v, want %v", got, want)
+	}
+}
+
+// A topic two consumer groups read, one of them recording a receive and a process span for every
+// message (as a Kafka client's instrumentation does): each group counts the messages once.
+func TestAssembleQueuesCountsEachConsumerOnce(t *testing.T) {
+	a := queueTestApp()
+	p := queueTestPlan()
+	const prod, cons = "SPAN_KIND_PRODUCER", "SPAN_KIND_CONSUMER"
+	s := queueSnapshot{plan: p, unit: "s"}
+	s.calls = []smSeries{
+		queueSteady(p, callLabels("checkout", "orders publish", prod, "kafka", "STATUS_CODE_UNSET"), 10),
+		queueSteady(p, callLabels("accounting", "orders receive", cons, "kafka", "STATUS_CODE_UNSET"), 10),
+		queueSteady(p, callLabels("fraud-detection", "orders receive", cons, "kafka", "STATUS_CODE_UNSET"), 10),
+		queueSteady(p, callLabels("fraud-detection", "orders process", cons, "kafka", "STATUS_CODE_UNSET"), 9),
+		queueSteady(p, callLabels("fraud-detection", "orders process", cons, "kafka", "STATUS_CODE_ERROR"), 1),
+	}
+	s.latency = []smSeries{
+		// The receive span waits on the poll (slow); the process span is the handler (fast).
+		queueSteady(p, latencyLabels("accounting", "orders receive", "kafka", "0.05"), 10),
+		queueSteady(p, latencyLabels("accounting", "orders receive", "kafka", "+Inf"), 10),
+		queueSteady(p, latencyLabels("fraud-detection", "orders receive", "kafka", "5"), 10),
+		queueSteady(p, latencyLabels("fraud-detection", "orders receive", "kafka", "+Inf"), 10),
+		queueSteady(p, latencyLabels("fraud-detection", "orders process", "kafka", "0.005"), 10),
+		queueSteady(p, latencyLabels("fraud-detection", "orders process", "kafka", "+Inf"), 10),
+	}
+	as := a.assembleQueues(s, "")
+	secs := s.plan.coveredSeconds()
+	n := float64(len(as.buckets))
+
+	q := rowByName(t, as.rows, "orders", queueKindQueue)
+	if q.Published != 10*n || q.Processed != 2*10*n || !qNear(q.ProcessRate, 2*q.PublishRate) {
+		t.Errorf("published %v, processed %v (rate %v), want processed = 2 x published (two groups, once each)", q.Published, q.Processed, q.ProcessRate)
+	}
+	if q.ProcessErrors != n || !qNear(q.ProcessErrorRate, 5) {
+		t.Errorf("errors = %v (%v%%), want the process spans' %v (5%%)", q.ProcessErrors, q.ProcessErrorRate, n)
+	}
+	// The fraud-detection receive spans' 5s waits are not processing time.
+	if q.ProcessP95Ms > 50 {
+		t.Errorf("process p95 = %vms, want at most 50ms (accounting's receive and fraud-detection's process)", q.ProcessP95Ms)
+	}
+	if len(q.ProcessSeries) != len(as.buckets) || !qNear(q.ProcessSeries[1], 20/(secs/n)) {
+		t.Errorf("process series = %v", q.ProcessSeries)
+	}
+	// Every operation is still listed under the consumers, with its own numbers.
+	if len(q.Consumers) != 3 {
+		t.Errorf("consumers = %+v, want all three operations", q.Consumers)
+	}
+	// The queue page's timeline adds up the same spans.
+	acc := as.accs[queueKey{system: "kafka", name: "orders", kind: queueKindQueue}.String()]
+	var processed, failed float64
+	for i := range acc.process {
+		processed += acc.process[i]
+		failed += acc.errors[i]
+	}
+	if processed != 2*10*n || failed != n {
+		t.Errorf("timeline processed %v failed %v, want %v and %v", processed, failed, 2*10*n, n)
+	}
+}

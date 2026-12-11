@@ -31,21 +31,37 @@ var messagingOperations = map[string]bool{
 	"receive": true, "process": true, "deliver": true, "settle": true,
 }
 
-// destinationFromSpanName is the destination a messaging span name names, "" when the name has
-// no operation word at either end. Pure.
-func destinationFromSpanName(name string) string {
+// splitMessagingSpanName splits a messaging span name into its operation word (lower case) and
+// the destination it names, both "" when the name has no operation word at either end. Pure.
+func splitMessagingSpanName(name string) (operation, destination string) {
 	name = strings.TrimSpace(name)
 	if i := strings.IndexByte(name, ' '); i > 0 {
-		if rest := strings.TrimSpace(name[i+1:]); rest != "" && messagingOperations[strings.ToLower(name[:i])] {
-			return rest
+		op := strings.ToLower(name[:i])
+		if rest := strings.TrimSpace(name[i+1:]); rest != "" && messagingOperations[op] {
+			return op, rest
 		}
 	}
 	if i := strings.LastIndexByte(name, ' '); i > 0 {
-		if head := strings.TrimSpace(name[:i]); head != "" && messagingOperations[strings.ToLower(name[i+1:])] {
-			return head
+		op := strings.ToLower(name[i+1:])
+		if head := strings.TrimSpace(name[:i]); head != "" && messagingOperations[op] {
+			return op, head
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// destinationFromSpanName is the destination a messaging span name names, "" when the name has
+// no operation word at either end. Pure.
+func destinationFromSpanName(name string) string {
+	_, destination := splitMessagingSpanName(name)
+	return destination
+}
+
+// operationFromSpanName is the operation word of a messaging span name ("process" for
+// "orders process" and "process orders"), "" when it has none. Pure.
+func operationFromSpanName(name string) string {
+	operation, _ := splitMessagingSpanName(name)
+	return operation
 }
 
 // queueDestination is the destination of a producer or consumer span: its

@@ -3115,7 +3115,12 @@ components:
         publishRate: { type: number }
         published: { type: number }
         publishEstimated: { type: boolean }
-        processRate: { type: number }
+        processRate:
+          type: number
+          description: >
+            Messages consumed per second, summed over the consumer services (a topic two consumer
+            groups read counts each message once per group). A service recording several consumer
+            spans per message counts once, by its process (or deliver) span, else its receive span.
         processed: { type: number }
         processErrors: { type: number }
         processErrorRate: { type: number, description: Percent. }
