@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
-import { Alert, Badge, Button, useStyles2, useTheme2 } from '@grafana/ui';
+import { Alert, Badge, Button, FilterPill, useStyles2, useTheme2 } from '@grafana/ui';
 import { ErrorDeploy, ErrorTrackingGroup, ErrorTrackingResponse, getServiceErrors } from '../../../api/analytics';
+import { TriageAction, TriageState } from '../../../api/client';
 import { CodeLocation } from '../../../components/CodeLink';
 import { openTraceOnClick, traceDrawerHref } from '../../../components/TraceDrawer/traceLinks';
 import { CodeVersion, anySourcePath, onlyCompiledPaths } from '../../../utils/sourceLinks';
@@ -10,6 +11,7 @@ import { useCodeVersions } from '../../../utils/useCodeVersions';
 import { useFetch } from '../../../utils/useFetch';
 import { SectionLoading } from '../../endpoint/Section';
 import { shortVersion, timeAgo } from '../../endpoint/format';
+import { GroupStatus, TriageMenu, TriagePills, TriageView, groupStatus, inView, useErrorTriage } from './ErrorTriage';
 
 /** Groups shown before "Show all". */
 export const ERROR_GROUP_ROWS = 10;
@@ -31,12 +33,26 @@ interface Props {
 export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: Props) {
   const styles = useStyles2(getStyles);
   const [showAll, setShowAll] = useState(false);
+  const [view, setView] = useState<TriageView>('open');
   const { data, loading, error } = useFetch<ErrorTrackingResponse>(
     () => getServiceErrors(namespace, service, fromMs, toMs, tracesUid),
     [namespace, service, fromMs, toMs, tracesUid],
     { skip: !tracesUid }
   );
-  const groups = data ? (showAll ? data.groups : data.groups.slice(0, ERROR_GROUP_ROWS)) : [];
+  const triage = useErrorTriage(namespace, service);
+  // Each group with its triage status; regressed ones first, the rest in the server's order.
+  const rows = useMemo(() => {
+    const all = (data?.groups ?? []).map((g) => ({ g, status: groupStatus(g, triage.states[g.fingerprint]) }));
+    return [...all.filter((r) => r.status === 'regressed'), ...all.filter((r) => r.status !== 'regressed')];
+  }, [data, triage.states]);
+  const counts = useMemo(() => {
+    const c: Record<GroupStatus, number> = { open: 0, regressed: 0, resolved: 0, ignored: 0 };
+    rows.forEach((r) => c[r.status]++);
+    return c;
+  }, [rows]);
+  const visible = rows.filter((r) => inView(r.status, view));
+  const shown = showAll ? visible : visible.slice(0, ERROR_GROUP_ROWS);
+  const groups = shown.map((r) => r.g);
   // The commits behind the shown stacks, asked only when a frame can link at all.
   const files = groups.flatMap((g) => (g.stack ?? []).map((f) => f.file ?? ''));
   const linkable = groups.filter((g) => anySourcePath((g.stack ?? []).map((f) => f.file ?? '')));
@@ -75,8 +91,40 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
         {data.groups.length === 1 ? 'group' : 'groups'}
         <DeployNote deploy={data.deploy} newGroups={data.groups.filter((g) => g.new).length} />
       </p>
+      {triage.available && rows.length > 0 && (
+        <div className={styles.views} role="group" aria-label="Error groups by state">
+          <FilterPill
+            label={`Open (${counts.open + counts.regressed})`}
+            selected={view === 'open'}
+            onClick={() => setView('open')}
+          />
+          <FilterPill
+            label={`Resolved (${counts.resolved})`}
+            selected={view === 'resolved'}
+            onClick={() => setView('resolved')}
+          />
+          <FilterPill
+            label={`Ignored (${counts.ignored})`}
+            selected={view === 'ignored'}
+            onClick={() => setView('ignored')}
+          />
+          <FilterPill label={`All (${rows.length})`} selected={view === 'all'} onClick={() => setView('all')} />
+          {counts.regressed > 0 && (
+            <span className={styles.regressedNote}>
+              {counts.regressed} resolved {counts.regressed === 1 ? 'group is' : 'groups are'} back
+            </span>
+          )}
+        </div>
+      )}
+      {triage.failure && (
+        <Alert severity="error" title="The change was not saved">
+          {triage.failure}
+        </Alert>
+      )}
       {groups.length === 0 ? (
-        <p className={styles.empty}>No errors in the window.</p>
+        <p className={styles.empty}>
+          {rows.length === 0 ? 'No errors in the window.' : 'No error groups in this view.'}
+        </p>
       ) : (
         <table className={styles.table} aria-label="Error groups">
           <thead>
@@ -87,23 +135,27 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
               <th>Trend</th>
               <th>Last seen</th>
               <th>First seen</th>
+              {triage.available && <th aria-label="Actions" />}
             </tr>
           </thead>
           <tbody>
-            {groups.map((g) => (
+            {shown.map(({ g, status }) => (
               <ErrorRow
                 key={g.fingerprint}
                 group={g}
                 deploy={data.deploy}
                 code={g.stackVersion ? code.get(g.stackVersion) : undefined}
+                triage={
+                  triage.available ? { status, state: triage.states[g.fingerprint], onAction: triage.act } : undefined
+                }
               />
             ))}
           </tbody>
         </table>
       )}
-      {data.groups.length > ERROR_GROUP_ROWS && (
+      {visible.length > ERROR_GROUP_ROWS && (
         <Button size="sm" variant="secondary" fill="text" onClick={() => setShowAll(!showAll)}>
-          {showAll ? 'Show fewer' : `Show all ${data.groups.length} groups`}
+          {showAll ? 'Show fewer' : `Show all ${visible.length} groups`}
         </Button>
       )}
       <p className={styles.footnote}>
@@ -139,7 +191,23 @@ function DeployNote({ deploy, newGroups }: { deploy?: ErrorDeploy; newGroups: nu
   );
 }
 
-function ErrorRow({ group: g, deploy, code }: { group: ErrorTrackingGroup; deploy?: ErrorDeploy; code?: CodeVersion }) {
+interface RowTriage {
+  status: GroupStatus;
+  state?: TriageState;
+  onAction: (fingerprint: string, action: TriageAction) => void;
+}
+
+function ErrorRow({
+  group: g,
+  deploy,
+  code,
+  triage,
+}: {
+  group: ErrorTrackingGroup;
+  deploy?: ErrorDeploy;
+  code?: CodeVersion;
+  triage?: RowTriage;
+}) {
   const styles = useStyles2(getStyles);
   const traceId = g.traceId ?? '';
   const open = traceId ? openTraceOnClick(traceId, g.spanId) : undefined;
@@ -169,6 +237,7 @@ function ErrorRow({ group: g, deploy, code }: { group: ErrorTrackingGroup; deplo
               tooltip={`First seen after ${shortVersion(deploy.version)} started serving`}
             />
           )}
+          {triage && <TriagePills status={triage.status} state={triage.state} />}
         </div>
         {g.message && (
           <div className={styles.message} title={g.message}>
@@ -198,6 +267,17 @@ function ErrorRow({ group: g, deploy, code }: { group: ErrorTrackingGroup; deplo
       <td title={dateTimeFormat(g.firstSeen)}>
         {g.firstSeenBeyond ? `${timeAgo(g.firstSeen)} or earlier` : timeAgo(g.firstSeen)}
       </td>
+      {triage && (
+        <td className={styles.actions}>
+          <TriageMenu
+            group={g}
+            status={triage.status}
+            state={triage.state}
+            version={deploy?.version}
+            onAction={triage.onAction}
+          />
+        </td>
+      )}
     </tr>
   );
 }
@@ -268,6 +348,22 @@ function Bars({ buckets }: { buckets: number[] }) {
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
+  views: css`
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: ${theme.spacing(0.5)};
+    margin-bottom: ${theme.spacing(1)};
+  `,
+  regressedNote: css`
+    margin-left: ${theme.spacing(1)};
+    color: ${theme.colors.error.text};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+  actions: css`
+    width: 40px;
+    text-align: right;
+  `,
   table: css`
     width: 100%;
     border-collapse: collapse;

@@ -75,6 +75,15 @@ anchors on.
 Markers inside the window are untouched (dashboard overlays, release health),
 and triage annotations are never deleted.
 
+## Backend tab error groups
+
+The Backend tab's error tracking (errors grouped by stack trace from every error span) uses
+the same store and endpoints, keyed by the group's fingerprint. Its list opens on the open
+groups (Resolved, Ignored and All are a click away) and each row has Resolve (in the latest
+version), Ignore, Reopen and Assign. A resolved group seen again after it was resolved shows
+as **Regressed** at the top: its last occurrence is compared with `statusAt`, when the status
+last changed, so a later assignment does not move the baseline.
+
 ## Regression semantics (naive Phase 1)
 
 An issue whose folded state is `resolved` but which still has occurrences in

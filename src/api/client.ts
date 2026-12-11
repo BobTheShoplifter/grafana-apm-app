@@ -918,6 +918,8 @@ export interface TriageState {
   resolvedInVersion?: string;
   updatedAt: number;
   updatedBy: string;
+  /** When the status last changed (an assignment does not move it); missing on older backends. */
+  statusAt?: number;
 }
 
 export interface TriageAction {

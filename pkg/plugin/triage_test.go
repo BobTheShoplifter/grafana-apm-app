@@ -140,6 +140,11 @@ func TestTriageFoldSemantics(t *testing.T) {
 	if a.Status != "resolved" || a.Assignee != "ola" || a.ResolvedInVersion != "sha1" {
 		t.Errorf("v1:aaa = %+v", a)
 	}
+	// the assignment moves UpdatedAt, not when the status changed (a regression is measured
+	// from the resolve)
+	if a.StatusAt == 0 || a.StatusAt >= a.UpdatedAt || a.UpdatedBy != "kari" {
+		t.Errorf("v1:aaa statusAt %d, updatedAt %d by %s", a.StatusAt, a.UpdatedAt, a.UpdatedBy)
+	}
 	// unresolve after ignore → active
 	if b := states["v1:bbb"]; b.Status != "active" {
 		t.Errorf("v1:bbb = %+v", b)

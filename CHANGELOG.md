@@ -25,6 +25,10 @@
   lines stay out).
 * **config:** `clusterSelectors` (environment → label matchers) scopes the security data to an
   environment's cluster; `queueBrokerSelectors` is used without an entry.
+* **backend:** error groups can be resolved (in the latest version), ignored, reopened and
+  assigned, with the Issues tab's triage store. The list opens on the open groups; a resolved
+  group that happens again after it was resolved shows as Regressed at the top. Triage states
+  carry `statusAt`, when the status last changed.
 
 ## 0.40.0
 

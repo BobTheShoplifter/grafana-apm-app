@@ -55,6 +55,9 @@ type TriageState struct {
 	ResolvedInVersion string `json:"resolvedInVersion,omitempty"`
 	UpdatedAt         int64  `json:"updatedAt"`
 	UpdatedBy         string `json:"updatedBy"`
+	// StatusAt is when the status last changed (unix ms): an assignment moves UpdatedAt, not
+	// this. A resolved group seen after it has regressed.
+	StatusAt int64 `json:"statusAt,omitempty"`
 }
 
 // TriageStore abstracts the storage engine so the annotations event log can
@@ -231,6 +234,7 @@ func (s *annotationTriageStore) States(ctx context.Context, namespace, service s
 				statusSet[fp] = true
 				st.Status = map[string]string{"resolve": "resolved", "ignore": "ignored", "unresolve": "active"}[ev.Action]
 				st.ResolvedInVersion = ev.ResolvedInVersion
+				st.StatusAt = ev.TimeMs
 				if ev.TimeMs > st.UpdatedAt {
 					st.UpdatedAt = ev.TimeMs
 					st.UpdatedBy = ev.Actor
