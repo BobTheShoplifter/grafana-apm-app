@@ -108,6 +108,14 @@
     },
     {
       "type": "page",
+      "name": "Security",
+      "path": "/a/nais-apm-app/security",
+      "icon": "shield",
+      "addToNav": true,
+      "role": "Viewer"
+    },
+    {
+      "type": "page",
       "icon": "cog",
       "name": "Configuration",
       "path": "/plugins/nais-apm-app",

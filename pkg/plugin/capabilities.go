@@ -263,6 +263,16 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		mu.Unlock()
 	}()
 
+	// Optional security sources: Trivy Operator's metrics and Falco's events in Loki.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		result := a.detectSecurity(ctx, headers, serviceToken)
+		mu.Lock()
+		caps.Security = result
+		mu.Unlock()
+	}()
+
 	// Pyroscope profiling datasource detection (M7). Lists Grafana datasources
 	// and matches on the Pyroscope/Phlare type — no configured UID needed.
 	wg.Add(1)

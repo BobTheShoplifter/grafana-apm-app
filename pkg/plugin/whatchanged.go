@@ -30,14 +30,15 @@ import (
 
 // Change kinds. The frontend's legend and the AI tool read them by these names.
 const (
-	changeKindDeploy  = "deploy"  // a new ReplicaSet with a new image
-	changeKindConfig  = "config"  // a new ReplicaSet with the same image, or a ConfigMap edit
-	changeKindRollout = "rollout" // Argo Rollouts phase: progressing, paused, aborted, completed
-	changeKindScaling = "scaling" // the autoscaler's (or the spec's) replica count
-	changeKindRestart = "restart" // container restarts and containers that cannot start
-	changeKindNode    = "node"    // cordons, nodes added or removed, node taints, evictions
-	changeKindEvent   = "event"   // Kubernetes Warning events (Loki)
-	changeKindSync    = "sync"    // Argo CD syncs and app health
+	changeKindDeploy   = "deploy"   // a new ReplicaSet with a new image
+	changeKindConfig   = "config"   // a new ReplicaSet with the same image, or a ConfigMap edit
+	changeKindRollout  = "rollout"  // Argo Rollouts phase: progressing, paused, aborted, completed
+	changeKindScaling  = "scaling"  // the autoscaler's (or the spec's) replica count
+	changeKindRestart  = "restart"  // container restarts and containers that cannot start
+	changeKindNode     = "node"     // cordons, nodes added or removed, node taints, evictions
+	changeKindEvent    = "event"    // Kubernetes Warning events (Loki)
+	changeKindSync     = "sync"     // Argo CD syncs and app health
+	changeKindSecurity = "security" // Falco runtime events of warning priority and above (Loki)
 )
 
 // Change scopes: whose object changed.
@@ -82,6 +83,7 @@ const (
 	changeSourceRollouts    = "argo-rollouts"
 	changeSourceArgoCD      = "argocd"
 	changeSourceEvents      = "kubernetes-events"
+	changeSourceFalco       = "falco"
 )
 
 // ChangeSource says whether the data behind one kind of change exists.
@@ -196,7 +198,8 @@ func (a *App) writeChangeEvents(ctx context.Context, w http.ResponseWriter, req 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("change-events", orgID, roundedUnix(from), roundedUnix(to), t.namespace, t.service, environment)
 	a.writeCached(w, ck, "querying what changed failed", func() (any, error) {
-		src := changeEventSources{prom: a.prom(ctx), loki: a.changeLoki(req.Header, a.resolveServiceToken(ctx), environment)}
+		src := changeEventSources{prom: a.prom(ctx), loki: a.changeLoki(req.Header, a.resolveServiceToken(ctx), environment),
+			runtime: a.cachedOrDetectCapabilities(ctx).Security.RuntimeEvents}
 		return a.changeEvents(ctx, src, t, environment, from, to), nil
 	})
 }
@@ -205,6 +208,8 @@ func (a *App) writeChangeEvents(ctx context.Context, w http.ResponseWriter, req 
 type changeEventSources struct {
 	prom *queries.PrometheusClient
 	loki *lokiSource // nil without a logs datasource
+	// runtime says the logs datasource holds Falco events.
+	runtime bool
 }
 
 // changeLoki is the logs datasource with the caller's auth, or nil without one.
@@ -223,7 +228,7 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 	start, end := alignRange(from, to, step)
 	resp := ChangesResponse{From: from.Unix(), To: to.Unix(), Step: int64(step.Seconds()), Changes: []ChangeEvent{}}
 	if src.prom == nil {
-		resp.Sources = a.changeSourceReport(changeAvailability{}, nil)
+		resp.Sources = append(a.changeSourceReport(changeAvailability{}, nil), runtimeChangeSource(false))
 		return resp
 	}
 	settled := to.Before(time.Now().Add(-changeMetricsSettled))
@@ -241,7 +246,7 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 	if src.loki != nil {
 		stream = a.detectEventStream(ctx, src.loki)
 	}
-	resp.Sources = a.changeSourceReport(avail, stream)
+	resp.Sources = append(a.changeSourceReport(avail, stream), runtimeChangeSource(src.runtime && src.loki != nil))
 
 	logger := log.DefaultLogger.With("handler", "change-events")
 	var mu sync.Mutex
@@ -298,6 +303,25 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 				return
 			}
 			add(evs)
+		})
+	}
+	if src.runtime && src.loki != nil && scoped {
+		rtFrom := from
+		if to.Sub(from) > changeEventsReach {
+			rtFrom = to.Add(-changeEventsReach)
+		}
+		run(func() {
+			rt, err := runtimeEvents(ctx, src.loki, runtimeTarget{namespace: t.namespace, service: t.service,
+				cluster: a.clusterMatchers(environment), urgentOnly: true}, rtFrom, to)
+			if err != nil {
+				fail("Falco events", err)
+				return
+			}
+			scope := changeScopeService
+			if t.wholeNamespace() {
+				scope = changeScopeNamespace
+			}
+			add(runtimeChanges(rt, t.service, scope))
 		})
 	}
 	if stream != nil && scoped {

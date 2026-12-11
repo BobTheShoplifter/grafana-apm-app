@@ -23,5 +23,6 @@ export enum ROUTES {
   Queues = 'queues',
   QueueDetail = 'queues/:system/:name',
   Databases = 'databases',
+  Security = 'security',
   DatabaseServer = 'databases/:id',
 }

@@ -165,7 +165,8 @@ func runWhatChangedTool(ctx context.Context, inv *investigation, raw json.RawMes
 	}()
 	go func() {
 		defer wg.Done()
-		evSrc := changeEventSources{prom: src.prom, loki: inv.app.changeLoki(inv.headers, inv.token, inv.env)}
+		evSrc := changeEventSources{prom: src.prom, loki: inv.app.changeLoki(inv.headers, inv.token, inv.env),
+			runtime: inv.app.cachedOrDetectCapabilities(ctx).Security.RuntimeEvents}
 		events = inv.app.changeEvents(ctx, evSrc, changeTarget{namespace: ns, service: svc}, inv.env, start, end)
 	}()
 	wg.Wait()

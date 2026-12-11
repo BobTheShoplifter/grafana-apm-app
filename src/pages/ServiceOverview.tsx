@@ -36,6 +36,7 @@ import { BackendTab } from './tabs/BackendTab';
 import { FrontendTab } from './tabs/FrontendTab';
 import { DatabaseTab } from './tabs/DatabaseTab';
 import { ProfilingTab } from './tabs/ProfilingTab';
+import { SecurityTab } from './tabs/SecurityTab';
 import { errorText } from '../utils/errorText';
 
 // 'backend' merges the former Endpoints (RED) + Runtime (USE) tabs into one
@@ -52,7 +53,8 @@ type TabId =
   | 'dependencies'
   | 'traces'
   | 'logs'
-  | 'profiling';
+  | 'profiling'
+  | 'security';
 const VALID_TABS: TabId[] = [
   'overview',
   'issues',
@@ -64,6 +66,7 @@ const VALID_TABS: TabId[] = [
   'traces',
   'logs',
   'profiling',
+  'security',
 ];
 
 const PERCENTILE_OPTIONS: Array<{ label: string; value: string }> = [
@@ -100,6 +103,8 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
   // actually detected (production has none today, so it stays hidden).
   const pyroscope = getPyroscope(caps);
   const pyroscopeAvailable = pyroscope?.available === true;
+  // Security is optional too: Trivy Operator's metrics or Falco's events in Loki.
+  const securityAvailable = caps?.security?.vulnerabilities === true || caps?.security?.runtimeEvents === true;
   // Stable primitive refs for Scenes useMemo — avoids re-creating the entire
   // EmbeddedScene (and flashing panels) when object references change but
   // the underlying string values haven't.
@@ -124,7 +129,8 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
     ((['issues', 'logs'].includes(tabParam) && caps.loki?.available === false) ||
       (tabParam === 'traces' && caps.tempo?.available === false) ||
       (tabParam === 'dependencies' && caps.serviceGraph?.detected === false) ||
-      (tabParam === 'profiling' && !pyroscopeAvailable));
+      (tabParam === 'profiling' && !pyroscopeAvailable) ||
+      (tabParam === 'security' && !securityAvailable));
   const activeTab: TabId = VALID_TABS.includes(tabParam as TabId) && !tabUnavailable ? (tabParam as TabId) : 'overview';
   const setActiveTab = useCallback(
     (tab: TabId) => {
@@ -442,6 +448,9 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
           {pyroscopeAvailable && (
             <Tab label="Profiling" active={activeTab === 'profiling'} onChangeTab={() => setActiveTab('profiling')} />
           )}
+          {securityAvailable && (
+            <Tab label="Security" active={activeTab === 'security'} onChangeTab={() => setActiveTab('security')} />
+          )}
         </TabsBar>
 
         {/* Info banner when viewing without environment filter and env overrides are configured */}
@@ -630,6 +639,14 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
             >
               <ErrorBoundary label="Profiling tab" resetKeys={[namespace, service, activeTab]}>
                 <ProfilingTab service={service} namespace={namespace} pyroscopeUid={pyroscope?.uid ?? ''} />
+              </ErrorBoundary>
+            </div>
+          )}
+
+          {visitedTabs.has('security') && securityAvailable && (
+            <div style={{ display: activeTab === 'security' ? undefined : 'none' }}>
+              <ErrorBoundary label="Security tab" resetKeys={[namespace, service, activeTab]}>
+                <SecurityTab service={service} namespace={namespace} environment={envFilter || undefined} />
               </ErrorBoundary>
             </div>
           )}

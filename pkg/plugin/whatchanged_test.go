@@ -566,12 +566,15 @@ func TestChangeEventsEndToEnd(t *testing.T) {
 	if len(resp.Incomplete) != 1 || resp.Incomplete[0] != "nodes" || !resp.uncacheable() {
 		t.Errorf("incomplete = %v", resp.Incomplete)
 	}
-	if resp.Step != 60 || len(resp.Sources) != 8 {
+	if resp.Step != 60 || len(resp.Sources) != 9 {
 		t.Errorf("step %d, sources %+v", resp.Step, resp.Sources)
 	}
 	for _, s := range resp.Sources {
 		if s.Kind == changeKindEvent && s.Available {
 			t.Error("no Loki, no events")
+		}
+		if s.Kind == changeKindSecurity && s.Available {
+			t.Error("no Loki, no Falco events")
 		}
 	}
 }

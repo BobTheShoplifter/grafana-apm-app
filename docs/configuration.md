@@ -148,6 +148,47 @@ What helps:
   their series. CloudNativePG sets its own `cluster` label on
   `cnpg_collector_up`; the other series keep the store's one.
 
+### Security (Trivy Operator and Falco)
+
+The Security page and a service's Security tab are optional: they appear when
+either source is found, and each part shows only with its source.
+
+- **Vulnerabilities** come from [Trivy Operator](https://github.com/aquasecurity/trivy-operator)'s
+  Prometheus metrics (`trivy_image_vulnerabilities`, `trivy_image_exposedsecrets`).
+  A service's images are the digests its pods ran (kube-state-metrics'
+  `kube_pod_container_info` `image_id`, for the container named after the
+  service), so old ReplicaSets that still hold a report do not count.
+- **The CVE list** (package, installed and fixed version, score) needs the
+  operator's per-vulnerability metric, `operator.metricsVulnIdEnabled: true`.
+  It is one series per CVE per image; to keep the cost down, keep only the
+  severities you want listed with a metric relabeling on its ServiceMonitor
+  (the counts always cover every severity):
+
+  ```yaml
+  serviceMonitor:
+    endpointAdditionalProperties:
+      metricRelabelings:
+        - sourceLabels: [__name__, severity]
+          regex: 'trivy_vulnerability_id;(Medium|Low|Unknown|)'
+          action: drop
+  ```
+
+- **Runtime threats** are [Falco](https://falco.org) events shipped to Loki by
+  falcosidekick's Loki output, which labels each with `rule`, `priority`,
+  `k8s_ns_name` and `k8s_pod_name`. An event is tied to a service by the
+  `container_name=` field of its text (Falco's default `append_output` adds the
+  container fields). Events of priority Warning and above also show in What
+  changed.
+- **Scoping to an environment:** neither source carries the environment label.
+  `clusterSelectors` in plugin `jsonData` adds label matchers per environment
+  to the metrics and log queries alike (`queueBrokerSelectors` is used when an
+  environment has no entry); without either, the namespace alone scopes them:
+
+  ```yaml
+  clusterSelectors:
+    prod: 'cluster="prod-eu"'
+  ```
+
 ---
 
 ## Authentication
