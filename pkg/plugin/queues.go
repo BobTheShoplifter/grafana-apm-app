@@ -294,7 +294,7 @@ func processingOperations(consumers map[string]*QueueService) []string {
 		if sv.Count <= 0 {
 			continue
 		}
-		svc :=sv.Service + "\x00" + sv.Namespace
+		svc := sv.Service + "\x00" + sv.Namespace
 		if cur, ok := best[svc]; !ok || betterProcessingOperation(sv, consumers[cur]) {
 			best[svc] = k
 		}
