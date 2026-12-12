@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../../../components/ScrollWideTables';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Alert, Badge, Drawer, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
 import { useSearchParams } from 'react-router-dom';
@@ -67,7 +68,7 @@ function DeploymentCompareContent({
       closeOnMaskClick={true}
       size="lg"
     >
-      <div className={styles.body}>
+      <div className={cx(styles.body, scrollWideTables)}>
         <div className={styles.controls}>
           <span className={styles.muted}>Compare each side over</span>
           <RadioButtonGroup size="sm" value={windowSec} onChange={(v) => setWindowSec(v)} options={WINDOWS} />

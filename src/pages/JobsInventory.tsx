@@ -320,131 +320,134 @@ function JobsInventory() {
               </div>
             </div>
 
-            <table className={styles.table} aria-label="Jobs">
-              <thead>
-                <tr>
-                  <th className={styles.dotCol} scope="col">
-                    <span className={styles.srOnly}>Status</span>
-                  </th>
-                  <SortTh
-                    field="name"
-                    label="Name"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="namespace"
-                    label="Namespace"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="cluster"
-                    label="Cluster"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="schedule"
-                    label="Schedule"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="lastRun"
-                    label="Last run"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="nextRun"
-                    label="Next run"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <SortTh
-                    field="streak"
-                    label="Fail streak"
-                    sortField={sortField}
-                    sortDir={sortDir}
-                    onSort={toggleSort}
-                    styles={styles}
-                  />
-                  <th scope="col">Duration</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((job) => (
-                  <tr
-                    key={`${job.cluster}/${job.namespace}/${job.name}`}
-                    className={styles.row}
-                    onClick={() => openLogs(job)}
-                  >
-                    <td className={styles.dotCell}>
-                      <span role="img" aria-label={statusLabel(job.status)}>
-                        {statusDot(job.status)}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={styles.nameCell}>{job.name}</span>
-                      {job.kind === 'Job' && <Badge text="one-shot" color="darkgrey" className={styles.kindBadge} />}
-                    </td>
-                    <td className={styles.muted}>
-                      <button
-                        className={styles.nsLink}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          appNavigate(`namespaces/${encodeURIComponent(job.namespace)}`);
-                        }}
-                      >
-                        {job.namespace}
-                      </button>
-                    </td>
-                    <td className={styles.muted}>{job.cluster}</td>
-                    <td className={styles.schedule}>{job.schedule || '—'}</td>
-                    <td>
-                      <div className={styles.lastRunCell}>
-                        {outcomeBadge(job)}
-                        {job.lastRun?.startMs ? (
-                          <Tooltip content={dateTime(job.lastRun.startMs).format('YYYY-MM-DD HH:mm:ss')}>
-                            <span className={styles.muted}>{relTime(job.lastRun.startMs)}</span>
-                          </Tooltip>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className={styles.muted}>
-                      {job.nextScheduleMs ? (
-                        <Tooltip content={dateTime(job.nextScheduleMs).format('YYYY-MM-DD HH:mm:ss')}>
-                          <span>{relTime(job.nextScheduleMs)}</span>
-                        </Tooltip>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td>
-                      {job.failureStreak > 0 ? (
-                        <span className={styles.streak}>{job.failureStreak}</span>
-                      ) : (
-                        <span className={styles.muted}>0</span>
-                      )}
-                    </td>
-                    <td className={styles.muted}>{formatSeconds(job.lastRun?.durationSec)}</td>
+            {/* The page clips overflow; the table scrolls sideways in its own box (phones). */}
+            <div className={styles.tableScroll}>
+              <table className={styles.table} aria-label="Jobs">
+                <thead>
+                  <tr>
+                    <th className={styles.dotCol} scope="col">
+                      <span className={styles.srOnly}>Status</span>
+                    </th>
+                    <SortTh
+                      field="name"
+                      label="Name"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="namespace"
+                      label="Namespace"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="cluster"
+                      label="Cluster"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="schedule"
+                      label="Schedule"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="lastRun"
+                      label="Last run"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="nextRun"
+                      label="Next run"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <SortTh
+                      field="streak"
+                      label="Fail streak"
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onSort={toggleSort}
+                      styles={styles}
+                    />
+                    <th scope="col">Duration</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filtered.map((job) => (
+                    <tr
+                      key={`${job.cluster}/${job.namespace}/${job.name}`}
+                      className={styles.row}
+                      onClick={() => openLogs(job)}
+                    >
+                      <td className={styles.dotCell}>
+                        <span role="img" aria-label={statusLabel(job.status)}>
+                          {statusDot(job.status)}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={styles.nameCell}>{job.name}</span>
+                        {job.kind === 'Job' && <Badge text="one-shot" color="darkgrey" className={styles.kindBadge} />}
+                      </td>
+                      <td className={styles.muted}>
+                        <button
+                          className={styles.nsLink}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            appNavigate(`namespaces/${encodeURIComponent(job.namespace)}`);
+                          }}
+                        >
+                          {job.namespace}
+                        </button>
+                      </td>
+                      <td className={styles.muted}>{job.cluster}</td>
+                      <td className={styles.schedule}>{job.schedule || '—'}</td>
+                      <td>
+                        <div className={styles.lastRunCell}>
+                          {outcomeBadge(job)}
+                          {job.lastRun?.startMs ? (
+                            <Tooltip content={dateTime(job.lastRun.startMs).format('YYYY-MM-DD HH:mm:ss')}>
+                              <span className={styles.muted}>{relTime(job.lastRun.startMs)}</span>
+                            </Tooltip>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className={styles.muted}>
+                        {job.nextScheduleMs ? (
+                          <Tooltip content={dateTime(job.nextScheduleMs).format('YYYY-MM-DD HH:mm:ss')}>
+                            <span>{relTime(job.nextScheduleMs)}</span>
+                          </Tooltip>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        {job.failureStreak > 0 ? (
+                          <span className={styles.streak}>{job.failureStreak}</span>
+                        ) : (
+                          <span className={styles.muted}>0</span>
+                        )}
+                      </td>
+                      <td className={styles.muted}>{formatSeconds(job.lastRun?.durationSec)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             {filtered.length === 0 && (
               <Alert severity="info" title="No jobs found">
@@ -461,6 +464,9 @@ function JobsInventory() {
 }
 
 const getStyles = (theme: GrafanaTheme2) => ({
+  tableScroll: css`
+    overflow-x: auto;
+  `,
   container: css`
     display: flex;
     flex-direction: column;

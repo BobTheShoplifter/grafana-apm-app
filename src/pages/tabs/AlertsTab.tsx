@@ -565,6 +565,11 @@ const getStyles = (theme: GrafanaTheme2) => ({
     margin-top: ${theme.spacing(1)};
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
+    /* The query is one long word: let it wrap on a phone instead of widening the page. */
+    code {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
   `,
   yamlActions: css`
     display: flex;

@@ -15,7 +15,8 @@ import {
   TextLink,
 } from '@grafana/ui';
 import { AppEvents, GrafanaTheme2 } from '@grafana/data';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../../../../components/ScrollWideTables';
 import { getAppEvents, getBackendSrv, locationService } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import {
@@ -513,7 +514,7 @@ export function ExceptionDrawer({
       closeOnMaskClick={true}
       size="lg"
     >
-      <div className={styles.container}>
+      <div className={cx(styles.container, scrollWideTables)}>
         {issueId && <TriageControls namespace={namespace} service={service} fingerprint={issueId} />}
         {loading && (
           <div className={styles.center}>

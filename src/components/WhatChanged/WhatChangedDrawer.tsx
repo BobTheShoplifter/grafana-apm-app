@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../ScrollWideTables';
 import { GrafanaTheme2, dateTimeFormat, dateTimeParse } from '@grafana/data';
 import { Alert, Drawer, InlineSwitch, Input, LoadingPlaceholder, RadioButtonGroup, useStyles2 } from '@grafana/ui';
 import { useSearchParams } from 'react-router-dom';
@@ -95,7 +96,7 @@ function WhatChangedContent({ namespace, service, environment, atMs }: Props & {
       closeOnMaskClick={true}
       size="md"
     >
-      <div className={styles.body}>
+      <div className={cx(styles.body, scrollWideTables)}>
         <div className={styles.controls}>
           <label className={styles.field}>
             <span className={styles.muted}>Around</span>

@@ -196,7 +196,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   grid: css`
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr));
     gap: ${theme.spacing(1.5)};
   `,
   card: css`

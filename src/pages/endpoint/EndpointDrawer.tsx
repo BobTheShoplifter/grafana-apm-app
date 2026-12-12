@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { css } from '@emotion/css';
+import { ScrollWideTables } from '../../components/ScrollWideTables';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Button, Drawer, IconButton, useStyles2 } from '@grafana/ui';
 import { EndpointKind } from '../../api/client';
@@ -164,14 +165,16 @@ function EndpointDrawerContent({
       onClose={close}
       size="lg"
     >
-      <EndpointView
-        key={`${current.kind}|${current.name}`}
-        namespace={namespace}
-        service={service}
-        name={current.name}
-        kind={current.kind}
-        envFilter={envFilter}
-      />
+      <ScrollWideTables>
+        <EndpointView
+          key={`${current.kind}|${current.name}`}
+          namespace={namespace}
+          service={service}
+          name={current.name}
+          kind={current.kind}
+          envFilter={envFilter}
+        />
+      </ScrollWideTables>
     </Drawer>
   );
 }

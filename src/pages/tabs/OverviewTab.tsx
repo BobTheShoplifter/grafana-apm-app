@@ -238,6 +238,10 @@ const getStyles = (theme: GrafanaTheme2) => ({
     border-collapse: separate;
     border-spacing: 0;
     table-layout: fixed;
+    /* Phones: the 10% number columns are too narrow for "1.15 req/s"; the table scrolls instead. */
+    ${theme.breakpoints.down('md')} {
+      min-width: 60rem;
+    }
     th:nth-child(1) {
       width: 30%;
     }

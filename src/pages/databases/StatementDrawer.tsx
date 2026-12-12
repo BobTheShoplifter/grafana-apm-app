@@ -1,5 +1,6 @@
 import React from 'react';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../../components/ScrollWideTables';
 import { GrafanaTheme2, dateTimeFormat } from '@grafana/data';
 import { Alert, Badge, Drawer, LoadingPlaceholder, Spinner, TextLink, useStyles2 } from '@grafana/ui';
 import { openTraceOnClick, traceDrawerHref } from '../../components/TraceDrawer/traceLinks';
@@ -92,7 +93,7 @@ export function StatementDrawer({
       onClose={onClose}
       size="lg"
     >
-      <div className={styles.container}>
+      <div className={cx(styles.container, scrollWideTables)}>
         {s && (
           <pre className={styles.sql}>
             {s.statement}

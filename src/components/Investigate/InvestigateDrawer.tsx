@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GrafanaTheme2, renderMarkdown } from '@grafana/data';
 import { Alert, Button, Drawer, Icon, Spinner, TextArea, useStyles2 } from '@grafana/ui';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../ScrollWideTables';
 import {
   getInvestigateStatus,
   InvestigateStatus,
@@ -211,7 +212,7 @@ export function InvestigateDrawer({
       onClose={onClose}
       size="md"
     >
-      <div className={styles.container}>
+      <div className={cx(styles.container, scrollWideTables)}>
         {phase === 'idle' ? (
           <>
             <label className={styles.label} htmlFor="investigate-question">

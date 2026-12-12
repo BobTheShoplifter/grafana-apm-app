@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { getBackendSrv } from '@grafana/runtime';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Badge, Button, ControlledCollapse, Drawer, Icon, Spinner, TextLink, useStyles2 } from '@grafana/ui';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../../../components/ScrollWideTables';
 import { ServiceAlertRule } from '../../../api/client';
 import { PLUGIN_BASE_URL } from '../../../constants';
 import { resolveIssueLink } from './resolveIssueLink';
@@ -117,7 +118,7 @@ export function FiringAlertDrawer({
       closeOnMaskClick={true}
       size="md"
     >
-      <div className={styles.container}>
+      <div className={cx(styles.container, scrollWideTables)}>
         {/* Header strip: source + state + duration */}
         <div className={styles.headerStrip}>
           {rule?.source === 'grafana' ? (

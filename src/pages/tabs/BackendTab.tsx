@@ -116,12 +116,15 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   sectionHeader: css`
     display: flex;
+    /* The description moves under the title when both don't fit (phones). */
+    flex-wrap: wrap;
     align-items: baseline;
     gap: ${theme.spacing(1)};
     margin-bottom: ${theme.spacing(2)};
   `,
   sectionTitle: css`
     margin: 0;
+    white-space: nowrap;
     font-size: ${theme.typography.h4.fontSize};
     font-weight: ${theme.typography.fontWeightMedium};
     color: ${theme.colors.text.primary};

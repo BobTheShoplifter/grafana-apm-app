@@ -5,6 +5,7 @@ import { initPluginTranslations } from '@grafana/i18n';
 import { PLUGIN_BASE_URL, ROUTES } from '../../constants';
 import { useFavoritesSync } from '../../utils/useFavoritesSync';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { ScrollWideTables } from '../ScrollWideTables';
 
 const ServiceInventory = React.lazy(() => import('../../pages/ServiceInventory'));
 const JobsInventory = React.lazy(() => import('../../pages/JobsInventory'));
@@ -100,155 +101,157 @@ function App(props: AppRootProps) {
           full-section fallback instead of white-screening the plugin, and
           recovers when the route changes. */}
       <ErrorBoundary resetKeys={[pathname]}>
-        <Routes>
-          <Route
-            path={ROUTES.ServiceOverview}
-            element={
-              <ErrorBoundary label="Service overview">
-                <ServiceOverview />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.EndpointDetail}
-            element={
-              <ErrorBoundary label="Endpoint detail">
-                <EndpointDetail />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.ServiceWeeklyReport}
-            element={
-              <ErrorBoundary label="Weekly report">
-                <WeeklyReport />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.NamespaceWeeklyReport}
-            element={
-              <ErrorBoundary label="Weekly report">
-                <WeeklyReport />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={`${ROUTES.ServiceOverview}/*`}
-            element={
-              <ErrorBoundary label="Service overview">
-                <ServiceOverview />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.StatusBoard}
-            element={
-              <ErrorBoundary label="Status board">
-                <StatusBoard />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.OpsStatus}
-            element={
-              <ErrorBoundary label="Ops status board">
-                <OpsStatusBoard />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.NamespaceOverview}
-            element={
-              <ErrorBoundary label="Namespace overview">
-                <NamespaceOverview />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.DependencyDetail}
-            element={
-              <ErrorBoundary label="Dependency detail">
-                <DependencyDetail />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.Dependencies}
-            element={
-              <ErrorBoundary label="Dependencies">
-                <Dependencies />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.QueueDetail}
-            element={
-              <ErrorBoundary label="Queue detail">
-                <QueueDetail />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.Queues}
-            element={
-              <ErrorBoundary label="Queues">
-                <Queues />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.Security}
-            element={
-              <ErrorBoundary label="Security">
-                <Security />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.DatabaseServer}
-            element={
-              <ErrorBoundary label="Database server">
-                <DatabaseServer />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.Databases}
-            element={
-              <ErrorBoundary label="Databases">
-                <Databases />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.ServiceMap}
-            element={
-              <ErrorBoundary label="Service map">
-                <ServiceMap />
-              </ErrorBoundary>
-            }
-          />
-          <Route path={ROUTES.Favorites} element={<FavoritesRedirect />} />
-          <Route
-            path={ROUTES.Services}
-            element={
-              <ErrorBoundary label="Service inventory">
-                <ServiceInventory />
-              </ErrorBoundary>
-            }
-          />
-          <Route
-            path={ROUTES.Jobs}
-            element={
-              <ErrorBoundary label="Jobs inventory">
-                <JobsInventory />
-              </ErrorBoundary>
-            }
-          />
-          <Route path="/" element={<Navigate to={ROUTES.Services} replace />} />
-          <Route path="*" element={<Navigate to={ROUTES.Services} replace />} />
-        </Routes>
+        <ScrollWideTables>
+          <Routes>
+            <Route
+              path={ROUTES.ServiceOverview}
+              element={
+                <ErrorBoundary label="Service overview">
+                  <ServiceOverview />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.EndpointDetail}
+              element={
+                <ErrorBoundary label="Endpoint detail">
+                  <EndpointDetail />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.ServiceWeeklyReport}
+              element={
+                <ErrorBoundary label="Weekly report">
+                  <WeeklyReport />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.NamespaceWeeklyReport}
+              element={
+                <ErrorBoundary label="Weekly report">
+                  <WeeklyReport />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={`${ROUTES.ServiceOverview}/*`}
+              element={
+                <ErrorBoundary label="Service overview">
+                  <ServiceOverview />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.StatusBoard}
+              element={
+                <ErrorBoundary label="Status board">
+                  <StatusBoard />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.OpsStatus}
+              element={
+                <ErrorBoundary label="Ops status board">
+                  <OpsStatusBoard />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.NamespaceOverview}
+              element={
+                <ErrorBoundary label="Namespace overview">
+                  <NamespaceOverview />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.DependencyDetail}
+              element={
+                <ErrorBoundary label="Dependency detail">
+                  <DependencyDetail />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.Dependencies}
+              element={
+                <ErrorBoundary label="Dependencies">
+                  <Dependencies />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.QueueDetail}
+              element={
+                <ErrorBoundary label="Queue detail">
+                  <QueueDetail />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.Queues}
+              element={
+                <ErrorBoundary label="Queues">
+                  <Queues />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.Security}
+              element={
+                <ErrorBoundary label="Security">
+                  <Security />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.DatabaseServer}
+              element={
+                <ErrorBoundary label="Database server">
+                  <DatabaseServer />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.Databases}
+              element={
+                <ErrorBoundary label="Databases">
+                  <Databases />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.ServiceMap}
+              element={
+                <ErrorBoundary label="Service map">
+                  <ServiceMap />
+                </ErrorBoundary>
+              }
+            />
+            <Route path={ROUTES.Favorites} element={<FavoritesRedirect />} />
+            <Route
+              path={ROUTES.Services}
+              element={
+                <ErrorBoundary label="Service inventory">
+                  <ServiceInventory />
+                </ErrorBoundary>
+              }
+            />
+            <Route
+              path={ROUTES.Jobs}
+              element={
+                <ErrorBoundary label="Jobs inventory">
+                  <JobsInventory />
+                </ErrorBoundary>
+              }
+            />
+            <Route path="/" element={<Navigate to={ROUTES.Services} replace />} />
+            <Route path="*" element={<Navigate to={ROUTES.Services} replace />} />
+          </Routes>
+        </ScrollWideTables>
       </ErrorBoundary>
     </Suspense>
   );

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
+import { scrollWideTables } from '../ScrollWideTables';
 import { Field, GrafanaTheme2, LinkModel, dateTimeFormat } from '@grafana/data';
 import {
   Alert,
@@ -170,7 +171,7 @@ function TraceDrawerContent({
         </TabsBar>
       }
     >
-      <div className={styles.body}>
+      <div className={cx(styles.body, scrollWideTables)}>
         {lookup.status === 'not-found' && (
           <Alert severity="warning" title="Trace not found">
             Tempo has no trace {traceId}. It can take a few seconds to appear after the request ends, and is gone once

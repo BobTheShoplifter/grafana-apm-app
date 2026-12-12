@@ -184,6 +184,8 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   table: css`
     width: 100%;
+    /* Narrower than this (phones) the columns run into each other: the table scrolls instead. */
+    min-width: 46rem;
     border-collapse: collapse;
     table-layout: fixed;
     font-size: ${theme.typography.bodySmall.fontSize};

@@ -919,6 +919,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   httpMethod: css`
     display: inline-block;
+    /* Never split "GET" when the name beside it wraps (narrow screens). */
+    flex-shrink: 0;
+    white-space: nowrap;
     padding: 1px 6px;
     border-radius: 3px;
     font-size: 11px;
