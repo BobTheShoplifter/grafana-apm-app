@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.42.1
+
+### Bug Fixes
+
+* **ui:** every page keeps the phone's width. On a 390px phone the Backend tab was 1104px wide:
+  nine tables widened the whole page and the browser zoomed it out. Now the box around a wide
+  table scrolls sideways, on pages and in drawers, and below 768px a table with many columns gets
+  a minimum width, so its columns scroll instead of running into each other. Desktop layouts are
+  unchanged.
+* **ui:** on narrow screens, database server cards fit the screen, the Alerts tab's query wraps,
+  the Jobs table scrolls instead of being cut off, method badges stay whole, and the All
+  operations description moves under its title.
+
 ## 0.42.0
 
 ### Bug Fixes
