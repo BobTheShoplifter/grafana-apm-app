@@ -236,6 +236,46 @@ describe('WeeklyReport', () => {
     expect((getReport.mock.calls[0][0] as ReportQuery).period).toBe('24h');
   });
 
+  it("shows the error, not the previous choice's report, when the new choice fails", async () => {
+    getReport.mockImplementation((q: ReportQuery) =>
+      q.period === '24h' ? Promise.reject(new Error('timeout')) : Promise.resolve(report())
+    );
+    getMarkdown.mockImplementation((q: ReportQuery) =>
+      q.period === '24h' ? Promise.reject(new Error('timeout')) : Promise.resolve('## Weekly report: shop')
+    );
+    renderAt('/a/nais-apm-app/namespaces/shop/weekly-report');
+    expect(await screen.findByText('Dec 3 – Dec 9 vs Nov 26 – Dec 2 (UTC)')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Copy as Markdown/ })).not.toHaveAttribute('aria-disabled', 'true')
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Last 24h' }));
+    expect(await screen.findByText('Could not build the report')).toBeInTheDocument();
+    expect(screen.queryByText('Dec 3 – Dec 9 vs Nov 26 – Dec 2 (UTC)')).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('region')).toHaveLength(0);
+    // The week's Markdown is not offered as the day's.
+    expect(screen.getByRole('button', { name: /Copy as Markdown/ })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('keeps the previous choice dimmed, and its Markdown out of reach, while the new one is read', async () => {
+    getReport.mockImplementation((q: ReportQuery) =>
+      q.period === '24h' ? new Promise(() => {}) : Promise.resolve(report())
+    );
+    renderAt('/a/nais-apm-app/namespaces/shop/weekly-report');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Copy as Markdown/ })).not.toHaveAttribute('aria-disabled', 'true')
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Last 24h' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Copy as Markdown/ })).toHaveAttribute('aria-disabled', 'true')
+    );
+    expect(screen.getByText('Dec 3 – Dec 9 vs Nov 26 – Dec 2 (UTC)').closest('[aria-busy]')).toHaveAttribute(
+      'aria-busy',
+      'true'
+    );
+  });
+
   it('says when last week cannot be compared', async () => {
     getReport.mockResolvedValue(report({ compared: false, previousCoverage: 0.14 }));
     renderAt('/a/nais-apm-app/namespaces/shop/weekly-report');

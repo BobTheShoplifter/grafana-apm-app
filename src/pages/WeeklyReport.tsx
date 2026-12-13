@@ -48,6 +48,20 @@ const PERIOD_OPTIONS: Array<{ label: string; value: ReportPeriod; description: s
 const TARGET_OPTIONS = SLO_TARGETS.map((t) => ({ label: `SLO ${formatSloTarget(t)}`, value: String(t) }));
 const LATENCY_NOTE = 'Latency was not read';
 
+/** A read's answer with the choice (the query key) it answers. */
+interface Answer<T> {
+  key: string;
+  value: T;
+}
+
+/**
+ * The read's answer if it is for `key`. `useFetch` keeps the last answer when a refetch fails or
+ * is skipped, so an answer only counts for the choice it was asked for.
+ */
+function answerFor<T>(read: { data: Answer<T> | null }, key: string): T | null {
+  return read.data && read.data.key === key ? read.data.value : null;
+}
+
 /** The `slo` param, as the overview's SLO panel reads it. */
 function parseTarget(raw: string | null): number {
   const n = raw === null ? NaN : Number(raw);
@@ -96,20 +110,25 @@ function WeeklyReport() {
     [namespace, service, period, week, environment, slo, tracesUid]
   );
   const key = JSON.stringify(base);
-  const counts = useFetch(() => getWeeklyReport({ ...base, latency: false, errors: false }), [key]);
-  const full = useFetch(() => getWeeklyReport({ ...base, latency: true, errors: false }), [key]);
-  const withErrors = useFetch(() => getWeeklyReport({ ...base, latency: true, errors: true }), [key]);
-  const markdown = useFetch(() => getWeeklyReportMarkdown({ ...base, latency: true, errors: true }), [key], {
-    skip: !withErrors.data || withErrors.stale,
+  const tag = <T,>(p: Promise<T>): Promise<Answer<T>> => p.then((value) => ({ key, value }));
+  const counts = useFetch(() => tag(getWeeklyReport({ ...base, latency: false, errors: false })), [key]);
+  const full = useFetch(() => tag(getWeeklyReport({ ...base, latency: true, errors: false })), [key]);
+  const withErrors = useFetch(() => tag(getWeeklyReport({ ...base, latency: true, errors: true })), [key]);
+  const withErrorsAnswer = answerFor(withErrors, key);
+  const markdown = useFetch(() => tag(getWeeklyReportMarkdown({ ...base, latency: true, errors: true })), [key], {
+    skip: !withErrorsAnswer,
   });
+  const markdownText = answerFor(markdown, key);
 
-  // The most complete answer for the current choice; an earlier choice's only while none is in.
+  // The most complete answer for the current choice; an earlier choice's only while a read for
+  // this one is still running. Once every read has failed, the error shows instead.
   const reads = [withErrors, full, counts];
-  const fresh = reads.find((r) => r.data && !r.stale);
-  const report: Report | null = (fresh ?? reads.find((r) => r.data))?.data ?? null;
+  const fresh = reads.map((r) => answerFor(r, key)).find((r) => r !== null) ?? null;
+  const reading = reads.some((r) => r.loading || r.stale);
+  const report: Report | null = fresh ?? (reading ? (reads.find((r) => r.data)?.data?.value ?? null) : null);
   const updating = !fresh && !!report;
   const latencyPending = !!report && !report.latencyIncluded && !full.error;
-  const errorsPending = !withErrors.data || withErrors.stale;
+  const errorsPending = !withErrorsAnswer && !withErrors.error;
   const failed = !report && counts.error ? counts.error : null;
 
   const envOptions = useMemo(
@@ -207,10 +226,10 @@ function WeeklyReport() {
                 icon="copy"
                 variant="secondary"
                 size="sm"
-                disabled={!markdown.data || markdown.stale}
-                getText={() => markdown.data ?? ''}
+                disabled={!markdownText}
+                getText={() => markdownText ?? ''}
                 tooltip={
-                  markdown.data
+                  markdownText
                     ? 'The whole report as Markdown, for a chat message or an email'
                     : 'Preparing the report…'
                 }
@@ -340,8 +359,8 @@ function WeeklyReport() {
             </section>
 
             <footer className={styles.notes}>
-              {errorsPending && !withErrors.error && <div>Looking for new error types in the traces…</div>}
-              {withErrors.error && !withErrors.data && (
+              {errorsPending && <div>Looking for new error types in the traces…</div>}
+              {withErrors.error && !withErrorsAnswer && (
                 <div>Could not look for new error types: {withErrors.error}</div>
               )}
               {report.errorTypes && !report.errorTypes.failed && (
