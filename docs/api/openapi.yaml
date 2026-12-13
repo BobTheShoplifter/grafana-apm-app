@@ -2916,6 +2916,10 @@ components:
         sessionsWindowSeconds: { type: integer }
         sessionsUnavailable: { type: boolean }
         unavailable: { type: boolean }
+        incomplete:
+          type: array
+          items: { type: string }
+          description: Server-log shapes whose query failed; their issues are missing. Such a list is not cached.
     Issue:
       allOf:
         - $ref: "#/components/schemas/ExceptionGroup"

@@ -54,6 +54,7 @@ facet value longer than 4096 bytes → `400 {"error":"facet value too long"}`.
 | `sessionsWindowSeconds` | int? | Narrower window used for session counts (fallback). |
 | `sessionsUnavailable` | bool? | Session counts could not be computed. |
 | `unavailable` | bool? | Loki not configured, or both sides failed. |
+| `incomplete` | array&lt;string&gt;? | Server-log shapes whose query failed (OTLP, JSON or plain-text logs): their issues are missing, not absent. |
 
 **Issue** (a browser or server issue):
 
@@ -81,7 +82,8 @@ facet value longer than 4096 bytes → `400 {"error":"facet value too long"}`.
 ### Caching
 
 Cached (30 s). Key includes org id, namespace, service, environment, the 30 s
-rounded `from`/`to`, and the three facet values. `X-Cache: HIT` on hit.
+rounded `from`/`to`, and the three facet values. `X-Cache: HIT` on hit. A list
+with `incomplete` set is not cached.
 
 ### Example
 

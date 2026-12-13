@@ -135,7 +135,13 @@ type IssuesResponse struct {
 	FacetedSource string `json:"facetedSource,omitempty"`
 	// Unavailable is set when Loki is unconfigured or both sides failed.
 	Unavailable bool `json:"unavailable,omitempty"`
+	// Incomplete names the server-log shapes whose query failed: their issues are missing from
+	// the list, not absent.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps a list with a failed server-log query out of the response cache.
+func (r IssuesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // handleIssues returns the unified issues list (#63 Phase 1): Faro frontend
 // exception groups merged with backend exceptions grouped from the service's
@@ -203,6 +209,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		browser   ExceptionGroupsResponse
 		server    []Issue
 		serverOK  bool
+		failed    []string
 		facetVals *IssueFacets
 	)
 	faceted := facets.active()
@@ -226,7 +233,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			server, serverOK = a.queryServerExceptionGroups(ctx, ds, lokiUID, service, env, from, to)
+			server, serverOK, failed = a.queryServerExceptionGroups(ctx, ds, lokiUID, service, env, from, to)
 		}()
 	}
 	wg.Wait()
@@ -261,6 +268,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		SessionsWindowSeconds: browser.SessionsWindowSeconds,
 		SessionsUnavailable:   browser.SessionsUnavailable,
 		Unavailable:           browser.Unavailable && !serverOK,
+		Incomplete:            failed,
 	}
 	if faceted {
 		resp.FacetedSource = issueSourceBrowser
@@ -505,7 +513,10 @@ func (a *App) serverLogSelector(service, env string) string {
 //
 // The returned bool is false only when all shape count queries failed —
 // callers then flag sources.serverLogs=false instead of failing the endpoint.
-func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQueryClient, lokiUID, service, env string, from, to time.Time) ([]Issue, bool) {
+// failed names every shape whose issues are missing because a query failed
+// (its count, or the plain-text sample its titles come from), so a partial
+// list is flagged and not cached.
+func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQueryClient, lokiUID, service, env string, from, to time.Time) (issues []Issue, ok bool, failed []string) {
 	logger := log.DefaultLogger.With("handler", "issues")
 	sel := a.serverLogSelector(service, env)
 	window := lokiWindow(from, to)
@@ -551,15 +562,20 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 
 	if semErr != nil {
 		logger.Warn("Server exceptions semconv query failed", "error", semErr)
+		failed = append(failed, issueShapeOTLP)
 	}
 	if jsonErr != nil {
 		logger.Warn("Server exceptions json query failed", "error", jsonErr)
+		failed = append(failed, issueShapeJSON)
 	}
 	if plainErr != nil {
 		logger.Warn("Server exceptions plain-text query failed", "error", plainErr)
 	}
+	if plainErr != nil || plainSampleErr != nil {
+		failed = append(failed, issueShapePlain)
+	}
 	if semErr != nil && jsonErr != nil && plainErr != nil {
-		return nil, false
+		return nil, false, failed
 	}
 	if semPodsErr != nil {
 		logger.Warn("Server exceptions semconv pods query failed", "error", semPodsErr)
@@ -664,8 +680,15 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 		g.Impact = &IssueImpact{Pods: len(podsByFP[g.Fingerprint]), Versions: []string{}}
 		out = append(out, *g)
 	}
-	return out, true
+	return out, true, failed
 }
+
+// The server-log shapes, as IssuesResponse.Incomplete names them.
+const (
+	issueShapeOTLP  = "server exceptions (OTLP logs)"
+	issueShapeJSON  = "server log errors (JSON logs)"
+	issueShapePlain = "server log errors (plain-text logs)"
+)
 
 // shapeRow is one aggregation row's raw text tagged with the fingerprint of
 // the group it landed in, used only by dedupeOTLPStdout.

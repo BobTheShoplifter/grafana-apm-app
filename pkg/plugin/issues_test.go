@@ -117,7 +117,7 @@ func TestQueryServerExceptionGroupsJSONShape(t *testing.T) {
 		"sum by (message, msg, k8s_pod_name)": pods,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -173,6 +173,39 @@ func TestQueryIssuesServerErrorDegradesGracefully(t *testing.T) {
 	}
 }
 
+// One server-log shape failing drops that shape's issues: the list says which, and is not
+// cached, while the other shapes' issues still show.
+func TestQueryIssuesFlagsAFailedServerShape(t *testing.T) {
+	jsonCounts := []queries.PromResult{
+		{Metric: map[string]string{"message": "payment provider timed out"}, Value: queries.NewPromValue(0, "7")},
+	}
+	app, ds := exceptionsTestApp(t,
+		map[string][]queries.PromResult{"sum by (message, msg) (": jsonCounts},
+		map[string]string{`exception_type != ""`: "maximum number of series (5000) reached for a single query"})
+
+	resp := app.queryIssues(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0), browserFacets{})
+
+	if !resp.Sources.ServerLogs {
+		t.Error("sources.serverLogs: the other shapes answered")
+	}
+	if len(resp.Issues) != 1 || resp.Issues[0].Source != issueSourceServer || resp.Issues[0].Count != 7 {
+		t.Fatalf("issues = %+v, want the JSON-log issue", resp.Issues)
+	}
+	if len(resp.Incomplete) != 1 || resp.Incomplete[0] != issueShapeOTLP {
+		t.Errorf("incomplete = %v, want the OTLP shape", resp.Incomplete)
+	}
+	if !resp.uncacheable() {
+		t.Error("a list missing a shape's issues must not be cached")
+	}
+
+	// Every shape answering: nothing flagged, cached as before.
+	app, ds = exceptionsTestApp(t, map[string][]queries.PromResult{"sum by (message, msg) (": jsonCounts}, nil)
+	resp = app.queryIssues(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0), browserFacets{})
+	if len(resp.Incomplete) != 0 || resp.uncacheable() {
+		t.Errorf("incomplete = %v with every shape answering", resp.Incomplete)
+	}
+}
+
 func TestQueryIssuesBrowserErrorDegradesGracefully(t *testing.T) {
 	// The Faro count query fails — server issues are still returned and only
 	// sources.browser flips to false.
@@ -215,7 +248,7 @@ func TestQueryServerExceptionGroupsMsgFieldShape(t *testing.T) {
 		"sum by (message, msg) (": counts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -270,7 +303,7 @@ func TestQueryServerExceptionGroupsDedupesOTLPAndStdoutCopies(t *testing.T) {
 		}, nil,
 		map[string][]string{"drop __error__": {stdoutStackLine, stdoutStackLine}})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -316,7 +349,7 @@ func TestQueryServerExceptionGroupsDedupeUnionsPods(t *testing.T) {
 		"sum by (message, msg, k8s_pod_name)":                      jsonPods,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -342,7 +375,7 @@ func TestQueryServerExceptionGroupsKeepsStdoutOnlyIssue(t *testing.T) {
 		"sum by (message, msg) (": jsonCounts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -378,7 +411,7 @@ func TestQueryServerExceptionGroupsDoesNotCollapseDistinctErrors(t *testing.T) {
 		"sum by (message, msg) (":                      jsonCounts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -428,7 +461,7 @@ func TestQueryServerExceptionGroupsPlainTextShape(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -478,7 +511,7 @@ func TestQueryServerExceptionGroupsFiltersBootstrapNoise(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -550,7 +583,7 @@ func TestQueryServerExceptionGroupsPlainTextAllEmptyFallback(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
