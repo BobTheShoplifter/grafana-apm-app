@@ -53,7 +53,7 @@ import {
   whereText,
 } from './databases/dbModel';
 import { StatementsLoading, TopStatements, servicesByDigest, servicesNote } from './databases/TopStatements';
-import { StatementDrawer } from './databases/StatementDrawer';
+import { StatementDrawer, StatementServicesState } from './databases/StatementDrawer';
 import { TablesSection } from './databases/TablesSection';
 
 /** The stats the header already shows as throughput, latency or connections. */
@@ -99,8 +99,10 @@ function DatabaseServer() {
   const isPostgres = row?.kind === 'postgres' && !row.ambiguous;
   const hasStatements = isMySQL || isPostgres;
   const [stmtRef, stmtVisible] = useInView('400px', topSettled && hasStatements);
+  // A deep-linked statement's drawer matches its services from the statements: they load at once
+  // then, not when their section scrolls into view.
   const statements = useFetch<DBStatementsResponse>(() => getDatabaseStatements(id, fromMs, toMs), [id, fromMs, toMs], {
-    skip: !hasStatements || !stmtVisible,
+    skip: !hasStatements || (!stmtVisible && !stmtParam),
   });
   const stmtServices = useFetch<DBStatementServicesResponse>(
     () => getDatabaseStatementServices(id, fromMs, toMs, tracesUid, envFilter || undefined),
@@ -131,6 +133,14 @@ function DatabaseServer() {
   const listedStatement = stmtParam
     ? statements.data?.statements.find((s) => s.schema === stmtParam.schema && s.digest === stmtParam.digest)
     : undefined;
+  // The services are matched from the statements and the ties: when either cannot come, neither can they.
+  const stmtServicesState: StatementServicesState = !tracesUid
+    ? 'no-traces'
+    : stmtServices.data
+      ? 'ready'
+      : stmtServices.error || statements.error || ties.error || detail.error || (d && !hasStatements)
+        ? 'failed'
+        : 'loading';
   const windowDays = (toMs - fromMs) / 86_400_000;
   const windowLabel =
     windowDays >= 1 ? `window (${Math.round(windowDays)} day${Math.round(windowDays) === 1 ? '' : 's'})` : 'window';
@@ -402,9 +412,7 @@ function DatabaseServer() {
           digest={stmtParam.digest}
           listed={listedStatement}
           services={byDigest.get(`${stmtParam.schema}\u0000${stmtParam.digest}`) ?? []}
-          servicesState={
-            !tracesUid ? 'no-traces' : stmtServices.data ? 'ready' : stmtServices.error ? 'failed' : 'loading'
-          }
+          servicesState={stmtServicesState}
           servicesWindow={
             stmtServices.data?.tieFrom && stmtServices.data.tieTo
               ? { from: stmtServices.data.tieFrom, to: stmtServices.data.tieTo }

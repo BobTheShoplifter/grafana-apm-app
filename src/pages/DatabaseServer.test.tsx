@@ -128,11 +128,12 @@ const tables: DBTablesResponse = {
 
 const statementDetail: DBStatementDetailResponse = { found: true, statement: statements.statements[0], timeline };
 
+const mockGetStatements = jest.fn(() => Promise.resolve(statements));
 const mockGetServer = jest.fn((id: string) => Promise.resolve(id.startsWith('redis') ? redis : mysql));
 jest.mock('../api/databases', () => ({
   getDatabaseServer: (id: string) => mockGetServer(id),
   getDatabaseTies: () => Promise.resolve(ties),
-  getDatabaseStatements: () => Promise.resolve(statements),
+  getDatabaseStatements: () => mockGetStatements(),
   getDatabaseStatementServices: () => Promise.resolve(services),
   getDatabaseTables: () => Promise.resolve(tables),
   getDatabaseStatement: () => Promise.resolve(statementDetail),
@@ -162,7 +163,8 @@ jest.mock('./databases/statementTraces', () => ({
   fetchStatementTraces: (...args: unknown[]) => mockFetchRuns(...(args as [])),
 }));
 jest.mock('../components/TraceDrawer/TraceDrawer', () => ({ TraceDrawer: () => null }));
-jest.mock('../utils/useInView', () => ({ useInView: () => [() => undefined, true] }));
+let mockInView = true;
+jest.mock('../utils/useInView', () => ({ useInView: () => [() => undefined, mockInView] }));
 jest.mock('./endpoint/useStableScene', () => ({ useStableScene: () => null }));
 jest.mock('../components/HeaderTimeControls', () => ({ HeaderTimeControls: () => null }));
 
@@ -175,6 +177,10 @@ function renderServer(route: string) {
     </MemoryRouter>
   );
 }
+
+beforeEach(() => {
+  mockInView = true;
+});
 
 describe('DatabaseServer', () => {
   it('shows a MySQL server: header numbers, users, statements with flags and services, tables', async () => {
@@ -213,6 +219,20 @@ describe('DatabaseServer', () => {
       expect.any(Number),
       expect.any(Number)
     );
+  });
+
+  it('matches the services of a deep-linked statement while the statements are below the fold', async () => {
+    mockInView = false;
+    renderServer('/databases/mysql~east~monitoring~orders-db?stmt=shop:aaaa1111');
+    expect(await screen.findByText('Services that run it')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /checkout · POST \/orders/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Matching the services that run it/)).not.toBeInTheDocument();
+  });
+
+  it('says the services could not be matched when the statements fail, instead of matching forever', async () => {
+    mockGetStatements.mockImplementationOnce(() => Promise.reject(new Error('timeout')));
+    renderServer('/databases/mysql~east~monitoring~orders-db?stmt=shop:aaaa1111');
+    expect(await screen.findByText(/Could not match the services that run it/)).toBeInTheDocument();
   });
 
   it('shows a Redis server’s commands and keyspaces', async () => {
