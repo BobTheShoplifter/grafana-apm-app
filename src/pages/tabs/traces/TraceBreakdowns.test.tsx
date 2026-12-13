@@ -195,3 +195,47 @@ describe('TraceBreakdowns', () => {
     expect(screen.getByRole('button', { name: 'Show top 6' })).toBeInTheDocument();
   });
 });
+
+describe('TraceBreakdowns columns whose query got no answer', () => {
+  beforeEach(() => getTraceBreakdown.mockReset());
+
+  it('names the columns that read 0 but are unknown', async () => {
+    getTraceBreakdown.mockResolvedValue({ ...RESPONSE, incomplete: ['p99', 'p95'] });
+    renderPanel();
+    await waitFor(() => expect(screen.getByText('Breakdowns by name (2)')).toBeInTheDocument());
+    openPanel();
+
+    expect(
+      screen.getByText(/No answer for: P95, P99\. Those columns read 0 here but are unknown\./)
+    ).toBeInTheDocument();
+    expect(screen.getByText('POST /b')).toBeInTheDocument();
+  });
+
+  it('does not call the breakdown empty when its rows got no answer', async () => {
+    getTraceBreakdown.mockResolvedValue({
+      ...RESPONSE,
+      mode: 'spanmetrics',
+      rows: [],
+      incomplete: ['rate', 'errors', 'p95', 'p99'],
+    });
+    renderPanel();
+    await waitFor(() => expect(getTraceBreakdown).toHaveBeenCalled());
+    openPanel();
+
+    expect(
+      await screen.findByText(/No answer for: Rate, Error %, P95, P99\. The rows are unknown here, not absent\./)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('No spans for this dimension in the selected time range.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Span breakdown' })).not.toBeInTheDocument();
+  });
+
+  it('says nothing when every column answered', async () => {
+    getTraceBreakdown.mockResolvedValue(RESPONSE);
+    renderPanel();
+    await waitFor(() => expect(screen.getByText('Breakdowns by name (2)')).toBeInTheDocument());
+    openPanel();
+
+    expect(screen.getByText('POST /b')).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+});
