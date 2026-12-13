@@ -109,7 +109,8 @@ export interface InvestigateArgs {
 
 /**
  * Run an investigation, calling onEvent for every event until the stream ends. Abort the
- * signal to stop it (the backend stops working when the connection closes).
+ * signal to stop it (the backend stops working when the connection closes). A stream that ends
+ * without a done or error event was cut off (a restart, a proxy timeout) and rejects.
  */
 export async function runInvestigation(
   args: InvestigateArgs,
@@ -141,6 +142,13 @@ export async function runInvestigation(
     const text = (await res.text().catch(() => '')).trim();
     throw new Error(text || `The investigation could not start (HTTP ${res.status}).`);
   }
+  let finished = false;
+  const emit = (e: InvestigationEvent) => {
+    if (e.type === 'done' || e.type === 'error') {
+      finished = true;
+    }
+    onEvent(e);
+  };
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -152,8 +160,12 @@ export async function runInvestigation(
     buffer += decoder.decode(value, { stream: true });
     const parsed = parseSSE(buffer);
     buffer = parsed.rest;
-    parsed.events.forEach(onEvent);
+    parsed.events.forEach(emit);
   }
   const tail = parseSSE(buffer + '\n\n');
-  tail.events.forEach(onEvent);
+  tail.events.forEach(emit);
+  if (!finished) {
+    // The backend always ends a run with done or error; a stream without either was cut off.
+    throw new Error('The connection closed before the investigation finished. Start it again.');
+  }
 }

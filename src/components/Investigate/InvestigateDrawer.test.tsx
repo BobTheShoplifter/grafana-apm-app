@@ -157,6 +157,17 @@ describe('InvestigateDrawer', () => {
     expect(await screen.findByText('The Anthropic API rejected the configured key.')).toBeInTheDocument();
   });
 
+  it('keeps the partial report and shows the error when the stream is cut off', async () => {
+    runMock.mockImplementation(async (_args, onEvent: (e: InvestigationEvent) => void) => {
+      onEvent({ type: 'text', round: 1, text: 'The database is' });
+      throw new Error('The connection closed before the investigation finished. Start it again.');
+    });
+    render(<InvestigateDrawer {...props} onClose={jest.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /start investigation/i }));
+    expect(await screen.findByText(/connection closed before the investigation finished/)).toBeInTheDocument();
+    expect(screen.getByTestId('investigation-report')).toHaveTextContent('The database is');
+  });
+
   it('shows a failure to start', async () => {
     runMock.mockRejectedValue(new Error('AI investigation is not configured'));
     render(<InvestigateDrawer {...props} onClose={jest.fn()} />);

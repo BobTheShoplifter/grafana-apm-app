@@ -110,4 +110,26 @@ describe('runInvestigation', () => {
     expect(body.from).toBe(to - 7 * DAY);
     expect(body.to).toBe(to);
   });
+
+  const start = 'event: start\ndata: {"model":"m","rounds":12}\n\n';
+  const text = 'event: text\ndata: {"round":1,"text":"The database is"}\n\n';
+
+  it('resolves when the stream ends with done or error', async () => {
+    fetchMock.mockResolvedValue(streamResponse([start, text, done]));
+    const events: string[] = [];
+    await runInvestigation(args, (e) => events.push(e.type), new AbortController().signal);
+    expect(events).toEqual(['start', 'text', 'done']);
+
+    fetchMock.mockResolvedValue(streamResponse([start, 'event: error\ndata: {"message":"boom"}']));
+    await expect(runInvestigation(args, jest.fn(), new AbortController().signal)).resolves.toBeUndefined();
+  });
+
+  it('rejects a stream that ends without done or error, after passing on what came', async () => {
+    fetchMock.mockResolvedValue(streamResponse([start, text]));
+    const onEvent = jest.fn();
+    await expect(runInvestigation(args, onEvent, new AbortController().signal)).rejects.toThrow(
+      /connection closed before the investigation finished/
+    );
+    expect(onEvent.mock.calls.map((c) => c[0].type)).toEqual(['start', 'text']);
+  });
 });
