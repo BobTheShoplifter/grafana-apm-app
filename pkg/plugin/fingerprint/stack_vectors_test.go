@@ -1,6 +1,9 @@
 package fingerprint
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // stackVectors pin ComputeStack, with the message taken from the stack as the error tracking
 // does, to exact values. The Node SDK's port (observe, test/fingerprint.test.ts) holds the same
@@ -92,6 +95,24 @@ var stackVectors = []struct {
 		typ:   "Error",
 		stack: "Error: x\n    at async Promise.allSettled (index 5)\n    at /app/node_modules/pool/index.js:4:2",
 		want:  "v1:e2466942666719f1",
+	},
+	{
+		name:  "no frames, email in the message",
+		typ:   "UserNotFoundError",
+		stack: "UserNotFoundError: no user jane.doe+test@mail.example.com (id 4821)",
+		want:  "v1:cc5358b087e7e8b6",
+	},
+	{
+		name:  "no frames, 100 KB message",
+		typ:   "QueryFailedError",
+		stack: `QueryFailedError: invalid input syntax for type uuid: "` + strings.Repeat("a.", 50_000) + `"`,
+		want:  "v1:e8595d3ebc33e830",
+	},
+	{
+		name:  "no frames, message cut at 4096 code points",
+		typ:   "LimitError",
+		stack: "LimitError: 😀" + strings.Repeat(" ", 4094) + "tail",
+		want:  "v1:e00ce25d1ad074dd",
 	},
 }
 
