@@ -498,6 +498,37 @@ func TestFinishChanges(t *testing.T) {
 	}
 }
 
+// A 24h window ending now, 7 minutes past a 10-minute boundary: the query's last point is 3
+// minutes after to, and a scale-up seen there happened in the window's last 7 minutes. It is kept,
+// at to, with the part of the step inside the window; an exact change after to is not.
+func TestFinishChangesKeepsTheLastPartialStep(t *testing.T) {
+	a := newTimelineApp()
+	to := time.Unix(1_765_539_600+7*60, 0) // 1_765_539_600 is on the 10-minute grid
+	from := to.Add(-24 * time.Hour)
+	step := changeEventStep(from, to)
+	start, end := alignRange(from, to, step)
+	if !end.After(to) {
+		t.Fatalf("end %v is not past to %v", end, to)
+	}
+	lbl := map[string]string{"horizontalpodautoscaler": "checkout", "scaletargetref_name": "checkout"}
+	s := changeSeries{
+		legScaledTo:   {series(lbl, [2]float64{float64(end.Unix()), 6})},
+		legScaledFrom: {series(lbl, [2]float64{float64(end.Unix()), 3})},
+	}
+	evs := a.workloadChanges(changeTarget{namespace: "shop", service: "checkout"}, s, step, start.Unix())
+	if len(evs) != 1 {
+		t.Fatalf("changes = %+v", evs)
+	}
+	evs = append(evs, ChangeEvent{Time: to.Unix() + 60, Kind: changeKindEvent, Title: "after the window"})
+	got := finishChanges(evs, from, to)
+	if len(got) != 1 || got[0].Kind != changeKindScaling {
+		t.Fatalf("kept = %+v, want the scale-up only", got)
+	}
+	if got[0].Time != to.Unix() || got[0].Approx != 7*60 {
+		t.Errorf("scale-up at %d within %ds, want at to (%d) within the window's last 420s", got[0].Time, got[0].Approx, to.Unix())
+	}
+}
+
 func TestFormatChangeEventsNearestFirst(t *testing.T) {
 	r := ChangesResponse{
 		Changes: []ChangeEvent{

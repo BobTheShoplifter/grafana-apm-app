@@ -394,10 +394,16 @@ func lokiIdentity(l *lokiSource) string {
 }
 
 // finishChanges keeps the changes in [from, to], oldest first, at most changeMaxEvents (the
-// newest). Pure.
+// newest). A change seen at the query's last point, which alignRange puts on the step after to,
+// happened in the step up to that point; the part of it inside the window is kept, at to (for a
+// window ending now, that is all of it). Pure.
 func finishChanges(all []ChangeEvent, from, to time.Time) []ChangeEvent {
 	out := make([]ChangeEvent, 0, len(all))
 	for _, e := range all {
+		if e.Approx > 0 && e.Time > to.Unix() && e.Time-e.Approx < to.Unix() {
+			e.Approx = to.Unix() - (e.Time - e.Approx)
+			e.Time = to.Unix()
+		}
 		if e.Time < from.Unix() || e.Time > to.Unix() {
 			continue
 		}
