@@ -47,6 +47,17 @@ const CARD_SIZE_OPTIONS = [
 const VALID_CARD_SIZES = new Set<string>(['sm', 'md', 'lg']);
 
 /** Build a unique key for a service. */
+/**
+ * A service is on the board when the watchlist has it in its environment, or has it without one:
+ * an entry saved before entries had an environment watches the service in every environment.
+ */
+function isWatched(watchlistSet: Set<string>, s: ServiceSummary): boolean {
+  return (
+    watchlistSet.has(watchlistKey(s.namespace, s.name, s.environment)) ||
+    watchlistSet.has(watchlistKey(s.namespace, s.name))
+  );
+}
+
 function svcKey(s: ServiceSummary): string {
   return `${s.namespace}/${s.name}/${s.environment ?? ''}`;
 }
@@ -201,7 +212,7 @@ function OpsStatusBoard() {
 
   // Watchlist services only — these are the cards shown on the board.
   const allServices = useMemo(() => {
-    return discoveredServices.filter((s) => watchlistSet.has(watchlistKey(s.namespace, s.name, s.environment)));
+    return discoveredServices.filter((s) => isWatched(watchlistSet, s));
   }, [discoveredServices, watchlistSet]);
 
   const envOptions = useMemo(() => extractEnvironmentOptions(allServices), [allServices]);
@@ -249,7 +260,7 @@ function OpsStatusBoard() {
     }
     const m = new Map<string, ServiceSummary>();
     for (const s of prevServices) {
-      if (watchlistSet.has(watchlistKey(s.namespace, s.name, s.environment))) {
+      if (isWatched(watchlistSet, s)) {
         m.set(svcKey(s), s);
       }
     }
@@ -261,11 +272,7 @@ function OpsStatusBoard() {
     if (!sparklineResult) {
       return new Map<string, ServiceSummary>();
     }
-    return new Map(
-      sparklineResult
-        .filter((s) => watchlistSet.has(watchlistKey(s.namespace, s.name, s.environment)))
-        .map((s) => [svcKey(s), s])
-    );
+    return new Map(sparklineResult.filter((s) => isWatched(watchlistSet, s)).map((s) => [svcKey(s), s]));
   }, [sparklineResult, watchlistSet]);
 
   // Build the card list sorted by severity

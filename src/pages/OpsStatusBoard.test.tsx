@@ -83,6 +83,13 @@ describe('OpsStatusBoard', () => {
     expect(screen.getAllByText('NO DATA')).toHaveLength(1);
   });
 
+  it('shows a service sending in an environment for an entry saved without one', async () => {
+    mockWatchlist.watchlist = [{ namespace: 'shop', service: 'checkout' }];
+    renderBoard('/ops?rotation=0');
+    expect(await screen.findByRole('button', { name: /^checkout: / })).not.toHaveAccessibleName('checkout: No Data');
+    expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
+  });
+
   it('leaves a silent service out when the environment filter excludes it', async () => {
     mockWatchlist.watchlist = [...WATCHLIST, { namespace: 'shop', service: 'payments', environment: 'dev' }];
     renderBoard('/ops?rotation=0&environment=prod');
