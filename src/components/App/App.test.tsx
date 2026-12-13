@@ -33,9 +33,12 @@ jest.mock('../../pages/ServiceInventory', () => ({
   default: () => require('react').createElement('div', null, 'inventory ok'),
 }));
 
-let navigate: (path: string) => void = () => {};
+const router: { navigate: (path: string) => void } = { navigate: () => {} };
 function CaptureNavigate() {
-  navigate = useNavigate();
+  const navigate = useNavigate();
+  React.useEffect(() => {
+    router.navigate = navigate;
+  }, [navigate]);
   return null;
 }
 
@@ -79,7 +82,7 @@ describe('Components/App', () => {
     );
     expect(await screen.findByText('Jobs inventory failed to load')).toBeInTheDocument();
 
-    await act(async () => navigate('/services'));
+    await act(async () => router.navigate('/services'));
 
     expect(await screen.findByText('inventory ok')).toBeInTheDocument();
     expect(screen.queryByText('Service inventory failed to load')).toBeNull();

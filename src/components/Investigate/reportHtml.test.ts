@@ -64,7 +64,10 @@ describe('renderReportHtml', () => {
     ['a raw <img>', '<img src="https://attacker.example/raw.png">'],
     ['a raw <img> with srcset', '<img srcset="https://attacker.example/s.png 1x">'],
     ['an iframe', '<iframe src="https://attacker.example/f"></iframe>'],
-    ['a video and its poster', '<video poster="https://attacker.example/v.png" src="https://attacker.example/v.mp4"></video>'],
+    [
+      'a video and its poster',
+      '<video poster="https://attacker.example/v.png" src="https://attacker.example/v.mp4"></video>',
+    ],
     ['an audio element', '<audio src="https://attacker.example/a.mp3"></audio>'],
     ['a CSS background', '<p style="background:url(https://attacker.example/bg.png)">x</p>'],
     ['a CSS background-image', '<div style="background-image:url(https://attacker.example/bg.png)">x</div>'],
