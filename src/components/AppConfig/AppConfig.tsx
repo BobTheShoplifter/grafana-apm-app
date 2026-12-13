@@ -415,6 +415,10 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
       enabled,
       pinned,
       jsonData: {
+        // Start from what is stored: keys this form has no field for (set by provisioning or the
+        // API, e.g. queueBrokerSelectors and clusterSelectors) must survive a save. Grafana
+        // replaces jsonData as a whole, so a key left out here is deleted.
+        ...jsonData,
         metricsDataSource: {
           uid: state.metricsUid,
           type: 'prometheus',
