@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -313,5 +314,41 @@ func TestStackType(t *testing.T) {
 	}
 	if got := stackType("    at foo (x.js:1:1)"); got != "" {
 		t.Errorf("a frame has no type: %q", got)
+	}
+}
+
+// The 7-day history is as long as Tempo's limit, so metricsRange sends a later start
+// (clampTempoRange). A group in every bucket Tempo answers for was there when the history
+// starts: first seen reads "or earlier", from the start Tempo was asked for.
+func TestErrorHistoryStartsWhereTempoWasAsked(t *testing.T) {
+	from := time.Unix(1_765_540_800, 0) // on the 10-minute grid
+	histEnd := ceilTime(from, errorHistoryStep)
+	histFrom := histEnd.Add(-errorFirstSeenLookback)
+	sent := clampTempoRange(histFrom, histEnd, errorHistoryStep)
+	if !sent.After(histFrom) {
+		t.Fatalf("the lookback is not clamped (%v): the test needs it to be", sent)
+	}
+	lbl := map[string]string{"kind": "server", "name": "GET /x", "event.exception.type": "TypeError", "event.exception.stacktrace": ""}
+	api, _ := fakeTempo(t, func(_ string, start, end time.Time, step time.Duration) []tmSeries {
+		// A chronic group: errors in every bucket, stamped at their ends from the start sent on.
+		s := tmSeries{Labels: lbl}
+		for ts := start; !ts.After(end); ts = ts.Add(step) {
+			s.Points = append(s.Points, tmPoint{TimeMs: ts.UnixMilli(), Value: 3})
+		}
+		return []tmSeries{s}
+	})
+	h, err := cachedErrorHistory(context.Background(), api, t.Name(), "{status=error}", histFrom, histEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.From != sent.UnixMilli() {
+		t.Errorf("history from %v, want the start Tempo was sent, %v", time.UnixMilli(h.From).UTC(), sent.UTC())
+	}
+	id, _ := identifyErrorSeries(lbl)
+	acc := &errorGroupAcc{g: ErrorTrackingGroup{FirstSeen: from.UnixMilli()}}
+	applyErrorHistory(map[string]*errorGroupAcc{id.fp: acc}, h)
+	if !acc.g.FirstSeenBeyond || acc.g.FirstSeen != sent.UnixMilli() {
+		t.Errorf("chronic group: FirstSeenBeyond=%v FirstSeen=%v, want true at %v",
+			acc.g.FirstSeenBeyond, time.UnixMilli(acc.g.FirstSeen).UTC(), sent.UTC())
 	}
 }

@@ -304,7 +304,10 @@ func ceilTime(t time.Time, d time.Duration) time.Time {
 	return t
 }
 
-// cachedErrorHistory runs the lookback query, cached per service and lookback end.
+// cachedErrorHistory runs the lookback query, cached per service and lookback end. The history
+// starts where Tempo was asked from: metricsRange moves a lookback as long as Tempo's limit
+// forward (clampTempoRange), and a group in the first bucket Tempo answers for was there when
+// the history starts (FirstSeenBeyond, "or earlier").
 func cachedErrorHistory(ctx context.Context, api *tempoAPI, scope, query string, from, to time.Time) (*errorHistory, error) {
 	key := cacheKey("errhistory", scope, query, roundedUnix(to))
 	if _, failed := errorHistoryMisses.get(key); failed {
@@ -316,7 +319,7 @@ func cachedErrorHistory(ctx context.Context, api *tempoAPI, scope, query string,
 			errorHistoryMisses.set(key, []byte("1"))
 			return nil, err
 		}
-		return buildErrorHistory(series, from, errorHistoryStep), nil
+		return buildErrorHistory(series, clampTempoRange(from, to, errorHistoryStep), errorHistoryStep), nil
 	})
 	if err != nil {
 		return nil, err
