@@ -434,7 +434,9 @@ type errorGroupAcc struct {
 	firstEnd int64
 	stepMs   int64
 	lastEnd  int64
-	versions map[string]bool
+	// versions maps each version the group was thrown on to the end of its first bucket with
+	// that version in the window.
+	versions map[string]int64
 	// Where the error is most often recorded (a stack group can span several span names).
 	whereCount map[string]float64
 	stackCount float64
@@ -483,6 +485,7 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 			continue // only outside the window
 		}
 		var count float64
+		var seriesFirst int64
 		acc := groups[id.fp]
 		for _, p := range se.Points {
 			v := finite(p.Value)
@@ -496,6 +499,9 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 			}
 			acc.g.Buckets[idx] += v
 			count += v
+			if seriesFirst == 0 || p.TimeMs < seriesFirst {
+				seriesFirst = p.TimeMs
+			}
 			if acc.firstEnd == 0 || p.TimeMs < acc.firstEnd {
 				acc.firstEnd = p.TimeMs
 			}
@@ -512,7 +518,9 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 		acc.g.Count += count
 		acc.whereCount[id.where] += count
 		if ver := se.Labels["resource.service.version"]; ver != "" {
-			acc.versions[ver] = true
+			if cur, seen := acc.versions[ver]; !seen || seriesFirst < cur {
+				acc.versions[ver] = seriesFirst
+			}
 		}
 		// The busiest stack variant names the frames and the message. A series is one variant on
 		// one version, so its lines are that version's code.
@@ -541,7 +549,7 @@ func newErrorGroupAcc(id errorIdentity, buckets int, stepMs int64) *errorGroupAc
 		},
 		rawType:    id.exType,
 		stepMs:     stepMs,
-		versions:   map[string]bool{},
+		versions:   map[string]int64{},
 		whereCount: map[string]float64{},
 		endpoints:  map[string]int{},
 		codes:      map[string]int{},
@@ -591,7 +599,9 @@ func applyErrorHistory(groups map[string]*errorGroupAcc, h *errorHistory) {
 
 // latestDeploy is the version serving at the end and when it started. A version the error
 // query saw that the (cached) timeline does not know yet is newer still: it started in the
-// window.
+// window, at the first error bucket that version shows up in (not the group's: a group thrown
+// on the old version all along is thrown on the new one only since it serves). Of several such
+// versions, the one that showed up last is the newest.
 func latestDeploy(t *errVersionTimeline, groups map[string]*errorGroupAcc, stepMs int64) *ErrorDeploy {
 	if t == nil {
 		return nil
@@ -624,13 +634,19 @@ func latestDeploy(t *errVersionTimeline, groups map[string]*errorGroupAcc, stepM
 		}
 	}
 	// Newer than the timeline: the first error bucket that version shows up in.
+	freshStart := map[string]int64{}
+	for _, acc := range groups {
+		for v, firstEnd := range acc.versions {
+			if cur, seen := freshStart[v]; !known[v] && (!seen || firstEnd-stepMs < cur) {
+				freshStart[v] = firstEnd - stepMs
+			}
+		}
+	}
 	var fresh string
 	var freshAt int64
-	for _, acc := range groups {
-		for v := range acc.versions {
-			if !known[v] && (freshAt == 0 || acc.firstEnd-stepMs < freshAt) {
-				fresh, freshAt = v, acc.firstEnd-stepMs
-			}
+	for v, at := range freshStart {
+		if fresh == "" || at > freshAt || (at == freshAt && v > fresh) {
+			fresh, freshAt = v, at
 		}
 	}
 	if fresh != "" {

@@ -79,7 +79,8 @@ func TestGroupErrorSeries(t *testing.T) {
 	if ex.g.FirstSeen != 60_000 || ex.g.LastSeen != 300_000 {
 		t.Errorf("first/last = %d/%d", ex.g.FirstSeen, ex.g.LastSeen)
 	}
-	if !ex.versions["v1"] || !ex.versions["v2"] {
+	// Each version with the end of its own first bucket in the window.
+	if len(ex.versions) != 2 || ex.versions["v1"] != 300_000 || ex.versions["v2"] != 120_000 {
 		t.Errorf("versions = %v", ex.versions)
 	}
 	if ex.g.Message != "No order <num>" || len(ex.g.Frames) != 2 || !strings.HasPrefix(ex.g.Frames[0], "OrderService.get (") {
@@ -166,6 +167,47 @@ func TestHistoryDeployAndNew(t *testing.T) {
 	}
 	if latestDeploy(&errVersionTimeline{}, nil, 1) != nil {
 		t.Error("no versions: no deploy")
+	}
+}
+
+// The cached version timeline does not know v3 yet. A chronic group thrown on v2 since the window
+// started and, in the last minutes, on v3 too dates v3's deploy at v3's own first error, not at
+// the group's first. With v4 showing up later still, v4 is the newest.
+func TestFreshDeployIsDatedByItsOwnErrors(t *testing.T) {
+	from := time.UnixMilli(10 * 3_600_000)
+	to := from.Add(time.Hour)
+	step := time.Minute
+	timeline := errVersionTimeline{From: from.UnixMilli() - 24*3_600_000, StepMs: 300_000, Versions: []versionSpan{
+		{Version: "v1", FirstEnd: from.UnixMilli() - 20*3_600_000, LastEnd: from.UnixMilli() - 3_600_000},
+		{Version: "v2", FirstEnd: from.UnixMilli() - 3_600_000, LastEnd: to.UnixMilli()},
+	}}
+	var chronic []tmPoint
+	for ms := from.UnixMilli() + 60_000; ms <= to.UnixMilli(); ms += 60_000 {
+		chronic = append(chronic, tmPoint{TimeMs: ms, Value: 2})
+	}
+	v3At := to.UnixMilli() - 5*60_000
+	groups := groupErrorSeries([]tmSeries{
+		errSeries("server", "GET /a", "", "", "v2", chronic...),
+		errSeries("server", "GET /a", "", "", "v3", tmPoint{TimeMs: v3At, Value: 1}, tmPoint{TimeMs: to.UnixMilli(), Value: 1}),
+	}, nil, from, to, step)
+	d := latestDeploy(&timeline, groups, step.Milliseconds())
+	if d == nil || d.Version != "v3" || d.Previous != "v2" || d.At != v3At-60_000 {
+		t.Fatalf("deploy = %+v, want v3 from %d", d, v3At-60_000)
+	}
+	markNewErrors(groups, d)
+	for _, acc := range groups {
+		if acc.g.New {
+			t.Error("a group thrown on v2 before v3 is not new")
+		}
+	}
+
+	v4At := to.UnixMilli() - 2*60_000
+	groups = groupErrorSeries([]tmSeries{
+		errSeries("server", "GET /a", "", "", "v3", tmPoint{TimeMs: v3At, Value: 1}),
+		errSeries("server", "GET /b", "", "", "v4", tmPoint{TimeMs: v4At, Value: 1}),
+	}, nil, from, to, step)
+	if d := latestDeploy(&timeline, groups, step.Milliseconds()); d.Version != "v4" || d.At != v4At-60_000 {
+		t.Errorf("two fresh versions: deploy = %+v, want v4 from %d", d, v4At-60_000)
 	}
 }
 
