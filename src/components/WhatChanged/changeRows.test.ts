@@ -44,6 +44,15 @@ describe('change rows', () => {
     expect(durationLabel(2 * 86400)).toBe('2d');
   });
 
+  it('never reads 60 minutes: they carry into the next hour', () => {
+    expect(durationLabel(59 * 60 + 29)).toBe('59m');
+    expect(durationLabel(59 * 60 + 30)).toBe('1h');
+    expect(durationLabel(3 * 3600 + 59 * 60 + 30)).toBe('4h');
+    expect(durationLabel(3 * 3600 + 59 * 60 + 29)).toBe('3h 59m');
+    expect(durationLabel(-(3 * 3600 + 59 * 60 + 45))).toBe('4h');
+    expect(durationLabel(23 * 3600 + 59 * 60 + 30)).toBe('1d');
+  });
+
   it('names what changed', () => {
     expect(changeSubject(change(1, { object: 'pool-a' }))).toBe('pool-a');
     expect(changeSubject(change(1, { object: 'checkout-7d9f8-abcde', workload: 'checkout' }))).toBe(

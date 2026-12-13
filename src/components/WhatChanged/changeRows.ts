@@ -38,12 +38,15 @@ export function durationLabel(sec: number): string {
   if (s < 60) {
     return `${s}s`;
   }
-  if (s < 3600) {
-    return `${Math.round(s / 60)}m`;
+  // Round to whole minutes first, then split: rounding the minutes of an hour on their own
+  // read 59m30s as "60m" and 3h59m30s as "3h 60m".
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
   }
-  if (s < 86400) {
-    const h = Math.floor(s / 3600);
-    const m = Math.round((s % 3600) / 60);
+  if (minutes < 1440) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
     return m ? `${h}h ${m}m` : `${h}h`;
   }
   return `${Math.round(s / 86400)}d`;
