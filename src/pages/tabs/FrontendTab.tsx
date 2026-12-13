@@ -17,6 +17,7 @@ import { DashboardCursorSync } from '@grafana/schema';
 import { getFrontendMetrics } from '../../api/client';
 import { usePluginDatasources, usePluginLabelOverrides } from '../../utils/datasources';
 import { useTimeRange } from '../../utils/timeRange';
+import { useFetch } from '../../utils/useFetch';
 import { useSceneTimeSync } from '../../utils/useSceneTimeSync';
 import { sanitizeLabelValue } from '../../utils/sanitize';
 import { apmDocs, APM_SDK_REPO_URL } from '../../utils/docsLinks';
@@ -25,6 +26,7 @@ import { buildDeployAnnotationsLayer } from '../buildServiceScene';
 import { ExceptionDrawer } from './frontend/components/ExceptionDrawer';
 import { ReplaySessions } from './frontend/replay/ReplaySessions';
 import { useExceptionDrawerState } from './frontend/useExceptionDrawer';
+import { getWindowVitals } from './frontend/windowVitals';
 
 import {
   WebVitalsBullets,
@@ -55,9 +57,8 @@ export function FrontendTab({ service, namespace, environment, active = true }: 
   const styles = useStyles2(getStyles);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [hasLoki, setHasLoki] = useState<boolean>(false);
-  const [vitals, setVitals] = useState<Record<string, number> | undefined>();
   const ds = usePluginDatasources(environment || undefined);
-  const { from, to } = useTimeRange();
+  const { from, to, fromMs, toMs } = useTimeRange();
   // Shared with the Issues tab (#69 P1/P10) — an issueId deep link opens the
   // drawer identically on both tabs.
   const {
@@ -83,13 +84,11 @@ export function FrontendTab({ service, namespace, environment, active = true }: 
         }
         setAvailable(r.available);
         setHasLoki(r.hasLoki ?? false);
-        setVitals(r.vitals);
       })
       .catch(() => {
         if (!cancelled) {
           setAvailable(false);
           setHasLoki(false);
-          setVitals(undefined);
         }
       });
 
@@ -97,9 +96,20 @@ export function FrontendTab({ service, namespace, environment, active = true }: 
       cancelled = true;
       setAvailable(null);
       setHasLoki(false);
-      setVitals(undefined);
     };
   }, [service, namespace, environment]);
+
+  // The bullets and the "no measurements" note follow the time picker; the probe above only
+  // says whether the app is instrumented (over its own 6h).
+  const vitalsFilter = histogramFilter(
+    sanitizeLabelValue(service),
+    environment ? sanitizeLabelValue(environment) : undefined
+  );
+  const windowVitals = useFetch<Record<string, number>>(
+    () => getWindowVitals(ds.metricsUid, vitalsFilter, fromMs, toMs),
+    [ds.metricsUid, vitalsFilter, fromMs, toMs],
+    { skip: !available }
+  );
 
   if (available === null) {
     return <LoadingPlaceholder text="Checking for browser telemetry..." />;
@@ -109,7 +119,8 @@ export function FrontendTab({ service, namespace, environment, active = true }: 
     return <SetupPlaceholder namespace={namespace} service={service} />;
   }
 
-  const noRecentData = !vitals || Object.keys(vitals).length === 0;
+  const vitals = windowVitals.data && Object.keys(windowVitals.data).length > 0 ? windowVitals.data : undefined;
+  const noRecentData = !windowVitals.loading && !windowVitals.error && !vitals;
 
   return (
     <div className={styles.container}>
@@ -119,11 +130,11 @@ export function FrontendTab({ service, namespace, environment, active = true }: 
           range or wait for new traffic.
         </Alert>
       )}
+      {vitals && <WebVitalsBullets vitals={vitals} />}
       <FrontendPanels
         service={service}
         namespace={namespace}
         environment={environment}
-        vitals={vitals}
         hasLoki={hasLoki}
         from={from}
         to={to}
@@ -159,7 +170,6 @@ function FrontendPanels({
   service,
   namespace,
   environment,
-  vitals,
   hasLoki,
   from,
   to,
@@ -169,7 +179,6 @@ function FrontendPanels({
   environment?: string;
   from: string;
   to: string;
-  vitals?: Record<string, number>;
   hasLoki: boolean;
 }) {
   const ds = usePluginDatasources(environment || undefined);
@@ -232,13 +241,6 @@ function FrontendPanels({
       value: '$__all',
     });
 
-    // Bullet chart summary (pre-computed by backend)
-    const bulletsItem = vitals
-      ? new SceneFlexItem({
-          body: new SceneReactObject({ reactNode: <WebVitalsBullets vitals={vitals} /> }),
-        })
-      : null;
-
     return new EmbeddedScene({
       // Synced to the shared URL time range (was hardcoded now-1h, which left
       // scene panels and the drawer/issues table querying different windows).
@@ -252,7 +254,6 @@ function FrontendPanels({
       body: new SceneFlexLayout({
         direction: 'column',
         children: [
-          ...(bulletsItem ? [bulletsItem] : []),
           insightsRow,
           // Vitals-first (#69 P6): the tab's primary question is "is the UX
           // healthy?" — issues stays as one compact browser-scoped row (full
@@ -270,7 +271,7 @@ function FrontendPanels({
         ],
       }),
     });
-  }, [ds, service, namespace, environment, svcFilter, ah, hasLoki, vitals, labelOverrides, from, to]);
+  }, [ds, service, namespace, environment, svcFilter, ah, hasLoki, labelOverrides, from, to]);
   // Header refresh of a relative range re-resolves fromMs/toMs while the raw
   // strings stay put — re-query the live scene instead of rebuilding it.
   const { fromMs, toMs } = useTimeRange();
