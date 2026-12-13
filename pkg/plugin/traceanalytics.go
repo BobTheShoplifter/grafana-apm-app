@@ -595,18 +595,22 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 		}
 		return row
 	}
+	// The error rate divides by the unrounded rate (the rounded one is only for display).
+	rawRate := make(map[*TraceBreakdownRow]float64)
 	for _, r := range resultMap["rate"] {
 		if r.Metric[label] == "" {
 			continue
 		}
-		get(r).Rate = roundTo(r.Value.Float(), 3)
+		row := get(r)
+		rawRate[row] = r.Value.Float()
+		row.Rate = roundTo(rawRate[row], 3)
 	}
 	for _, r := range resultMap["errors"] {
 		if r.Metric[label] == "" {
 			continue
 		}
 		row := get(r)
-		row.ErrorRate = calculateErrorRate(r.Value.Float(), row.Rate)
+		row.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[row])
 	}
 	toMs := func(v float64) float64 {
 		if durationUnit == "s" {

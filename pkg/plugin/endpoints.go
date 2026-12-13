@@ -285,13 +285,17 @@ func (a *App) queryEndpointCategory(
 		return &base
 	}
 
+	// The error rate divides by the unrounded rate: a rate rounded to 3 decimals is off by up
+	// to 30% at 0.0016 req/s, and 0 below 0.0005.
+	rawRate := make(map[*queries.EndpointSummary]float64)
 	for _, r := range resultMap["rate"] {
 		ep := getOrCreate(r)
-		ep.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[ep] = r.Value.Float()
+		ep.Rate = roundTo(rawRate[ep], 3)
 	}
 	for _, r := range resultMap["error"] {
 		ep := getOrCreate(r)
-		ep.ErrorRate = calculateErrorRate(r.Value.Float(), ep.Rate)
+		ep.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[ep])
 	}
 	for _, r := range resultMap["p50"] {
 		ep := getOrCreate(r)

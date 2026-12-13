@@ -198,23 +198,27 @@ func (a *App) queryHealth(
 
 	summary := HealthSummary{DurationUnit: durationUnit}
 
-	// Aggregate stats
+	// Aggregate stats. Error rates divide by the unrounded rates (the rounded ones are only
+	// for display).
+	var rawRate, rawPrevRate float64
 	if r := singleValue(resultMap["rate"]); r != nil {
+		rawRate = *r
 		summary.Rate = roundTo(*r, 3)
 	}
 	if r := singleValue(resultMap["error"]); r != nil {
-		summary.ErrorRate = calculateErrorRate(*r, summary.Rate)
+		summary.ErrorRate = calculateErrorRate(*r, rawRate)
 	}
 	if r := singleValue(resultMap["p95"]); r != nil && isValidMetricValue(*r) {
 		summary.P95Duration = roundTo(*r, 2)
 	}
 
 	if r := singleValue(resultMap["prevRate"]); r != nil {
+		rawPrevRate = *r
 		v := roundTo(*r, 3)
 		summary.PrevRate = &v
 	}
 	if r := singleValue(resultMap["prevError"]); r != nil && summary.PrevRate != nil {
-		v := calculateErrorRate(*r, *summary.PrevRate)
+		v := calculateErrorRate(*r, rawPrevRate)
 		summary.PrevErrorRate = &v
 	}
 	if r := singleValue(resultMap["prevP95"]); r != nil && isValidMetricValue(*r) {

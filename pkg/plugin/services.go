@@ -346,17 +346,20 @@ func (a *App) aggregateServiceResults( //nolint:gocyclo // complexity from many 
 		}
 	}
 
-	// Fill rate (SERVER spans only) — mark services that have server spans
+	// Fill rate (SERVER spans only) — mark services that have server spans. The error rate
+	// divides by the unrounded rate (the rounded one is only for display).
+	rawRate := make(map[*queries.ServiceSummary]float64)
 	for _, r := range resultMap["rate"] {
 		s := getOrCreate(r)
-		s.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[s] = r.Value.Float()
+		s.Rate = roundTo(rawRate[s], 3)
 		s.HasServerSpans = true
 	}
 
 	// Fill error rate as percentage
 	for _, r := range resultMap["error"] {
 		s := getOrCreate(r)
-		s.ErrorRate = calculateErrorRate(r.Value.Float(), s.Rate)
+		s.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[s])
 	}
 
 	// Fill P95 duration
@@ -373,13 +376,14 @@ func (a *App) aggregateServiceResults( //nolint:gocyclo // complexity from many 
 	for _, r := range resultMap["fallbackRate"] {
 		s := getOrCreate(r)
 		if !s.HasServerSpans {
-			s.Rate = roundTo(r.Value.Float(), 3)
+			rawRate[s] = r.Value.Float()
+			s.Rate = roundTo(rawRate[s], 3)
 		}
 	}
 	for _, r := range resultMap["fallbackError"] {
 		s := getOrCreate(r)
 		if !s.HasServerSpans {
-			s.ErrorRate = calculateErrorRate(r.Value.Float(), s.Rate)
+			s.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[s])
 		}
 	}
 	for _, r := range resultMap["fallbackP95"] {
