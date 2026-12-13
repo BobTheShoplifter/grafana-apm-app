@@ -173,6 +173,9 @@ function sanitizeOverrides(raw: LabelOverrides | undefined): LabelOverrides {
   if (raw.serviceNameLabel && VALID_LABEL_RE.test(raw.serviceNameLabel)) {
     result.serviceNameLabel = raw.serviceNameLabel;
   }
+  if (raw.logsServiceNameLabel && VALID_LABEL_RE.test(raw.logsServiceNameLabel)) {
+    result.logsServiceNameLabel = raw.logsServiceNameLabel;
+  }
   if (raw.serviceNamespaceLabel && VALID_LABEL_RE.test(raw.serviceNamespaceLabel)) {
     result.serviceNamespaceLabel = raw.serviceNamespaceLabel;
   }

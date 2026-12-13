@@ -426,6 +426,7 @@ describe('usePluginLabelOverrides', () => {
             serviceNameLabel: 'service',
             serviceNamespaceLabel: 'k8s_namespace_name',
             deploymentEnvLabel: 'deployment_environment',
+            logsServiceNameLabel: 'service_name',
           },
         },
       }),
@@ -439,6 +440,21 @@ describe('usePluginLabelOverrides', () => {
     });
     expect(result.current.serviceNamespaceLabel).toBe('k8s_namespace_name');
     expect(result.current.deploymentEnvLabel).toBe('deployment_environment');
+    expect(result.current.logsServiceNameLabel).toBe('service_name');
+  });
+
+  it('keeps a Loki service label set on its own', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ jsonData: { labelOverrides: { logsServiceNameLabel: 'app' } } }),
+    });
+
+    initDatasourceConfig();
+
+    const { result } = renderHook(() => usePluginLabelOverrides());
+    await waitFor(() => {
+      expect(result.current.logsServiceNameLabel).toBe('app');
+    });
   });
 
   it('drops invalid label names', async () => {
@@ -450,6 +466,7 @@ describe('usePluginLabelOverrides', () => {
             serviceNameLabel: 'valid_label',
             serviceNamespaceLabel: 'invalid-label!',
             deploymentEnvLabel: '123starts_with_number',
+            logsServiceNameLabel: 'app} or {x="y',
           },
         },
       }),
@@ -463,5 +480,6 @@ describe('usePluginLabelOverrides', () => {
     });
     expect(result.current.serviceNamespaceLabel).toBeUndefined();
     expect(result.current.deploymentEnvLabel).toBeUndefined();
+    expect(result.current.logsServiceNameLabel).toBeUndefined();
   });
 });
