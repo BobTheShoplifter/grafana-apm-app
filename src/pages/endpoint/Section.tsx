@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Alert, Icon, IconButton, LoadingPlaceholder, Spinner, useStyles2 } from '@grafana/ui';
 import { useDelayedFlag } from '../../utils/useSettled';
@@ -128,10 +128,10 @@ export function LoadWarnings({
  * A short warning inside a section that part of its answer did not come (a query got no
  * answer), so the rows or numbers left out do not read as none or 0. Say what is missing.
  */
-export function MissingNote({ children }: { children: React.ReactNode }) {
+export function MissingNote({ children, className }: { children: React.ReactNode; className?: string }) {
   const styles = useStyles2(getStyles);
   return (
-    <div className={styles.missing}>
+    <div className={cx(styles.missing, className)}>
       <Icon name="exclamation-triangle" size="sm" className={styles.missingIcon} />
       <span>{children}</span>
     </div>

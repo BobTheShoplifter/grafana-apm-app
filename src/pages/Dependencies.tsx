@@ -13,6 +13,8 @@ import { SortHeader, ImpactBar, useTableSort, getTableStyles } from '../componen
 import { useFetch } from '../utils/useFetch';
 import { useConfiguredEnvironments } from '../utils/datasources';
 import { useSearchParams } from 'react-router-dom';
+import { MissingNote } from './endpoint/Section';
+import { DEPENDENCY_QUERIES, missingParts } from '../utils/incomplete';
 
 function Dependencies() {
   const styles = useStyles2(getStyles);
@@ -55,6 +57,8 @@ function Dependencies() {
     [fromMs, toMs, envFilter]
   );
   const deps = useMemo(() => depsResp?.dependencies ?? [], [depsResp]);
+  // Parts whose query got no answer: their dependencies are missing or their numbers read 0.
+  const missing = missingParts(depsResp?.incomplete, DEPENDENCY_QUERIES);
 
   // Auto-refresh. For relative ranges (now-1h), re-resolving the range updates
   // fromMs/toMs and the useFetch above refetches via its deps — without this
@@ -163,7 +167,13 @@ function Dependencies() {
           </Alert>
         )}
 
-        {!loading && !error && deps.length === 0 && (
+        {!loading && !error && missing.length > 0 && (
+          <MissingNote className={styles.missing}>
+            No answer for: {missing.join(', ')}. Those parts are missing here, not zero. Reload to try again.
+          </MissingNote>
+        )}
+
+        {!loading && !error && deps.length === 0 && missing.length === 0 && (
           <Alert severity="info" title="No dependencies detected">
             No external dependencies found. Make sure the OTel Collector&apos;s servicegraph connector is configured
             with <code>virtual_node_peer_attributes</code>.
@@ -309,6 +319,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   resultCount: css`
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
+    margin-bottom: ${theme.spacing(1)};
+  `,
+  missing: css`
     margin-bottom: ${theme.spacing(1)};
   `,
   depIcon: css`

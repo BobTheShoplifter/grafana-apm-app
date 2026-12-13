@@ -10,14 +10,20 @@ import { groupDependencies, DepGroup } from '../../utils/depGroups';
 import { QueueRow } from '../../api/queues';
 import { LoadWhenVisible } from '../../components/LoadWhenVisible';
 import { ServiceQueues } from './ServiceQueues';
+import { MissingNote } from '../endpoint/Section';
+import { CALLER_QUERIES, DEPENDENCY_QUERIES, missingParts } from '../../utils/incomplete';
 
 interface DependenciesTabProps {
   service: string;
   callers?: ConnectedService[];
   callersLoading?: boolean;
+  /** ConnectedServicesResponse.incomplete: the connection queries that got no answer. */
+  callersIncomplete?: string[];
   dependencies?: DependencySummary[];
   depsLoading?: boolean;
   depsError?: string | null;
+  /** DependenciesResponse.incomplete: the dependency queries that got no answer. */
+  depsIncomplete?: string[];
   onNavigateService: (name: string) => void;
   onNavigateDependency?: (name: string) => void;
   /** With these the tab lists the service's queues too (lazily, below the dependencies). */
@@ -34,9 +40,11 @@ export function DependenciesTab({
   service,
   callers,
   callersLoading,
+  callersIncomplete,
   dependencies,
   depsLoading,
   depsError,
+  depsIncomplete,
   onNavigateService,
   onNavigateDependency,
   queues,
@@ -48,6 +56,11 @@ export function DependenciesTab({
   const loading = callersLoading || depsLoading;
 
   const depGroups = useMemo(() => groupDependencies(depList), [depList]);
+  // Parts whose query got no answer: their rows are missing or their numbers read 0.
+  const callersMissing = missingParts(callersIncomplete, CALLER_QUERIES);
+  const depsMissing = missingParts(depsIncomplete, DEPENDENCY_QUERIES);
+  const showCallers = callerList.length > 0 || callersMissing.length > 0;
+  const showDeps = depGroups.length > 0 || depsMissing.length > 0;
 
   const queueSection = queues ? (
     <LoadWhenVisible minHeight={80}>
@@ -74,7 +87,7 @@ export function DependenciesTab({
     );
   }
 
-  if (callerList.length === 0 && depList.length === 0) {
+  if (!showCallers && !showDeps) {
     return (
       <div className={styles.container}>
         <Alert severity="info" title="No callers or dependencies detected">
@@ -89,19 +102,29 @@ export function DependenciesTab({
   return (
     <div className={styles.container}>
       {/* Callers section */}
-      {callerList.length > 0 && (
+      {showCallers && (
         <div className={styles.section}>
-          <h3 className={styles.sectionTitle}>Callers ({callerList.length})</h3>
+          <h3 className={styles.sectionTitle}>Callers{callerList.length > 0 ? ` (${callerList.length})` : ''}</h3>
           <p className={styles.sectionSubtitle}>Services that call {service}.</p>
-          <CallersTable callers={callerList} onNavigate={onNavigateService} />
+          {callersMissing.length > 0 && (
+            <MissingNote className={styles.missing}>
+              No answer for: {callersMissing.join(', ')}. Those parts are missing here, not zero. Reload to try again.
+            </MissingNote>
+          )}
+          {callerList.length > 0 && <CallersTable callers={callerList} onNavigate={onNavigateService} />}
         </div>
       )}
 
       {/* Dependencies — grouped by type */}
-      {depGroups.length > 0 && (
+      {showDeps && (
         <div className={styles.section}>
-          <h3 className={styles.sectionTitle}>Dependencies ({depList.length})</h3>
+          <h3 className={styles.sectionTitle}>Dependencies{depList.length > 0 ? ` (${depList.length})` : ''}</h3>
           <p className={styles.sectionSubtitle}>Databases, APIs, and services that {service} calls.</p>
+          {depsMissing.length > 0 && (
+            <MissingNote className={styles.missing}>
+              No answer for: {depsMissing.join(', ')}. Those parts are missing here, not zero. Reload to try again.
+            </MissingNote>
+          )}
           {depGroups.map((group) => (
             <DepGroupTable key={group.key} group={group} onNavigate={onNavigateDependency} />
           ))}
@@ -284,6 +307,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
     margin: 0 0 ${theme.spacing(1)} 0;
+  `,
+  missing: css`
+    margin-bottom: ${theme.spacing(1)};
   `,
   kindCell: css`
     color: ${theme.colors.text.secondary};

@@ -33,6 +33,8 @@ interface OverviewTabProps {
   opsError: string | null;
   connected?: ConnectedServicesResponse;
   dependencies?: DependencySummary[];
+  /** DependenciesResponse.incomplete: the dependency queries that got no answer. */
+  dependenciesIncomplete?: string[];
   health?: HealthSummary | null;
   healthLoading?: boolean;
   service: string;
@@ -52,6 +54,7 @@ export function OverviewTab({
   opsError,
   connected,
   dependencies,
+  dependenciesIncomplete,
   health,
   healthLoading,
   service,
@@ -122,6 +125,7 @@ export function OverviewTab({
       <DependencySignal
         connected={connected}
         dependencies={dependencies}
+        dependenciesIncomplete={dependenciesIncomplete}
         health={health}
         onViewDependencies={onViewAllDependencies}
       />

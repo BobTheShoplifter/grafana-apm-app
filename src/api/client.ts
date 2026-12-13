@@ -274,6 +274,11 @@ export interface ConnectedService {
 export interface ConnectedServicesResponse {
   inbound: ConnectedService[];
   outbound: ConnectedService[];
+  /**
+   * The queries the metrics store did not answer ("inRate", "smInRate", "outErr", …): the
+   * connections they read are missing or their numbers unknown. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export async function getConnectedServices(
@@ -310,6 +315,11 @@ export interface DependencySummary {
 
 export interface DependenciesResponse {
   dependencies: DependencySummary[];
+  /**
+   * The queries that failed ("rate", "error", "p95", "sm_rate", "sm_error"): the dependencies
+   * they read are missing or their numbers 0. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export interface DependencyOperation {

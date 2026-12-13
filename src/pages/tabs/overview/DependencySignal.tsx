@@ -7,6 +7,8 @@ import { ConnectedServicesResponse, DependencySummary, HealthSummary } from '../
 interface DependencySignalProps {
   connected?: ConnectedServicesResponse;
   dependencies?: DependencySummary[];
+  /** DependenciesResponse.incomplete: the dependency queries that got no answer. */
+  dependenciesIncomplete?: string[];
   health?: HealthSummary | null;
   onViewDependencies?: () => void;
 }
@@ -18,15 +20,25 @@ interface DependencySignalProps {
  * needed" section above already renders — so the count here never disagrees
  * with what a click into that section shows.
  */
-export function DependencySignal({ connected, dependencies, health, onViewDependencies }: DependencySignalProps) {
+export function DependencySignal({
+  connected,
+  dependencies,
+  dependenciesIncomplete,
+  health,
+  onViewDependencies,
+}: DependencySignalProps) {
   const styles = useStyles2(getStyles);
 
   const depCount = dependencies?.length ?? 0;
   const callerCount = connected?.inbound.length ?? 0;
   const unhealthyCount = health?.degradedDeps?.length ?? 0;
+  // A list query that got no answer leaves its dependencies or callers out of the counts.
+  const countsShort =
+    (dependenciesIncomplete ?? []).some((q) => q === 'rate' || q === 'sm_rate') ||
+    (connected?.incomplete ?? []).some((q) => q === 'inRate' || q === 'smInRate');
 
   // Content-gate (rule 6): nothing to summarize, nothing to show.
-  if (depCount === 0 && callerCount === 0) {
+  if (depCount === 0 && callerCount === 0 && !countsShort) {
     return null;
   }
 
@@ -36,6 +48,9 @@ export function DependencySignal({ connected, dependencies, health, onViewDepend
   }
   if (callerCount > 0) {
     parts.push(`${callerCount} ${callerCount === 1 ? 'caller' : 'callers'}`);
+  }
+  if (countsShort) {
+    parts.push('some missing');
   }
 
   const label = `${parts.join(' · ')} →`;
@@ -47,7 +62,11 @@ export function DependencySignal({ connected, dependencies, health, onViewDepend
       className={unhealthyCount > 0 ? styles.signalWarn : styles.signal}
       onClick={onViewDependencies}
       disabled={!clickable}
-      title="View Dependencies tab"
+      title={
+        countsShort
+          ? 'Some dependency or caller queries got no answer: the counts may be low. View Dependencies tab'
+          : 'View Dependencies tab'
+      }
     >
       {label}
     </button>
