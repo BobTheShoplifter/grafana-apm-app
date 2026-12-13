@@ -104,6 +104,7 @@ function Dependencies() {
     return true;
   });
   filtered.sort(comparator);
+  const hasDeps = !loading && !error && deps.length > 0;
 
   return (
     <PluginPage layout={PageLayoutType.Canvas}>
@@ -116,15 +117,18 @@ function Dependencies() {
           <HeaderTimeControls onRefresh={handleRefresh} />
         </div>
 
-        {!loading && !error && deps.length > 0 && (
+        {/* The environment picker stays when an environment has no dependencies or fails, so it can be left. */}
+        {(hasDeps || envOptions.length > 0) && (
           <div className={styles.filters}>
-            <Input
-              prefix={<Icon name="search" />}
-              placeholder="Search dependencies..."
-              width={28}
-              value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
-            />
+            {hasDeps && (
+              <Input
+                prefix={<Icon name="search" />}
+                placeholder="Search dependencies..."
+                width={28}
+                value={search}
+                onChange={(e) => setSearch(e.currentTarget.value)}
+              />
+            )}
             {envOptions.length > 0 && (
               <Combobox
                 options={[{ label: 'All environments', value: '' }, ...envOptions]}
@@ -134,16 +138,20 @@ function Dependencies() {
                 placeholder="Environment"
               />
             )}
-            <RadioButtonGroup
-              options={typeOptions}
-              value={typeFilter}
-              onChange={(v) => setTypeFilter(v ?? 'all')}
-              size="sm"
-            />
-            <label className={styles.checkboxLabel}>
-              <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />
-              With errors only
-            </label>
+            {hasDeps && (
+              <>
+                <RadioButtonGroup
+                  options={typeOptions}
+                  value={typeFilter}
+                  onChange={(v) => setTypeFilter(v ?? 'all')}
+                  size="sm"
+                />
+                <label className={styles.checkboxLabel}>
+                  <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />
+                  With errors only
+                </label>
+              </>
+            )}
           </div>
         )}
 
@@ -162,7 +170,7 @@ function Dependencies() {
           </Alert>
         )}
 
-        {!loading && !error && deps.length > 0 && (
+        {hasDeps && (
           <>
             {filtered.length === 0 ? (
               <Alert severity="info" title="No matches">
@@ -225,10 +233,12 @@ function Dependencies() {
                       <tr
                         key={`${dep.name}-${dep.type}`}
                         className={styles.clickableRow}
-                        onClick={() => {
-                          const envParam = envFilter ? `?environment=${encodeURIComponent(envFilter)}` : '';
-                          appNavigate(`dependencies/${encodeURIComponent(dep.name)}${envParam}`);
-                        }}
+                        onClick={() =>
+                          appNavigate(
+                            `dependencies/${encodeURIComponent(dep.name)}`,
+                            envFilter ? { environment: envFilter } : undefined
+                          )
+                        }
                       >
                         <td className={styles.nameCell} title={dep.name}>
                           <DepTypeIcon type={dep.type} />
