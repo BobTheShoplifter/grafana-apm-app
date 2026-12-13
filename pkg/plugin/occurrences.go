@@ -217,7 +217,7 @@ func (a *App) handleIssueOccurrences(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("issue-occurrences", orgID, namespace, service, env, fp, title, exType, roundedUnix(from), roundedUnix(to))
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
-	a.writeCached(w, ck, "querying issue occurrences failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying issue occurrences failed", func(ctx context.Context) (any, error) {
 		return a.queryIssueOccurrences(ctx, dsClient, lokiUID, service, env, fp, title, exType, from, to), nil
 	})
 }

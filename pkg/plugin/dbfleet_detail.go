@@ -751,7 +751,7 @@ func (a *App) handleDatabaseServer(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("dbserver", orgID, roundedUnix(from), roundedUnix(to), env, id)
-	a.writeCached(w, ck, "querying the database server failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the database server failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "database-server")
 		return a.queryServerDetail(ctx, prom, a.cachedOrDetectCapabilities(ctx), orgID, env, id, from, to, logger), nil
 	})

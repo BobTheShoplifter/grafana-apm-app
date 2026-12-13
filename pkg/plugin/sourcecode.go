@@ -454,7 +454,7 @@ func (a *App) handleSourceCode(w http.ResponseWriter, req *http.Request) {
 		l.pyro = newPyroscopeAPI(a.proxyURL(pyroUID), req.Header, a.resolveServiceToken(req.Context()), nil)
 	}
 	ck := cacheKey("sourcecode", l.scope, namespace, service, strings.Join(versions, "\x00"))
-	a.writeCached(w, ck, "looking up the source code failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "looking up the source code failed", func(ctx context.Context) (any, error) {
 		return a.sourceCode(ctx, l, versions), nil
 	})
 }

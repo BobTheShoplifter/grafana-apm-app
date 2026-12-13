@@ -102,7 +102,7 @@ func (a *App) handleTraceBreakdown(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("tracebreakdown", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, dimension)
 	headers := req.Header
-	a.writeCached(w, ck, "querying trace breakdown failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying trace breakdown failed", func(ctx context.Context) (any, error) {
 		return a.queryTraceBreakdown(ctx, headers, tracesUID, namespace, service, dimension, from, to), nil
 	})
 }
@@ -157,7 +157,9 @@ var (
 // traceDimensionCaps returns the curated dimensions that carry real values for
 // this service, plus whether Tempo answered at all. Keyed by uid+service with a
 // short TTL — availability is a stable property of the service's span shape,
-// not the exact time window.
+// not the exact time window. An answer with a failed probe is not kept: a
+// timeout or a cancelled request would otherwise read as "Tempo down" (or a
+// missing dimension) for every caller for the whole TTL.
 func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) ([]string, bool) {
 	key := uid + "\x00" + service
 	traceDimsMu.Lock()
@@ -167,7 +169,10 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 	}
 	traceDimsMu.Unlock()
 
-	dims, tempoOK := a.detectTraceDimensions(ctx, tc, uid, service, from, to)
+	dims, tempoOK, complete := a.detectTraceDimensions(ctx, tc, uid, service, from, to)
+	if !complete {
+		return dims, tempoOK
+	}
 
 	traceDimsMu.Lock()
 	traceDimsCache[key] = traceDimsCacheEntry{dims: dims, tempoOK: tempoOK, fetchedAt: time.Now()}
@@ -178,8 +183,8 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 // detectTraceDimensions probes each candidate with a cheap `rate() by (attr)`
 // and keeps those that return at least one real value. Any successful response
 // (even empty) marks Tempo as reachable; only when every probe errors do we
-// declare TraceQL metrics unavailable.
-func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) ([]string, bool) {
+// declare TraceQL metrics unavailable. complete is false when any probe errored.
+func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) (dims []string, tempoOK, complete bool) {
 	// Probe over a NARROW recent window, never the requested range: dimension
 	// presence is a property of the service, and full-window probes on a busy
 	// Tempo take 3-11s EACH — seven concurrent ones blow the client timeout,
@@ -199,6 +204,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 		avail   = map[string]bool{}
 		anyOK   bool
 		allFail = true
+		anyFail bool
 	)
 	for _, d := range traceDimensions {
 		d := d
@@ -212,6 +218,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				anyFail = true
 				return
 			}
 			allFail = false
@@ -227,11 +234,11 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 	wg.Wait()
 
 	if allFail {
-		return nil, false
+		return nil, false, false
 	}
 	// Preserve curated order. `name` is intrinsic and effectively always
 	// present when Tempo answered; include it so the UI always has a default.
-	dims := make([]string, 0, len(traceDimensions))
+	dims = make([]string, 0, len(traceDimensions))
 	for _, d := range traceDimensions {
 		if avail[d.key] || (d.key == "name" && anyOK) {
 			dims = append(dims, d.key)
@@ -240,7 +247,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 	if len(dims) == 0 {
 		dims = []string{"name"}
 	}
-	return dims, true
+	return dims, true, !anyFail
 }
 
 // realDimensionValue reports whether a grouped attribute value is a usable

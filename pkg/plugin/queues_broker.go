@@ -134,7 +134,7 @@ func (a *App) queryBroker(ctx context.Context, prom promQuerier, env string, pla
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rangeRes, rangeErr = spanMetricsAnswers.do(ctx, shared("range", rangeExpr, start.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String()), func() ([]queries.PromResult, error) {
+			rangeRes, rangeErr = spanMetricsAnswers.do(ctx, shared("range", rangeExpr, start.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String()), func(ctx context.Context) ([]queries.PromResult, error) {
 				return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 					return prom.RangeQuery(ctx, rangeExpr, start, plan.last, plan.step)
 				})
@@ -144,7 +144,7 @@ func (a *App) queryBroker(ctx context.Context, prom promQuerier, env string, pla
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		instantRes, instantErr = spanMetricsAnswers.do(ctx, shared("instant", instantExpr, plan.to.Format(time.RFC3339)), func() ([]queries.PromResult, error) {
+		instantRes, instantErr = spanMetricsAnswers.do(ctx, shared("instant", instantExpr, plan.to.Format(time.RFC3339)), func(ctx context.Context) ([]queries.PromResult, error) {
 			return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 				return prom.InstantQuery(ctx, instantExpr, plan.to)
 			})

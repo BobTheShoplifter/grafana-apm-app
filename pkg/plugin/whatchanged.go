@@ -201,7 +201,7 @@ func (a *App) writeChangeEvents(ctx context.Context, w http.ResponseWriter, req 
 	environment := parseEnvironment(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("change-events", orgID, roundedUnix(from), roundedUnix(to), t.namespace, t.service, environment)
-	a.writeCached(w, ck, "querying what changed failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying what changed failed", func(ctx context.Context) (any, error) {
 		src := changeEventSources{prom: a.prom(ctx), loki: a.changeLoki(req.Header, a.resolveServiceToken(ctx), environment),
 			runtime: a.cachedOrDetectCapabilities(ctx).Security.RuntimeEvents}
 		return a.changeEvents(ctx, src, t, environment, from, to), nil
@@ -453,7 +453,7 @@ func (a *App) changeDetectQuery() string {
 // detectChangeSources finds the change metrics the store has, kept for a while per store. A
 // failed probe reads as every metric present: the queries then say themselves what is missing.
 func (a *App) detectChangeSources(ctx context.Context, prom *queries.PrometheusClient) changeAvailability {
-	avail, err := changeSourceAnswers.do(ctx, prom.Identity(), changeDetectKeep, func() (changeAvailability, error) {
+	avail, err := changeSourceAnswers.do(ctx, prom.Identity(), changeDetectKeep, func(ctx context.Context) (changeAvailability, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		res, err := prom.InstantQuery(ctx, a.changeDetectQuery(), time.Now())
@@ -592,7 +592,7 @@ func settledRangeQuery(ctx context.Context, prom *queries.PrometheusClient, quer
 	}
 	if !split.Before(end) {
 		key := strings.Join([]string{prom.Identity(), query, start.Format(time.RFC3339), end.Format(time.RFC3339), step.String()}, "|")
-		return changeRangeAnswers.do(ctx, key, changeRangeKeep, func() ([]queries.PromResult, error) {
+		return changeRangeAnswers.do(ctx, key, changeRangeKeep, func(ctx context.Context) ([]queries.PromResult, error) {
 			return prom.RangeQuery(ctx, query, start, end, step)
 		})
 	}
@@ -603,7 +603,7 @@ func settledRangeQuery(ctx context.Context, prom *queries.PrometheusClient, quer
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		hist, histErr = changeRangeAnswers.do(ctx, key, changeRangeKeep, func() ([]queries.PromResult, error) {
+		hist, histErr = changeRangeAnswers.do(ctx, key, changeRangeKeep, func(ctx context.Context) ([]queries.PromResult, error) {
 			return prom.RangeQuery(ctx, query, histFrom, split, step)
 		})
 	}()

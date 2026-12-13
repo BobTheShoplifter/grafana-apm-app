@@ -740,7 +740,7 @@ func (a *App) handleQueues(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("queues", orgID, roundedUnix(from), roundedUnix(to), env)
-	a.writeCached(w, ck, "querying queues failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying queues failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "queues")
 		snap := a.queueSnapshot(ctx, a.queueProm(ctx), a.cachedOrDetectCapabilities(ctx), env, from, to, logger)
 		return queuesResponse(snap, a.assembleQueues(snap, env)), nil
@@ -797,7 +797,7 @@ func (a *App) handleServiceQueues(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("servicequeues", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env)
-	a.writeCached(w, ck, "querying the service's queues failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the service's queues failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "service-queues", "service", service)
 		snap := a.queueSnapshot(ctx, a.queueProm(ctx), a.cachedOrDetectCapabilities(ctx), env, from, to, logger)
 		return serviceQueues(queuesResponse(snap, a.assembleQueues(snap, env)), namespace, service), nil

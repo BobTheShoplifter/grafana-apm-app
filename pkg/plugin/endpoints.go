@@ -52,7 +52,7 @@ func (a *App) handleEndpoints(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("endpoints", orgID, roundedUnix(from), roundedUnix(to), computeRangeStr(from, to), namespace, service, environment)
-	a.writeCached(w, ck, "querying endpoints failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying endpoints failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return queries.EndpointGroups{}, nil

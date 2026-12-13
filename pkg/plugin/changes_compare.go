@@ -138,7 +138,7 @@ func (a *App) handleDeploymentCompare(w http.ResponseWriter, req *http.Request) 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("deploycompare", orgID, roundedUnix(now), namespace, service, env, tracesUID, version, strconv.FormatInt(int64(window.Seconds()), 10))
 	headers := req.Header
-	a.writeCached(w, ck, "comparing the deployment failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "comparing the deployment failed", func(ctx context.Context) (any, error) {
 		src := changeSources{prom: a.prom(ctx), caps: a.cachedOrDetectCapabilities(ctx), tempo: a.newTempoAPI(ctx, headers, tracesUID)}
 		return a.compareDeployment(ctx, src, namespace, service, env, version, window, now), nil
 	})

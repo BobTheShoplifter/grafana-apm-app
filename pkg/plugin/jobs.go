@@ -107,7 +107,7 @@ func (a *App) handleJobs(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("jobs", orgID, roundedUnix(to), namespace)
-	a.writeCached(w, ck, "querying jobs failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying jobs failed", func(ctx context.Context) (any, error) {
 		return a.queryJobs(ctx, namespace, to), nil
 	})
 }

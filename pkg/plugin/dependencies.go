@@ -32,7 +32,7 @@ func (a *App) handleServiceDependencies(w http.ResponseWriter, req *http.Request
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("svcdeps", orgID, roundedUnix(from), roundedUnix(to), namespace, service, filterEnv)
-	a.writeCached(w, ck, "querying dependencies failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying dependencies failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return DependenciesResponse{Dependencies: []DependencySummary{}}, nil
@@ -58,7 +58,7 @@ func (a *App) handleGlobalDependencies(w http.ResponseWriter, req *http.Request)
 	// (time range rounded to 30s, singleflighted against stampedes).
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("globaldeps", orgID, roundedUnix(from), roundedUnix(to), filterEnv)
-	a.writeCached(w, ck, "querying dependencies failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying dependencies failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return DependenciesResponse{Dependencies: []DependencySummary{}}, nil
@@ -89,7 +89,7 @@ func (a *App) handleNamespaceDependencies(w http.ResponseWriter, req *http.Reque
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("nsdeps", orgID, roundedUnix(from), roundedUnix(to), namespace, filterEnv)
-	a.writeCached(w, ck, "querying dependencies failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying dependencies failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return NamespaceDependenciesResponse{Dependencies: []NamespaceDependency{}}, nil

@@ -165,7 +165,7 @@ func TestDetectTraceDimensionsAllFail(t *testing.T) {
 	app := &App{otelCfg: otelconfig.Default(), grafanaURL: srv.URL}
 	tc := newTempoQueryClient(srv.URL, "", http.Header{})
 
-	dims, ok := app.detectTraceDimensions(context.Background(), tc, "uid", "svc", time.Unix(0, 0), time.Unix(3600, 0))
+	dims, ok, _ := app.detectTraceDimensions(context.Background(), tc, "uid", "svc", time.Unix(0, 0), time.Unix(3600, 0))
 	if ok {
 		t.Errorf("tempoOK = true, want false when every probe errors")
 	}
@@ -328,5 +328,24 @@ func TestDetectTraceDimensionsProbesNarrowWindow(t *testing.T) {
 		if s > 16*60*1000 {
 			t.Errorf("probe window %dms exceeds the 15m cap", s)
 		}
+	}
+}
+
+// A probe that fails (here: the request was cancelled by a reload) is not an answer: "Tempo
+// down" must not be kept for every caller for the cache's TTL.
+func TestTraceDimensionCapsDoesNotKeepFailedProbes(t *testing.T) {
+	resetTraceDimsCache()
+	srv := mockTempoServer(t)
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL}
+	tc := newTempoQueryClient(srv.URL, "", http.Header{})
+	to := time.Now()
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := app.traceDimensionCaps(cctx, tc, "tempo", "svc", to.Add(-time.Hour), to); ok {
+		t.Fatal("a cancelled probe should not reach Tempo")
+	}
+	if _, ok := app.traceDimensionCaps(context.Background(), tc, "tempo", "svc", to.Add(-time.Hour), to); !ok {
+		t.Error("the failed probe's 'Tempo down' was kept")
 	}
 }

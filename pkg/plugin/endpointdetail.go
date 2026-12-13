@@ -270,7 +270,7 @@ func (a *App) handleEndpointDetail(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("endpointdetail", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, env)
 	headers := req.Header
-	a.writeCached(w, ck, "querying endpoint detail failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying endpoint detail failed", func(ctx context.Context) (any, error) {
 		t := detailTarget{namespace: namespace, service: service, env: env, endpoint: name, kind: kind}
 		return a.queryEndpointDetail(ctx, headers, tracesUID, t, from, to), nil
 	})

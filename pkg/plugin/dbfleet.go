@@ -1094,7 +1094,7 @@ func sharedInstant(ctx context.Context, prom promQuerier, expr string, at time.T
 	if memo := spanMetricsMemoKey(ctx, prom); memo != "" {
 		key = memo + "|db|instant|" + expr + "|" + strconv.FormatInt(at.Unix(), 10)
 	}
-	return spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+	return spanMetricsAnswers.do(ctx, key, func(ctx context.Context) ([]queries.PromResult, error) {
 		return querySpanMetrics(ctx, func() ([]queries.PromResult, error) { return prom.InstantQuery(ctx, expr, at) })
 	})
 }
@@ -1108,7 +1108,7 @@ func sharedRange(ctx context.Context, prom promQuerier, expr string, p smPlan) (
 	if memo := spanMetricsMemoKey(ctx, prom); memo != "" {
 		key = memo + "|db|range|" + expr + "|" + strconv.FormatInt(p.first.Unix(), 10) + "|" + strconv.FormatInt(p.last.Unix(), 10) + "|" + p.step.String()
 	}
-	return spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+	return spanMetricsAnswers.do(ctx, key, func(ctx context.Context) ([]queries.PromResult, error) {
 		return querySpanMetrics(ctx, func() ([]queries.PromResult, error) { return prom.RangeQuery(ctx, expr, p.first, p.last, p.step) })
 	})
 }
@@ -1785,7 +1785,7 @@ func databasesResponse(snap dbFleetSnapshot, env string) DatabasesResponse {
 // Each call returns its own copy.
 func (a *App) databasesCached(ctx context.Context, orgID, env string, from, to time.Time) DatabasesResponse {
 	var out DatabasesResponse
-	data, err := a.respCache.getOrCompute(databasesCacheKey(orgID, env, from, to), func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, databasesCacheKey(orgID, env, from, to), func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "databases")
 		snap := a.fleetSnapshot(ctx, a.dbProm(ctx), a.cachedOrDetectCapabilities(ctx), from, to, logger)
 		return databasesResponse(snap, env), nil
@@ -1821,7 +1821,7 @@ func (a *App) handleDatabases(w http.ResponseWriter, req *http.Request) {
 	env := parseEnvironment(req)
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
-	a.writeCached(w, databasesCacheKey(orgID, env, from, to), "querying database servers failed", func() (any, error) {
+	a.writeCached(ctx, w, databasesCacheKey(orgID, env, from, to), "querying database servers failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "databases")
 		snap := a.fleetSnapshot(ctx, a.dbProm(ctx), a.cachedOrDetectCapabilities(ctx), from, to, logger)
 		return databasesResponse(snap, env), nil

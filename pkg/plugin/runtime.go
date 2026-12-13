@@ -28,7 +28,7 @@ func (a *App) handleRuntime(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("runtime", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying runtime metrics failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying runtime metrics failed", func(ctx context.Context) (any, error) {
 		return a.queryRuntimeMetrics(ctx, namespace, service, environment, to), nil
 	})
 }

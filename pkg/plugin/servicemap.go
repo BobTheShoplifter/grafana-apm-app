@@ -114,7 +114,7 @@ func (a *App) handleClusteredServiceMap(w http.ResponseWriter, req *http.Request
 	// singleflighted against stampedes), mirroring handleGlobalDependencies.
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("servicemap-clustered", orgID, roundedUnix(from), roundedUnix(to), filterEnv)
-	a.writeCached(w, ck, "querying clustered service map failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying clustered service map failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return ServiceMapResponse{Nodes: []ServiceMapNode{}, Edges: []ServiceMapEdge{}}, nil

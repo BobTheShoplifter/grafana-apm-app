@@ -220,7 +220,7 @@ func (a *App) nplusoneAnswer(ctx context.Context, api *tempoAPI, namespace, serv
 	if to.Before(time.Now().Add(-changeSettled)) {
 		keep = nplusoneKeepSettled
 	}
-	resp, err := nplusoneAnswers.do(ctx, key, keep, func() (NPlusOneResponse, error) {
+	resp, err := nplusoneAnswers.do(ctx, key, keep, func(ctx context.Context) (NPlusOneResponse, error) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nplusoneTimeout)
 		defer cancel()
 		r := a.scanNPlusOne(sctx, api, namespace, service, from, to)

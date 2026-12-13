@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,7 +70,22 @@ type cachedCapabilities struct {
 const (
 	capabilitiesCacheTTL    = 5 * time.Minute
 	capabilitiesNegativeTTL = 30 * time.Second
+	// capabilitiesProbeTimeout bounds a detection. It runs detached from the request that
+	// started it: every handler waiting on the probe shares its answer.
+	capabilitiesProbeTimeout = 30 * time.Second
 )
+
+// storeCapabilities keeps a detection's answer for the handlers to share. An answer with a
+// failed metrics-store probe is not kept: it would read "no span metrics" (or no duration
+// metric, no anchored ranges) on every page until the cache expired.
+func (a *App) storeCapabilities(caps queries.Capabilities, complete bool) {
+	if !complete {
+		return
+	}
+	a.capMu.Lock()
+	a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now()}
+	a.capMu.Unlock()
+}
 
 // freshCapabilities returns the cached capabilities if they are still within
 // TTL. Uses a short TTL for negative results so detection retries sooner.
@@ -114,15 +130,12 @@ func (a *App) handleCapabilities(w http.ResponseWriter, req *http.Request) {
 
 		// Use a bounded context: preserve tracing/values from the request but
 		// detach from its cancellation so slow health checks aren't cut short.
-		detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), 30*time.Second)
+		detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), capabilitiesProbeTimeout)
 		defer cancel()
 		detachedCtx = withAuthContext(detachedCtx, authClient)
 
-		caps := a.detectCapabilities(detachedCtx, req.Header, resolvedToken)
-
-		a.capMu.Lock()
-		a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now()}
-		a.capMu.Unlock()
+		caps, complete := a.detectCapabilities(detachedCtx, req.Header, resolvedToken)
+		a.storeCapabilities(caps, complete && detachedCtx.Err() == nil)
 		return caps, nil
 	})
 
@@ -136,26 +149,49 @@ func anchoredProbe(callsMetric string) string {
 	return fmt.Sprintf(`sum(increase(%s{apm_probe="anchored"}[1m] anchored))`, callsMetric)
 }
 
-// detectAnchored says whether the metrics store takes the `anchored` range modifier. Any
-// failure reads as no: span metrics then keep to windows longer than longRangeThreshold.
-func (a *App) detectAnchored(ctx context.Context, callsMetric string) bool {
+// detectAnchored says whether the metrics store takes the `anchored` range modifier: it
+// refuses the probe (a 4xx other than 429) when it does not. Any other failure is returned:
+// the probe did not tell. Span metrics without the modifier keep to windows longer than
+// longRangeThreshold.
+func (a *App) detectAnchored(ctx context.Context, callsMetric string) (bool, error) {
 	_, err := a.prom(ctx).InstantQuery(ctx, anchoredProbe(callsMetric), time.Now())
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	var se *queries.HTTPStatusError
+	if errors.As(err, &se) && se.Status >= 400 && se.Status < 500 && se.Status != http.StatusTooManyRequests {
+		return false, nil
+	}
+	return false, err
 }
 
-func (a *App) detectCapabilities(ctx context.Context, headers http.Header, serviceToken string) queries.Capabilities {
+// detectCapabilities probes what the datasources carry. complete is false when a probe of the
+// metrics store failed (an error, not an answer): the capabilities may then miss what is
+// there, and are not kept (storeCapabilities).
+func (a *App) detectCapabilities(ctx context.Context, headers http.Header, serviceToken string) (caps queries.Capabilities, complete bool) {
 	logger := log.DefaultLogger.With("handler", "capabilities")
-	caps := queries.Capabilities{}
 
 	if a.promClient == nil {
 		logger.Warn("No prometheus client configured")
-		return caps
+		return caps, true
+	}
+
+	var mu sync.Mutex
+	probeFailed := false
+	failed := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		mu.Lock()
+		probeFailed = true
+		mu.Unlock()
+		return true
 	}
 
 	// Detect span metrics namespace by probing known candidates
 	for _, c := range spanMetricsCandidates {
 		exists, err := a.prom(ctx).SeriesExists(ctx, c.calls)
-		if err != nil {
+		if failed(err) {
 			logger.Warn("Span metrics probe failed", "metric", c.calls, "error", err, "baseURL", a.grafanaURL)
 			continue
 		}
@@ -165,17 +201,20 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 			caps.SpanMetrics.CallsMetric = c.calls
 
 			// Detect duration unit: try milliseconds first, then seconds, then latency (Tempo)
-			msExists, _ := a.prom(ctx).SeriesExists(ctx, c.durMs)
+			msExists, err := a.prom(ctx).SeriesExists(ctx, c.durMs)
+			failed(err)
 			if msExists {
 				caps.SpanMetrics.DurationMetric = c.durMs
 				caps.SpanMetrics.DurationUnit = "ms"
 			} else {
-				secExists, _ := a.prom(ctx).SeriesExists(ctx, c.durSec)
+				secExists, err := a.prom(ctx).SeriesExists(ctx, c.durSec)
+				failed(err)
 				if secExists {
 					caps.SpanMetrics.DurationMetric = c.durSec
 					caps.SpanMetrics.DurationUnit = "s"
 				} else if c.latencySec != "" {
-					latExists, _ := a.prom(ctx).SeriesExists(ctx, c.latencySec)
+					latExists, err := a.prom(ctx).SeriesExists(ctx, c.latencySec)
+					failed(err)
 					if latExists {
 						caps.SpanMetrics.DurationMetric = c.latencySec
 						caps.SpanMetrics.DurationUnit = "s"
@@ -189,7 +228,6 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 
 	// Run remaining checks in parallel to avoid context cancellation from sequential timeouts
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 
 	// Service graph detection
 	wg.Add(1)
@@ -197,7 +235,7 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		defer wg.Done()
 		for _, sg := range serviceGraphCandidates {
 			sgExists, err := a.prom(ctx).SeriesExists(ctx, sg.probe)
-			if err != nil {
+			if failed(err) {
 				logger.Warn("Service graph probe failed", "metric", sg.probe, "error", err)
 				continue
 			}
@@ -218,7 +256,8 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok := a.detectAnchored(ctx, calls)
+			ok, err := a.detectAnchored(ctx, calls)
+			failed(err)
 			mu.Lock()
 			caps.SpanMetrics.Anchored = ok
 			mu.Unlock()
@@ -228,7 +267,8 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			svcs := a.detectServices(ctx, caps.SpanMetrics.CallsMetric)
+			svcs, err := a.detectServices(ctx, caps.SpanMetrics.CallsMetric)
+			failed(err)
 			mu.Lock()
 			caps.Services = svcs
 			mu.Unlock()
@@ -237,7 +277,8 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			envs := a.detectEnvironments(ctx, caps.SpanMetrics.CallsMetric)
+			envs, err := a.detectEnvironments(ctx, caps.SpanMetrics.CallsMetric)
+			failed(err)
 			mu.Lock()
 			caps.Environments = envs
 			mu.Unlock()
@@ -317,15 +358,15 @@ func (a *App) detectCapabilities(ctx context.Context, headers http.Header, servi
 
 	wg.Wait()
 
-	return caps
+	return caps, !probeFailed && ctx.Err() == nil
 }
 
-func (a *App) detectServices(ctx context.Context, callsMetric string) []string {
+func (a *App) detectServices(ctx context.Context, callsMetric string) ([]string, error) {
 	query := fmt.Sprintf(`group by (%s) (%s)`, a.otelCfg.Labels.ServiceName, callsMetric)
 	results, err := a.prom(ctx).InstantQuery(ctx, query, time.Now())
 	if err != nil {
 		log.DefaultLogger.Warn("Failed to detect services", "error", err)
-		return nil
+		return nil, err
 	}
 
 	var services []string
@@ -334,16 +375,16 @@ func (a *App) detectServices(ctx context.Context, callsMetric string) []string {
 			services = append(services, name)
 		}
 	}
-	return services
+	return services, nil
 }
 
-func (a *App) detectEnvironments(ctx context.Context, callsMetric string) []string {
+func (a *App) detectEnvironments(ctx context.Context, callsMetric string) ([]string, error) {
 	envLabel := a.otelCfg.Labels.DeploymentEnv
 	query := fmt.Sprintf(`group by (%s) (%s)`, envLabel, callsMetric)
 	results, err := a.prom(ctx).InstantQuery(ctx, query, time.Now())
 	if err != nil {
 		log.DefaultLogger.Warn("Failed to detect environments", "error", err)
-		return nil
+		return nil, err
 	}
 
 	var envs []string
@@ -352,7 +393,7 @@ func (a *App) detectEnvironments(ctx context.Context, callsMetric string) []stri
 			envs = append(envs, env)
 		}
 	}
-	return envs
+	return envs, nil
 }
 
 func (a *App) checkHTTPHealth(ctx context.Context, baseURL, path string, headers http.Header, serviceToken string) queries.DataSourceStatus {

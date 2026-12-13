@@ -208,7 +208,7 @@ func (a *App) handleTrafficShape(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("trafficshape", orgID, roundedUnix(from), roundedUnix(to), namespace, service, scope.endpoint, scope.kind, scope.env, tracesUID)
 	headers := req.Header
-	a.writeCached(w, ck, "querying traffic shape failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying traffic shape failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "traffic-shape", "service", service)
 		api := a.newTempoAPI(ctx, headers, tracesUID)
 		if api == nil {
@@ -814,7 +814,7 @@ func weekCallsQuery(ctx context.Context, prom promQuerier, query string, to time
 	if key != "" {
 		key += "|week|" + query + "|" + start.Format(time.RFC3339) + "|" + to.Format(time.RFC3339) + "|" + step.String()
 	}
-	return spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+	return spanMetricsAnswers.do(ctx, key, func(ctx context.Context) ([]queries.PromResult, error) {
 		return prom.RangeQuery(ctx, query, start, to, step)
 	})
 }

@@ -107,7 +107,7 @@ func (a *App) handleGraphQLMetrics(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("graphql", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying graphql metrics failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying graphql metrics failed", func(ctx context.Context) (any, error) {
 		return a.queryGraphQLMetrics(ctx, namespace, service, environment, from, to), nil
 	})
 }

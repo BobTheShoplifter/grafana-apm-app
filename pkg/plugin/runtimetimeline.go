@@ -103,7 +103,7 @@ func (a *App) handleRuntimeTimeline(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("runtime-timeline", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying the runtime timeline failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the runtime timeline failed", func(ctx context.Context) (any, error) {
 		return a.runtimeTimeline(ctx, a.prom(ctx), namespace, service, environment, from, to), nil
 	})
 }

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"math"
 	"strings"
 	"testing"
@@ -393,25 +394,25 @@ func TestIncompleteSections(t *testing.T) {
 func TestPartialAnswersAreNotCached(t *testing.T) {
 	c := newResponseCache()
 	calls := 0
-	partial := func() (any, error) {
+	partial := func(context.Context) (any, error) {
 		calls++
 		return EndpointDetailResponse{Mode: "traceql", Incomplete: []string{"summary"}}, nil
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := c.getOrCompute("k", partial); err != nil {
+		if _, err := c.getOrCompute(context.Background(), "k", partial); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if calls != 2 {
 		t.Errorf("a partial answer was served from the cache (computed %d times)", calls)
 	}
-	full := func() (any, error) {
+	full := func(context.Context) (any, error) {
 		calls++
 		return EndpointDetailResponse{Mode: "traceql"}, nil
 	}
 	calls = 0
-	_, _ = c.getOrCompute("k2", full)
-	_, _ = c.getOrCompute("k2", full)
+	_, _ = c.getOrCompute(context.Background(), "k2", full)
+	_, _ = c.getOrCompute(context.Background(), "k2", full)
 	if calls != 1 {
 		t.Errorf("a full answer must be cached (computed %d times)", calls)
 	}

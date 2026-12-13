@@ -57,7 +57,7 @@ func (a *App) handleServices(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	data, err := a.respCache.getOrCompute(ck, func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		// Get capability info for metric names
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
@@ -541,7 +541,9 @@ func valuesToDataPoints(values []queries.PromValue) []queries.DataPoint {
 // cachedOrDetectCapabilities returns cached capabilities or detects fresh ones.
 // Uses the same negative-cache TTL (30s) as handleCapabilities to ensure
 // consistent recovery across all endpoints. Detection is singleflighted so
-// concurrent requests arriving after cache expiry run only one probe.
+// concurrent requests arriving after cache expiry run only one probe, which
+// runs detached from the request that started it (every waiting handler gets
+// its answer).
 func (a *App) cachedOrDetectCapabilities(ctx context.Context) queries.Capabilities {
 	if caps, ok := a.freshCapabilities(); ok {
 		return caps
@@ -560,10 +562,10 @@ func (a *App) cachedOrDetectCapabilities(ctx context.Context) queries.Capabiliti
 			token = c.ServiceToken()
 		}
 
-		caps := a.detectCapabilities(ctx, httpHeaders(ctx), token)
-		a.capMu.Lock()
-		a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now()}
-		a.capMu.Unlock()
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), capabilitiesProbeTimeout)
+		defer cancel()
+		caps, complete := a.detectCapabilities(dctx, httpHeaders(dctx), token)
+		a.storeCapabilities(caps, complete && dctx.Err() == nil)
 		return caps, nil
 	})
 	return v.(queries.Capabilities)

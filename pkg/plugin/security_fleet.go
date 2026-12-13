@@ -70,7 +70,7 @@ func (a *App) handleSecurityFleet(w http.ResponseWriter, req *http.Request) {
 	}
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("security-fleet", orgID, roundedUnix(from), roundedUnix(to), env)
-	a.writeCached(w, ck, "querying the security overview failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the security overview failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		var loki *lokiSource
 		if caps.Security.RuntimeEvents {

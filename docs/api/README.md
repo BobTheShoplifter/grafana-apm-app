@@ -84,13 +84,17 @@ datasources from wallboard-style polling.
 
 - **Default TTL: 30 seconds.** (`/capabilities` and `/scorecard` use a longer
   **5 minute** TTL; `/capabilities` additionally drops to a 30 s negative TTL
-  when no span metrics are detected.)
+  when no span metrics are detected, and keeps nothing when a metrics-store
+  probe failed.)
 - Cache keys incorporate the Grafana org id (`X-Grafana-Org-Id` header), the
   sanitized path/query parameters, and the time range **rounded down to a 30 s
   bucket**, so near-simultaneous requests with slightly different `from`/`to`
   share an entry.
 - Concurrent misses for the same key are coalesced into a single upstream query
-  (singleflight stampede protection).
+  (singleflight stampede protection). That query runs detached from the request
+  that started it (bounded to 5 minutes), so a reload neither cancels it for the
+  others waiting nor leaves a cut-short answer in the cache.
+- An answer with failed upstream queries is served but not cached.
 
 ### The `X-Cache` header
 

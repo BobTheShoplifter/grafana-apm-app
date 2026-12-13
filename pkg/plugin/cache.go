@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -107,11 +108,30 @@ func (c *responseCache) setJSON(key string, v any) {
 	c.set(key, data)
 }
 
+// sharedWorkTimeout bounds work that every caller asking for the same answer waits on (the
+// response cache's computations, the memos'). Such work runs detached from the request that
+// started it (detachedContext), so this is what stops it.
+const sharedWorkTimeout = 5 * time.Minute
+
+// detachedContext keeps ctx's values (the auth-forwarding clients, the headers) and its
+// deadline, at most sharedWorkTimeout away, but not its cancellation. Work shared between
+// callers runs on it: when the caller that started it goes away (a reload), the callers still
+// waiting must not get its cancellation, nor a cut-short answer kept for everyone.
+func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(sharedWorkTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
 // getOrCompute returns cached JSON bytes on hit; on miss it runs compute,
 // coalescing concurrent callers for the same key into a single execution
 // (stampede protection — wallboards polling in lockstep would otherwise all
-// re-run the expensive query fan-out when an entry expires).
-func (c *responseCache) getOrCompute(key string, compute func() (any, error)) ([]byte, error) {
+// re-run the expensive query fan-out when an entry expires). compute gets a
+// detached context (detachedContext): its answer is every waiting caller's, so
+// the request that happened to start it must not cancel it.
+func (c *responseCache) getOrCompute(ctx context.Context, key string, compute func(ctx context.Context) (any, error)) ([]byte, error) {
 	if data, ok := c.get(key); ok {
 		return data, nil
 	}
@@ -121,7 +141,9 @@ func (c *responseCache) getOrCompute(key string, compute func() (any, error)) ([
 		if data, ok := c.get(key); ok {
 			return data, nil
 		}
-		val, err := compute()
+		sctx, cancel := detachedContext(ctx)
+		defer cancel()
+		val, err := compute(sctx)
 		if err != nil {
 			return nil, err
 		}
@@ -129,8 +151,10 @@ func (c *responseCache) getOrCompute(key string, compute func() (any, error)) ([
 		if err != nil {
 			return nil, fmt.Errorf("marshaling response: %w", err)
 		}
-		// A partial answer (some upstream queries failed) is served but not kept.
-		if u, ok := val.(interface{ uncacheable() bool }); !ok || !u.uncacheable() {
+		// A partial answer (some upstream queries failed, or the work ran out of time) is
+		// served but not kept.
+		u, ok := val.(interface{ uncacheable() bool })
+		if sctx.Err() == nil && (!ok || !u.uncacheable()) {
 			c.set(key, data)
 		}
 		return data, nil
@@ -143,15 +167,16 @@ func (c *responseCache) getOrCompute(key string, compute func() (any, error)) ([
 
 // writeCached serves the response for key from the cache (with an X-Cache: HIT
 // header), or computes, caches, and writes it. Concurrent misses for the same
-// key are coalesced by getOrCompute. errMsg is written on compute failure.
-func (a *App) writeCached(w http.ResponseWriter, key, errMsg string, compute func() (any, error)) {
+// key are coalesced by getOrCompute, which runs compute on a context detached
+// from ctx's cancellation. errMsg is written on compute failure.
+func (a *App) writeCached(ctx context.Context, w http.ResponseWriter, key, errMsg string, compute func(ctx context.Context) (any, error)) {
 	if cached, ok := a.respCache.get(key); ok {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Cache", "HIT")
 		_, _ = w.Write(cached)
 		return
 	}
-	data, err := a.respCache.getOrCompute(key, compute)
+	data, err := a.respCache.getOrCompute(ctx, key, compute)
 	if err != nil {
 		http.Error(w, errMsg, http.StatusInternalServerError)
 		return

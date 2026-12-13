@@ -112,7 +112,7 @@ func (a *App) handleServiceHandlers(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("handlers", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env)
-	a.writeCached(w, ck, "querying the service's jobs and handlers failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the service's jobs and handlers failed", func(ctx context.Context) (any, error) {
 		client := a.prom(ctx)
 		if client == nil {
 			return emptyHandlersResponse(from, to), nil

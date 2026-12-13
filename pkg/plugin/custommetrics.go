@@ -97,7 +97,7 @@ func (a *App) handleCustomMetrics(w http.ResponseWriter, req *http.Request) {
 	// respCache is a single-TTL cache currently set to 30s, so entries expire
 	// sooner than ideal. Acceptable for Phase 0 — revisit if discovery-query
 	// load shows up on Mimir.
-	a.writeCached(w, ck, "querying custom metrics failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying custom metrics failed", func(ctx context.Context) (any, error) {
 		return a.queryCustomMetrics(ctx, namespace, service, environment, to), nil
 	})
 }

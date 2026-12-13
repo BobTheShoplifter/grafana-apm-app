@@ -113,7 +113,7 @@ func (a *App) reportErrorTypes(ctx context.Context, api *tempoAPI, namespace, se
 	failed := false
 	parts := make([]tmPart, len(pieces))
 	probes := make([]bool, int(w.from.Sub(histFrom)/reportDay))
-	run := func(key string, to time.Time, fetch func() ([]tmSeries, error), done func([]tmSeries)) {
+	run := func(key string, to time.Time, fetch func(context.Context) ([]tmSeries, error), done func([]tmSeries)) {
 		defer wg.Done()
 		if err := sem.Acquire(ctx, 1); err != nil {
 			mu.Lock()
@@ -135,7 +135,7 @@ func (a *App) reportErrorTypes(ctx context.Context, api *tempoAPI, namespace, se
 	for i, p := range pieces {
 		wg.Add(1)
 		key := tempoMemoKey(api, "report-errors", errQuery, strconv.FormatInt(p[0].Unix(), 10), strconv.FormatInt(p[1].Unix(), 10))
-		go run(key, p[1], func() ([]tmSeries, error) {
+		go run(key, p[1], func(ctx context.Context) ([]tmSeries, error) {
 			return api.metricsRange(ctx, errQuery, p[0], p[1], reportErrorStep)
 		}, func(s []tmSeries) {
 			parts[i] = tmPart{series: s, fromMs: p[0].UnixMilli(), toMs: p[1].UnixMilli()}
@@ -145,7 +145,7 @@ func (a *App) reportErrorTypes(ctx context.Context, api *tempoAPI, namespace, se
 		wg.Add(1)
 		at := histFrom.Add(time.Duration(i) * reportDay)
 		key := tempoMemoKey(api, "report-probe", probeQuery, strconv.FormatInt(at.Unix(), 10))
-		go run(key, at.Add(reportProbe), func() ([]tmSeries, error) {
+		go run(key, at.Add(reportProbe), func(ctx context.Context) ([]tmSeries, error) {
 			return api.metricsInstant(ctx, probeQuery, at, at.Add(reportProbe))
 		}, func(s []tmSeries) {
 			probes[i] = anySpans(s)

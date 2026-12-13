@@ -555,7 +555,7 @@ func (a *App) handleProfileHotspots(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("profilehotspots", orgID, uid, roundedUnix(from), roundedUnix(to), namespace, service,
 		target.Version, target.Pod, opts.ProfileType, strconv.Itoa(opts.Limit))
-	a.writeCached(w, ck, "querying profiles failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying profiles failed", func(ctx context.Context) (any, error) {
 		qctx, cancel := context.WithTimeout(ctx, pyroAPITimeout)
 		defer cancel()
 		resp, err := profileHotspots(qctx, api, target, opts, from, to)

@@ -438,7 +438,8 @@ func mergeSeries(in []smSeries) []smSeries {
 
 // spanMetricsMemo shares answers between the handlers of one page load, which ask for the same
 // windows at once: a request waits for the same one already in flight, and an answer is kept
-// for spanMetricsMemoTTL. A failed answer is not kept.
+// for spanMetricsMemoTTL. A failed answer is not kept. The fetch runs detached from the request
+// that started it (detachedContext), so its cancellation reaches no other caller.
 type spanMetricsMemo struct {
 	mu      sync.Mutex
 	entries map[string]*spanMetricsMemoEntry
@@ -459,9 +460,9 @@ const (
 var spanMetricsAnswers = &spanMetricsMemo{entries: map[string]*spanMetricsMemoEntry{}}
 
 // do answers key from the memo, or runs fetch. An empty key is never shared.
-func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]queries.PromResult, error)) ([]queries.PromResult, error) {
+func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func(ctx context.Context) ([]queries.PromResult, error)) ([]queries.PromResult, error) {
 	if key == "" {
-		return fetch()
+		return fetch(ctx)
 	}
 	m.mu.Lock()
 	if e, ok := m.entries[key]; ok && time.Since(e.at) < spanMetricsMemoTTL {
@@ -485,7 +486,9 @@ func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]qu
 		m.entries[key] = e
 	}
 	m.mu.Unlock()
-	e.res, e.err = fetch()
+	fctx, cancel := detachedContext(ctx)
+	e.res, e.err = fetch(fctx)
+	cancel()
 	close(e.done)
 	if e.err != nil {
 		m.mu.Lock()
@@ -589,7 +592,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 			go run(b, daySplits(plan), func() (map[string][]smSeries, error) {
 				expr := b.rangeExpr(plan.step, plan.anchored)
 				key := shared("range", expr, plan.first.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String())
-				res, err := spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+				res, err := spanMetricsAnswers.do(ctx, key, func(ctx context.Context) ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 						return prom.RangeQuery(ctx, expr, plan.first, plan.last, plan.step)
 					})
@@ -604,7 +607,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 			wg.Add(1)
 			go run(b, 1, func() (map[string][]smSeries, error) {
 				expr := b.partsExpr(plan.parts, plan.anchored)
-				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func() ([]queries.PromResult, error) {
+				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func(ctx context.Context) ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 						return prom.InstantQuery(ctx, expr, plan.to)
 					})

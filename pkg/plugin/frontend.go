@@ -33,7 +33,7 @@ func (a *App) handleFrontendMetrics(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	data, err := a.respCache.getOrCompute(ck, func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		return a.queryFrontendMetrics(ctx, service, env, time.Now(), req.Header), nil
 	})
 	if err != nil {

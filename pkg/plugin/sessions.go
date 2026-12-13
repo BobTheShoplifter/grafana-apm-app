@@ -91,7 +91,7 @@ func (a *App) handleFrontendSessions(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("frontendsessions", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to), strings.ToLower(q))
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 
-	a.writeCached(w, ck, "querying frontend sessions failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying frontend sessions failed", func(ctx context.Context) (any, error) {
 		return a.queryFrontendSessions(ctx, dsClient, lokiUID, service, env, from, to, q), nil
 	})
 }

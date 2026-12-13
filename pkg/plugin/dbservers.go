@@ -158,7 +158,7 @@ func (a *App) handleDatabaseServers(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("dbservers", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, env)
 	headers := req.Header
-	a.writeCached(w, ck, "querying database servers failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying database servers failed", func(ctx context.Context) (any, error) {
 		return a.queryDatabaseServers(ctx, headers, tracesUID, namespace, service, env, from, to), nil
 	})
 }
@@ -172,7 +172,7 @@ func topQueriesCacheKey(orgID, namespace, service, tracesUID string, from, to ti
 // cachedTopQueries is /database/queries' answer, from the cache or computed (and cached).
 func (a *App) cachedTopQueries(ctx context.Context, headers http.Header, tracesUID, namespace, service string, from, to time.Time) TopQueriesResponse {
 	ck := topQueriesCacheKey(headers.Get("X-Grafana-Org-Id"), namespace, service, tracesUID, from, to)
-	data, err := a.respCache.getOrCompute(ck, func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		return a.topQueriesAnswer(ctx, headers, tracesUID, namespace, service, from, to), nil
 	})
 	var r TopQueriesResponse

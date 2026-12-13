@@ -31,7 +31,7 @@ func (a *App) handleConnectedServices(w http.ResponseWriter, req *http.Request) 
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("connected", orgID, roundedUnix(from), roundedUnix(to), service, filterEnv)
-	a.writeCached(w, ck, "querying connected services failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying connected services failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return ConnectedServicesResponse{

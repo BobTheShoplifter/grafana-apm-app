@@ -354,7 +354,7 @@ func (a *App) handleQueueDetail(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("queuedetail", orgID, roundedUnix(from), roundedUnix(to), env, tracesUID, key.String())
 	headers := req.Header
-	a.writeCached(w, ck, "querying the queue failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the queue failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "queue-detail", "queue", key.name)
 		var api *tempoAPI
 		if tracesUID != "" {
@@ -431,7 +431,7 @@ func (a *App) handleQueueTraces(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("queuetraces", orgID, roundedUnix(from), roundedUnix(to), env, tracesUID, key.String(), status, order.key())
 	headers := req.Header
-	a.writeCached(w, ck, "querying the queue's traces failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the queue's traces failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "queue-traces", "queue", key.name)
 		api := a.newTempoAPI(ctx, headers, tracesUID)
 		if api == nil {

@@ -365,7 +365,7 @@ func (a *App) CheckHealth(ctx context.Context, req *backend.CheckHealthRequest) 
 		ctx = withAuthContext(ctx, client)
 	}
 
-	caps := a.detectCapabilities(ctx, h, token)
+	caps, _ := a.detectCapabilities(ctx, h, token)
 
 	if !caps.SpanMetrics.Detected {
 		return &backend.CheckHealthResult{

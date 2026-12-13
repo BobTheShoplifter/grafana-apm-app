@@ -100,7 +100,7 @@ func (a *App) handleEndpointTraces(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("endpointtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, status, order.key())
 	headers := req.Header
-	a.writeCached(w, ck, "querying endpoint traces failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying endpoint traces failed", func(ctx context.Context) (any, error) {
 		return a.queryEndpointTraces(ctx, headers, tracesUID, namespace, service, name, kind, status, order, from, to), nil
 	})
 }

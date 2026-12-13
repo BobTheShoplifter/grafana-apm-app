@@ -116,7 +116,7 @@ func (a *App) hostStatements(ctx context.Context, api *tempoAPI, address, system
 		keep = dbHostStatementsKeep
 	}
 	key := strings.Join([]string{api.base, httpHeaders(ctx).Get("X-Grafana-Org-Id"), address, system, strconv.FormatInt(from.Unix(), 10), strconv.FormatInt(to.Unix(), 10)}, "|")
-	return dbHostStatementsMemo.do(ctx, key, keep, func() ([]hostStatement, error) {
+	return dbHostStatementsMemo.do(ctx, key, keep, func(ctx context.Context) ([]hostStatement, error) {
 		tq := a.otelCfg.TraceQL
 		by := []string{tq.ServiceName}
 		if tq.ServiceNamespace != "" {
@@ -644,7 +644,7 @@ func dbTiesCacheKey(orgID, env, tracesUID string, from, to time.Time) string {
 // Each call returns its own copy.
 func (a *App) dbTiesCached(ctx context.Context, headers http.Header, env, tracesUID string, from, to time.Time) DBTiesResponse {
 	var out DBTiesResponse
-	data, err := a.respCache.getOrCompute(dbTiesCacheKey(headers.Get("X-Grafana-Org-Id"), env, tracesUID, from, to), func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, dbTiesCacheKey(headers.Get("X-Grafana-Org-Id"), env, tracesUID, from, to), func(ctx context.Context) (any, error) {
 		return a.dbTiesAnswer(ctx, headers, env, tracesUID, from, to), nil
 	})
 	if err != nil || json.Unmarshal(data, &out) != nil {
@@ -672,7 +672,7 @@ func (a *App) handleDatabaseTies(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	tracesUID := sanitizeDatasourceUID(req.URL.Query().Get("tracesUid"))
 	headers := req.Header
-	a.writeCached(w, dbTiesCacheKey(headers.Get("X-Grafana-Org-Id"), env, tracesUID, from, to), "querying database ties failed", func() (any, error) {
+	a.writeCached(ctx, w, dbTiesCacheKey(headers.Get("X-Grafana-Org-Id"), env, tracesUID, from, to), "querying database ties failed", func(ctx context.Context) (any, error) {
 		return a.dbTiesAnswer(ctx, headers, env, tracesUID, from, to), nil
 	})
 }

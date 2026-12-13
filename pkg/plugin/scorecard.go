@@ -115,7 +115,7 @@ func (a *App) handleScorecard(w http.ResponseWriter, req *http.Request) {
 	if _, ok := cache.get(ck); ok {
 		w.Header().Set("X-Cache", "HIT")
 	}
-	data, err := cache.getOrCompute(ck, func() (any, error) {
+	data, err := cache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		return a.computeBaseScorecard(ctx, headers, namespace, service, env), nil
 	})
 	if err != nil {

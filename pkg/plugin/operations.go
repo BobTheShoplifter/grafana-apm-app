@@ -27,7 +27,7 @@ func (a *App) handleOperations(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("operations", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying operations failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying operations failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return []queries.OperationSummary{}, nil

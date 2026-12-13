@@ -379,7 +379,7 @@ func (a *App) weeklyReport(ctx context.Context, src changeSources, orgID string,
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		base, _ = weeklyReportAnswers.do(ctx, key, keep, func() (WeeklyReport, error) {
+		base, _ = weeklyReportAnswers.do(ctx, key, keep, func(ctx context.Context) (WeeklyReport, error) {
 			rep := a.weeklySpanReport(ctx, src.prom, src.caps, r, logger)
 			if len(rep.Incomplete) > 0 {
 				return rep, errReportIncomplete
@@ -395,7 +395,7 @@ func (a *App) weeklyReport(ctx context.Context, src changeSources, orgID string,
 			if src.tempo != nil {
 				ekey := tempoMemoKey(src.tempo, "weekly-report", r.namespace, r.service, r.win.period,
 					strconv.FormatInt(r.win.from.Unix(), 10), strconv.FormatInt(r.win.to.Unix(), 10))
-				res, _ = reportErrorAnswers.do(ctx, ekey, keep, func() (reportErrorResult, error) {
+				res, _ = reportErrorAnswers.do(ctx, ekey, keep, func(ctx context.Context) (reportErrorResult, error) {
 					out := a.reportErrorTypes(ctx, src.tempo, r.namespace, r.service, r.win, time.Now(), logger)
 					if out.info.Failed {
 						return out, errReportIncomplete

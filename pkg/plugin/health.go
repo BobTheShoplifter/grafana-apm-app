@@ -109,7 +109,7 @@ func (a *App) handleHealth(w http.ResponseWriter, req *http.Request) {
 		serverStr = "true"
 	}
 	ck := cacheKey("health", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment, serverStr)
-	a.writeCached(w, ck, "querying health failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying health failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return HealthSummary{DurationUnit: "ms"}, nil
