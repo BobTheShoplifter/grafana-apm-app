@@ -438,7 +438,8 @@ func mergeSeries(in []smSeries) []smSeries {
 
 // spanMetricsMemo shares answers between the handlers of one page load, which ask for the same
 // windows at once: a request waits for the same one already in flight, and an answer is kept
-// for spanMetricsMemoTTL. A failed answer is not kept.
+// for spanMetricsMemoTTL. A failed answer is not kept. The fetch runs detached from the request
+// that started it (detachedContext), so its cancellation reaches no other caller.
 type spanMetricsMemo struct {
 	mu      sync.Mutex
 	entries map[string]*spanMetricsMemoEntry
@@ -459,9 +460,9 @@ const (
 var spanMetricsAnswers = &spanMetricsMemo{entries: map[string]*spanMetricsMemoEntry{}}
 
 // do answers key from the memo, or runs fetch. An empty key is never shared.
-func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]queries.PromResult, error)) ([]queries.PromResult, error) {
+func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func(ctx context.Context) ([]queries.PromResult, error)) ([]queries.PromResult, error) {
 	if key == "" {
-		return fetch()
+		return fetch(ctx)
 	}
 	m.mu.Lock()
 	if e, ok := m.entries[key]; ok && time.Since(e.at) < spanMetricsMemoTTL {
@@ -485,7 +486,9 @@ func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]qu
 		m.entries[key] = e
 	}
 	m.mu.Unlock()
-	e.res, e.err = fetch()
+	fctx, cancel := detachedContext(ctx)
+	e.res, e.err = fetch(fctx)
+	cancel()
 	close(e.done)
 	if e.err != nil {
 		m.mu.Lock()
@@ -497,14 +500,20 @@ func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func() ([]qu
 	return e.res, e.err
 }
 
-// spanMetricsMemoKey names the metrics store and org a request's answers may be shared within;
-// "" (no sharing) when the client cannot say which store it is.
+// spanMetricsMemoKey names the metrics store, org and response cap a request's answers may be
+// shared within; "" (no sharing) when the client cannot say which store it is. The cap is part
+// of it: an answer too large for one client's cap fails there, and must not reach a client with
+// a larger one as that failure (nor the other way round).
 func spanMetricsMemoKey(ctx context.Context, prom promQuerier) string {
 	id, ok := prom.(interface{ Identity() string })
 	if !ok || id.Identity() == "" {
 		return ""
 	}
-	return id.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+	key := id.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+	if c, ok := prom.(interface{ MaxResponseBytes() int64 }); ok {
+		key += "|" + strconv.FormatInt(c.MaxResponseBytes(), 10)
+	}
+	return key
 }
 
 // spanMetricsRetryDelay is the first wait before asking again after the metrics store said its
@@ -589,7 +598,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 			go run(b, daySplits(plan), func() (map[string][]smSeries, error) {
 				expr := b.rangeExpr(plan.step, plan.anchored)
 				key := shared("range", expr, plan.first.Format(time.RFC3339), plan.last.Format(time.RFC3339), plan.step.String())
-				res, err := spanMetricsAnswers.do(ctx, key, func() ([]queries.PromResult, error) {
+				res, err := spanMetricsAnswers.do(ctx, key, func(ctx context.Context) ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 						return prom.RangeQuery(ctx, expr, plan.first, plan.last, plan.step)
 					})
@@ -604,7 +613,7 @@ func runSpanMetricQueries(ctx context.Context, prom promQuerier, qs []smQuery, w
 			wg.Add(1)
 			go run(b, 1, func() (map[string][]smSeries, error) {
 				expr := b.partsExpr(plan.parts, plan.anchored)
-				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func() ([]queries.PromResult, error) {
+				res, err := spanMetricsAnswers.do(ctx, shared("instant", expr, plan.to.Format(time.RFC3339)), func(ctx context.Context) ([]queries.PromResult, error) {
 					return querySpanMetrics(ctx, func() ([]queries.PromResult, error) {
 						return prom.InstantQuery(ctx, expr, plan.to)
 					})
@@ -1262,7 +1271,13 @@ func (a *App) spanMetricVersions(calls, latency []smSeries, plan smPlan, unit st
 		}
 		hists[name].add(s.labels[l.Le], v)
 	}
-	secs := float64(plan.to.UnixMilli()-coverage) / 1000
+	// The rate is over the part of the window the version label covers: all of it, unless the
+	// label started mid-window (partial). The first request is not where that part starts: a
+	// service quiet until the last hour of a day did not serve 24 times its rate.
+	secs := plan.coveredSeconds()
+	if partial {
+		secs = float64(plan.to.UnixMilli()-coverage) / 1000
+	}
 	if secs <= 0 {
 		secs = 1
 	}

@@ -127,6 +127,16 @@ func (c *PrometheusClient) WithMaxResponseBytes(n int64) *PrometheusClient {
 	return &clone
 }
 
+// MaxResponseBytes is the largest answer the client reads (0: defaultMaxBody). Answers shared
+// between clients must come from clients with the same cap: one fetched under a smaller cap may
+// have failed where a larger one would not.
+func (c *PrometheusClient) MaxResponseBytes() int64 {
+	if c.maxBody <= 0 {
+		return defaultMaxBody
+	}
+	return c.maxBody
+}
+
 // Identity names the store the client queries (its datasource), for sharing answers between
 // requests to the same one.
 func (c *PrometheusClient) Identity() string {

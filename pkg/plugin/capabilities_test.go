@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
 // fakeDatasourcesServer returns a test server that serves the given datasource
@@ -145,5 +149,88 @@ func TestDetectPyroscopeForwardsServiceToken(t *testing.T) {
 	}
 	if gotAuth != "Bearer svc-token-123" {
 		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer svc-token-123")
+	}
+}
+
+// promProbeServer answers `count(<metric>)` probes: the metrics in has exist, those in failing
+// get status, everything else is absent.
+func promProbeServer(t *testing.T, has map[string]bool, failing map[string]int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.FormValue("query")
+		for m, status := range failing {
+			if strings.Contains(q, m) {
+				http.Error(w, `{"status":"error","error":"busy"}`, status)
+				return
+			}
+		}
+		res := []queries.PromResult{}
+		for m := range has {
+			if q == "count("+m+")" {
+				res = append(res, queries.PromResult{Metric: map[string]string{}, Value: queries.NewPromValue(1, "5")})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector", Result: res}})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A reload while capabilities are probed must not leave "no span metrics" for every handler.
+func TestCapabilitiesDetectionIgnoresACancelledCaller(t *testing.T) {
+	srv := promProbeServer(t, map[string]bool{"traces_span_metrics_calls_total": true, "traces_span_metrics_duration_milliseconds_bucket": true}, nil)
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), promClient: queries.NewPrometheusClient(srv.URL, "")}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	caps := app.cachedOrDetectCapabilities(ctx)
+	if !caps.SpanMetrics.Detected || caps.SpanMetrics.DurationMetric == "" {
+		t.Errorf("detection saw the caller's cancellation: %+v", caps.SpanMetrics)
+	}
+	if kept, ok := app.freshCapabilities(); !ok || !kept.SpanMetrics.Detected {
+		t.Errorf("the detected capabilities are not kept: %v %+v", ok, kept.SpanMetrics)
+	}
+}
+
+// A metrics-store probe that errors (a full queue) did not tell: its answer is served but not
+// kept, or the duration metric would be missing for five minutes.
+func TestCapabilitiesWithAFailedProbeAreNotKept(t *testing.T) {
+	srv := promProbeServer(t,
+		map[string]bool{"traces_span_metrics_calls_total": true},
+		map[string]int{"traces_span_metrics_duration_milliseconds_bucket": http.StatusTooManyRequests})
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), promClient: queries.NewPrometheusClient(srv.URL, "")}
+	caps := app.cachedOrDetectCapabilities(context.Background())
+	if !caps.SpanMetrics.Detected {
+		t.Fatalf("span metrics not detected: %+v", caps.SpanMetrics)
+	}
+	if _, ok := app.freshCapabilities(); ok {
+		t.Error("capabilities with a failed probe were kept")
+	}
+}
+
+func TestDetectAnchoredTellsRefusalFromFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		want    bool
+		wantErr bool
+	}{
+		{http.StatusOK, true, false},
+		{http.StatusBadRequest, false, false},
+		{http.StatusUnprocessableEntity, false, false},
+		{http.StatusTooManyRequests, false, true},
+		{http.StatusServiceUnavailable, false, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.status != http.StatusOK {
+				http.Error(w, `{"status":"error"}`, tc.status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector"}})
+		}))
+		app := &App{otelCfg: otelconfig.Default(), promClient: queries.NewPrometheusClient(srv.URL, "")}
+		got, err := app.detectAnchored(context.Background(), "calls_total")
+		srv.Close()
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("HTTP %d: detectAnchored = %v, %v; want %v, error %v", tc.status, got, err, tc.want, tc.wantErr)
+		}
 	}
 }

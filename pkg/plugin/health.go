@@ -109,7 +109,7 @@ func (a *App) handleHealth(w http.ResponseWriter, req *http.Request) {
 		serverStr = "true"
 	}
 	ck := cacheKey("health", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment, serverStr)
-	a.writeCached(w, ck, "querying health failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying health failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return HealthSummary{DurationUnit: "ms"}, nil
@@ -160,7 +160,7 @@ func (a *App) queryHealth(
 		svcFilter = a.otelCfg.ServiceFilter(service, namespace)
 	}
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	// --- Aggregate health queries ---
@@ -198,23 +198,27 @@ func (a *App) queryHealth(
 
 	summary := HealthSummary{DurationUnit: durationUnit}
 
-	// Aggregate stats
+	// Aggregate stats. Error rates divide by the unrounded rates (the rounded ones are only
+	// for display).
+	var rawRate, rawPrevRate float64
 	if r := singleValue(resultMap["rate"]); r != nil {
+		rawRate = *r
 		summary.Rate = roundTo(*r, 3)
 	}
 	if r := singleValue(resultMap["error"]); r != nil {
-		summary.ErrorRate = calculateErrorRate(*r, summary.Rate)
+		summary.ErrorRate = calculateErrorRate(*r, rawRate)
 	}
 	if r := singleValue(resultMap["p95"]); r != nil && isValidMetricValue(*r) {
 		summary.P95Duration = roundTo(*r, 2)
 	}
 
 	if r := singleValue(resultMap["prevRate"]); r != nil {
+		rawPrevRate = *r
 		v := roundTo(*r, 3)
 		summary.PrevRate = &v
 	}
 	if r := singleValue(resultMap["prevError"]); r != nil && summary.PrevRate != nil {
-		v := calculateErrorRate(*r, *summary.PrevRate)
+		v := calculateErrorRate(*r, rawPrevRate)
 		summary.PrevErrorRate = &v
 	}
 	if r := singleValue(resultMap["prevP95"]); r != nil && isValidMetricValue(*r) {
@@ -227,7 +231,7 @@ func (a *App) queryHealth(
 
 	// Degraded dependencies (from service graph if available)
 	if caps.ServiceGraph.Detected {
-		summary.DegradedDeps = a.queryDegradedDeps(ctx, caps, service, environment, to, rangeStr, offsetStr, durationUnit, logger)
+		summary.DegradedDeps = a.queryDegradedDeps(ctx, caps, service, environment, to, rangeStr, offsetStr, logger)
 	}
 
 	// Causality analysis: correlate degraded ops with degraded deps.
@@ -342,15 +346,17 @@ func (a *App) queryDegradedDeps(
 	caps queries.Capabilities,
 	service, environment string,
 	at time.Time,
-	rangeStr, offsetStr, durationUnit string,
+	rangeStr, offsetStr string,
 	logger log.Logger,
 ) []DegradedDependency {
+	// Service-graph durations are always seconds, whatever unit the span metrics use.
+	const durationUnit = "s"
 	cfg := a.otelCfg
 	sgp := caps.ServiceGraph.Prefix
 	serverLabel := cfg.Labels.Server
 	envLabelFilter := ""
 	if environment != "" {
-		envLabelFilter = fmt.Sprintf(`, %s="%s"`, cfg.Labels.DeploymentEnv, environment)
+		envLabelFilter = ", " + envMatcher(cfg.Labels.DeploymentEnv, environment)
 	}
 
 	depRate := fmt.Sprintf(

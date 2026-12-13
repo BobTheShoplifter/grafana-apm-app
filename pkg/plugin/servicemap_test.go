@@ -1,8 +1,13 @@
 package plugin
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
 func TestExtractTopologyNodeName(t *testing.T) {
@@ -67,5 +72,63 @@ func TestComputeRangeStr(t *testing.T) {
 				t.Errorf("computeRangeStr(%v, %v) = %q, want %q", tc.from, tc.to, got, tc.expected)
 			}
 		})
+	}
+}
+
+// An edge has a rate series per connection type: A→B over HTTP and RabbitMQ carries both, and B
+// is a service, not infrastructure. The rate kept only the last series'.
+func TestServiceGraphEdgeSumsItsConnectionTypes(t *testing.T) {
+	cfg := otelconfig.Default()
+	l := cfg.Labels
+	v := func(s string) queries.PromValue { return queries.NewPromValue(1, s) }
+	series := func(ct string, val string) queries.PromResult {
+		return queries.PromResult{Metric: map[string]string{l.Client: "a", l.Server: "b", l.ConnectionType: ct}, Value: v(val)}
+	}
+	edges := parseSGEdgeResults(map[string][]queries.PromResult{
+		"outRate": {series("", "10"), series("messaging_system", "3")},
+		"outErr":  {series("", "1"), series("messaging_system", "0.5")},
+		// The same edge from the inbound query (b in scope too): counted once.
+		"inRate": {series("", "10"), series("messaging_system", "3")},
+		"inErr":  {series("", "1")},
+	}, cfg)
+	e := edges[sgEdgeKey{"a", "b"}]
+	if e == nil || e.rate != 13 || e.errorRate != 1.5 {
+		t.Fatalf("edge = %+v, want rate 13 and error rate 1.5", e)
+	}
+	if e.connType != "" {
+		t.Errorf("connType = %q: a server answering plain requests was taken for infrastructure", e.connType)
+	}
+
+	srv := mockPromServer(t, map[string][]queries.PromResult{
+		"request_total":        {series("messaging_system", "3"), series("", "10")},
+		"request_failed_total": {series("messaging_system", "0.5"), series("", "1")},
+	})
+	defer srv.Close()
+	app := newTestApp(t, srv.URL, defaultCaps())
+	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	to := time.Now()
+	for name, edges := range map[string]map[sgEdgeKey]*sgEdgeData{
+		"unscoped": app.queryServiceGraphEdges(ctx, to.Add(-time.Hour), to, "", ""),
+		"scoped":   app.queryServiceGraphEdges(ctx, to.Add(-time.Hour), to, "", "a"),
+	} {
+		e := edges[sgEdgeKey{"a", "b"}]
+		if e == nil || e.rate != 13 || e.connType != "" {
+			t.Errorf("%s: edge = %+v, want rate 13 over a plain connection", name, e)
+		}
+	}
+}
+
+// The namespace map is read over the edges' range: an instant lookup at `to` knew only the
+// services still sending then, so the edges of a service that stopped earlier in the window lost
+// their namespace.
+func TestServiceNamespaceMapCoversTheWindow(t *testing.T) {
+	srv, captured := queryCapturingPromServer(t, nil)
+	defer srv.Close()
+	app := newTestApp(t, srv.URL, defaultCaps())
+	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	to := time.Now()
+	app.buildServiceNamespaceMap(ctx, to.Add(-6*time.Hour), to, "")
+	if len(*captured) != 1 || !strings.Contains((*captured)[0], "last_over_time(") || !strings.Contains((*captured)[0], "[6h])") {
+		t.Errorf("namespace map query = %v, want a lookup over the 6h window", *captured)
 	}
 }

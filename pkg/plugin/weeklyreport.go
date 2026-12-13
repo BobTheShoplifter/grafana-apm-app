@@ -276,6 +276,19 @@ type reportRequest struct {
 	win                     reportWindow
 	latency, errorTypes     bool
 	target                  float64
+	// errorTypesAllEnvs: env narrows the span metrics, but the traces datasource the error types
+	// read is not the environment's own, so they cover every environment (see envTracesNote).
+	errorTypesAllEnvs bool
+}
+
+// envTracesNote says the new error types are not narrowed to the report's environment.
+const envTracesNote = "New error types cover every environment: the traces are not split by environment."
+
+// tracesOnlyFor says whether the traces datasource uid holds env's traces alone: the datasource
+// configured for that one environment. Traces carry no environment the queries could narrow to.
+func (a *App) tracesOnlyFor(env, uid string) bool {
+	ds, ok := a.settings.TracesDataSource.ByEnvironment[env]
+	return ok && ds.UID != "" && ds.UID == uid
 }
 
 // handleNamespaceWeeklyReport serves GET /namespaces/{namespace}/weekly-report.
@@ -336,6 +349,7 @@ func (a *App) serveWeeklyReport(w http.ResponseWriter, req *http.Request, namesp
 		if uid != "" {
 			src.tempo = a.newTempoAPI(ctx, req.Header, uid)
 		}
+		r.errorTypesAllEnvs = r.env != "" && !a.tracesOnlyFor(r.env, uid)
 	}
 	report := a.weeklyReport(ctx, src, req.Header.Get("X-Grafana-Org-Id"), r)
 	if markdown {
@@ -379,7 +393,7 @@ func (a *App) weeklyReport(ctx context.Context, src changeSources, orgID string,
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		base, _ = weeklyReportAnswers.do(ctx, key, keep, func() (WeeklyReport, error) {
+		base, _ = weeklyReportAnswers.do(ctx, key, keep, func(ctx context.Context) (WeeklyReport, error) {
 			rep := a.weeklySpanReport(ctx, src.prom, src.caps, r, logger)
 			if len(rep.Incomplete) > 0 {
 				return rep, errReportIncomplete
@@ -395,13 +409,17 @@ func (a *App) weeklyReport(ctx context.Context, src changeSources, orgID string,
 			if src.tempo != nil {
 				ekey := tempoMemoKey(src.tempo, "weekly-report", r.namespace, r.service, r.win.period,
 					strconv.FormatInt(r.win.from.Unix(), 10), strconv.FormatInt(r.win.to.Unix(), 10))
-				res, _ = reportErrorAnswers.do(ctx, ekey, keep, func() (reportErrorResult, error) {
+				res, _ = reportErrorAnswers.do(ctx, ekey, keep, func(ctx context.Context) (reportErrorResult, error) {
 					out := a.reportErrorTypes(ctx, src.tempo, r.namespace, r.service, r.win, time.Now(), logger)
 					if out.info.Failed {
 						return out, errReportIncomplete
 					}
 					return out, nil
 				})
+				// The kept answer is the datasource's, whatever the environment: noted on a copy.
+				if r.errorTypesAllEnvs {
+					res.info.Note = strings.TrimSpace(res.info.Note + " " + envTracesNote)
+				}
 			}
 			errs = &res
 		}()

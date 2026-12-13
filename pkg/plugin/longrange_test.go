@@ -1049,3 +1049,47 @@ func TestSpanMetricsAskAgainWhenTheQueueIsFull(t *testing.T) {
 		t.Errorf("%d requests, want the 8 and 5 asked again", n)
 	}
 }
+
+// Clients with different response caps must not share span-metric answers: the traffic shape's
+// 10 MB client shared the overview's memo, so its "too large" failure reached the overview.
+func TestSpanMetricsMemoKeySeparatesResponseCaps(t *testing.T) {
+	ctx := context.Background()
+	small := queries.NewPrometheusClient("http://metrics.example", "")
+	large := small.WithMaxResponseBytes(spanMetricsMaxResponse)
+	if spanMetricsMemoKey(ctx, small) == spanMetricsMemoKey(ctx, large) {
+		t.Error("clients with different caps share a memo key")
+	}
+	if spanMetricsMemoKey(ctx, large) != spanMetricsMemoKey(ctx, small.WithMaxResponseBytes(spanMetricsMaxResponse)) {
+		t.Error("clients with the same cap must share a memo key")
+	}
+}
+
+// The versions table's rate is over the window the version label covers, not from the first
+// request: a service that served 3600 requests in the last hour of a day served 1/24 req/s, as
+// the summary says, not 1 req/s.
+func TestSpanMetricVersionsRateCoversTheWindow(t *testing.T) {
+	a := testApp()
+	l := a.otelCfg.Labels
+	to := time.Unix(1797033600, 0) // a UTC midnight
+	plan := planSpanMetrics(to.Add(-24*time.Hour), to, true)
+	var pts []smPoint
+	for t0 := to.Add(-time.Hour); t0.Before(to); t0 = t0.Add(30 * time.Minute) {
+		pts = append(pts, smPoint{startMs: t0.UnixMilli(), endMs: t0.Add(30 * time.Minute).UnixMilli(), value: 1800})
+	}
+	calls := []smSeries{{labels: map[string]string{l.ServiceVersion: "v1", l.StatusCode: "STATUS_CODE_UNSET"}, points: pts}}
+	out, fromMs := a.spanMetricVersions(calls, nil, plan, "s")
+	if len(out) != 1 || fromMs != 0 {
+		t.Fatalf("versions = %+v from %d", out, fromMs)
+	}
+	if want := 3600 / plan.coveredSeconds(); math.Abs(out[0].Rate-want) > 1e-9 {
+		t.Errorf("rate = %v req/s, want %v (the window's)", out[0].Rate, want)
+	}
+
+	// The label starting mid-window: the rate covers the part it covers.
+	unlabelled := smSeries{labels: map[string]string{l.StatusCode: "STATUS_CODE_UNSET"},
+		points: []smPoint{{startMs: to.Add(-20 * time.Hour).UnixMilli(), endMs: to.Add(-20*time.Hour + 30*time.Minute).UnixMilli(), value: 10}}}
+	out, fromMs = a.spanMetricVersions(append(calls, unlabelled), nil, plan, "s")
+	if fromMs != to.Add(-time.Hour).UnixMilli() || len(out) != 1 || math.Abs(out[0].Rate-1) > 1e-9 {
+		t.Errorf("partial label: versions = %+v from %d, want 1 req/s from the label's start", out, fromMs)
+	}
+}

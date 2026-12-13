@@ -328,3 +328,27 @@ func TestNodeJSHeapLimitQuery(t *testing.T) {
 		t.Errorf("no heap limit query %q among %v", want, *seen)
 	}
 }
+
+// A JVM's heap is its memory pools together: averaging the pool series read about a third of
+// it. The pools are summed per pod, then averaged (used, committed) or maxed (max) across pods.
+func TestJVMHeapSumsThePoolsOfEachPod(t *testing.T) {
+	srv, captured := queryCapturingPromServer(t, nil)
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default()}
+	app.queryJVMRuntime(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `service_name="svc"`, time.Unix(200000, 0), log.DefaultLogger)
+	jvm := otelconfig.Default().Runtime.JVM
+	want := map[string]string{
+		jvm.MemoryUsed:      "avg by (area) (sum by (area, instance) (avg_over_time(" + jvm.MemoryUsed,
+		jvm.MemoryMax:       "max by (area) (sum by (area, instance) (max_over_time(" + jvm.MemoryMax,
+		jvm.MemoryCommitted: "avg by (area) (sum by (area, instance) (avg_over_time(" + jvm.MemoryCommitted,
+	}
+	for metric, prefix := range want {
+		found := false
+		for _, q := range *captured {
+			found = found || strings.HasPrefix(q, prefix)
+		}
+		if !found {
+			t.Errorf("no %s query starts with %q", metric, prefix)
+		}
+	}
+}

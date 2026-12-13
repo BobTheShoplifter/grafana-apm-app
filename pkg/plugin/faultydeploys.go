@@ -65,7 +65,7 @@ func (a *App) handleFaultyDeploys(w http.ResponseWriter, req *http.Request) {
 	}
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("faulty-deploys", orgID, roundedUnix(to), env)
-	a.writeCached(w, ck, "querying faulty deploys failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying faulty deploys failed", func(ctx context.Context) (any, error) {
 		client := a.prom(ctx)
 		if client == nil {
 			return FaultyDeploysResponse{Deploys: []FaultyDeploy{}, At: to.Unix()}, nil

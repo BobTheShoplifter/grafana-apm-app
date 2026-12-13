@@ -293,3 +293,56 @@ func TestQueryJobsAgainstFakeDatasource(t *testing.T) {
 		t.Errorf("nightly = %+v (lastRun %+v), want ok / 42s duration", e, e.LastRun)
 	}
 }
+
+// Failed pods do not fail a Job that still retries them (its backoff limit): it read "failed"
+// while the retry ran.
+func TestJobRetryingAfterAFailedPodIsRunning(t *testing.T) {
+	job := map[string]string{ksmLabelCluster: "dev", ksmLabelNamespace: "team-a", ksmLabelJobName: "migrate"}
+	base := func() map[string][]queries.PromResult {
+		return map[string][]queries.PromResult{
+			"jobOwner":  {pv(job, "1")},
+			"jobFailed": {pvReason(job, "BackoffLimitExceeded")},
+			"jobStart":  {pv(job, "1000")},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		add  map[string][]queries.PromResult
+		want string
+	}{
+		{"a retry pod is running", map[string][]queries.PromResult{"jobActive": {pv(job, "1")}}, "running"},
+		{"between retries, the Job not failed", map[string][]queries.PromResult{"jobFailedCondition": {pv(job, "0")}}, "running"},
+		{"the Job failed", map[string][]queries.PromResult{"jobFailedCondition": {pv(job, "1")}}, "failed"},
+		{"without the condition series", nil, "failed"},
+	} {
+		rm := base()
+		for k, v := range tc.add {
+			rm[k] = v
+		}
+		e := findJob(aggregateJobs(rm).Jobs, "migrate")
+		if e == nil || e.LastRun == nil || e.LastRun.Outcome != tc.want {
+			t.Errorf("%s: job = %+v, want outcome %s", tc.name, e, tc.want)
+			continue
+		}
+		if (e.Status == "failing") != (tc.want == "failed") {
+			t.Errorf("%s: status %s for outcome %s", tc.name, e.Status, tc.want)
+		}
+	}
+}
+
+func TestKSMScopeJoinsMatchers(t *testing.T) {
+	for _, tc := range []struct {
+		ns    string
+		extra []string
+		want  string
+	}{
+		{"", nil, ""},
+		{"team-a", nil, `{namespace="team-a"}`},
+		{"", []string{`condition="true"`}, `{condition="true"}`},
+		{"team-a", []string{`condition="true"`}, `{namespace="team-a", condition="true"}`},
+	} {
+		if got := ksmScope(tc.ns, tc.extra...); got != tc.want {
+			t.Errorf("ksmScope(%q, %v) = %q, want %q", tc.ns, tc.extra, got, tc.want)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -295,6 +296,36 @@ func TestRoundSignificant(t *testing.T) {
 	for in, want := range cases {
 		if got := roundSignificant(in, 4); math.Abs(got-want) > 1e-12*math.Max(1, math.Abs(want)) {
 			t.Errorf("roundSignificant(%v) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// Runtime and custom metrics are discovered over the window: discovered at `to` only, a service
+// scaled to 0 showed an empty Runtime tab for the time it ran.
+func TestRuntimeAndCustomMetricsAreDiscoveredOverTheWindow(t *testing.T) {
+	to := time.Now()
+	from := to.Add(-6 * time.Hour)
+	tr := "?from=" + strconv.FormatInt(from.Unix(), 10) + "&to=" + strconv.FormatInt(to.Unix(), 10)
+	for _, tc := range []struct {
+		name, path, discovery string
+		call                  func(*App, http.ResponseWriter, *http.Request)
+	}{
+		{"runtime timeline", "runtime/timeline", "count by (__name__) (last_over_time(", (*App).handleRuntimeTimeline},
+		{"custom metrics", "custom-metrics", "group by (__name__) (last_over_time(", (*App).handleCustomMetrics},
+	} {
+		srv, captured := queryCapturingPromServer(t, nil)
+		app := newTestApp(t, srv.URL, defaultCaps())
+		req := httptest.NewRequest(http.MethodGet, "/services/team/svc/"+tc.path+tr, nil)
+		req.SetPathValue("namespace", "team")
+		req.SetPathValue("service", "svc")
+		tc.call(app, httptest.NewRecorder(), req)
+		srv.Close()
+		found := false
+		for _, q := range *captured {
+			found = found || (strings.HasPrefix(q, tc.discovery) && strings.Contains(q, "[21600s]"))
+		}
+		if !found {
+			t.Errorf("%s: no discovery over the 6h window in %v", tc.name, *captured)
 		}
 	}
 }

@@ -165,7 +165,7 @@ func TestDetectTraceDimensionsAllFail(t *testing.T) {
 	app := &App{otelCfg: otelconfig.Default(), grafanaURL: srv.URL}
 	tc := newTempoQueryClient(srv.URL, "", http.Header{})
 
-	dims, ok := app.detectTraceDimensions(context.Background(), tc, "uid", "svc", time.Unix(0, 0), time.Unix(3600, 0))
+	dims, ok, _ := app.detectTraceDimensions(context.Background(), tc, "uid", "", "svc", time.Unix(0, 0), time.Unix(3600, 0))
 	if ok {
 		t.Errorf("tempoOK = true, want false when every probe errors")
 	}
@@ -222,7 +222,7 @@ func TestSpanMetricsBreakdownFallback(t *testing.T) {
 	caps.SpanMetrics.DurationMetric = "traces_spanmetrics_duration_milliseconds_bucket"
 	caps.SpanMetrics.DurationUnit = "ms"
 
-	dims, rows := app.spanMetricsBreakdown(context.Background(), caps, "", "my-svc", "db.system", time.Unix(1000, 0))
+	dims, rows, _ := app.spanMetricsBreakdown(context.Background(), caps, "", "my-svc", "db.system", time.Unix(1000, 0))
 
 	if got := strings.Join(dims, ","); got != "name,db.system" {
 		t.Errorf("dims = %q, want name,db.system", got)
@@ -317,7 +317,7 @@ func TestDetectTraceDimensionsProbesNarrowWindow(t *testing.T) {
 	app := &App{otelCfg: otelconfig.Default(), grafanaURL: srv.URL}
 	tc := newTempoQueryClient(srv.URL, "", http.Header{})
 	// 24h requested range — probes must still be ~15m.
-	app.detectTraceDimensions(context.Background(), tc, "tempo-uid", "my-svc", time.Unix(100000, 0), time.Unix(100000+86400, 0))
+	app.detectTraceDimensions(context.Background(), tc, "tempo-uid", "", "my-svc", time.Unix(100000, 0), time.Unix(100000+86400, 0))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -328,5 +328,108 @@ func TestDetectTraceDimensionsProbesNarrowWindow(t *testing.T) {
 		if s > 16*60*1000 {
 			t.Errorf("probe window %dms exceeds the 15m cap", s)
 		}
+	}
+}
+
+// A probe that fails (here: the request was cancelled by a reload) is not an answer: "Tempo
+// down" must not be kept for every caller for the cache's TTL.
+func TestTraceDimensionCapsDoesNotKeepFailedProbes(t *testing.T) {
+	resetTraceDimsCache()
+	srv := mockTempoServer(t)
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL}
+	tc := newTempoQueryClient(srv.URL, "", http.Header{})
+	to := time.Now()
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := app.traceDimensionCaps(cctx, tc, "tempo", "", "svc", to.Add(-time.Hour), to); ok {
+		t.Fatal("a cancelled probe should not reach Tempo")
+	}
+	if _, ok := app.traceDimensionCaps(context.Background(), tc, "tempo", "", "svc", to.Add(-time.Hour), to); !ok {
+		t.Error("the failed probe's 'Tempo down' was kept")
+	}
+}
+
+// Without the rate query's answer the TraceQL rows would read 0 req/s and 0% errors: the
+// breakdown falls back to span metrics instead.
+func TestTraceBreakdownFailedRateQueryFallsBack(t *testing.T) {
+	resetTraceDimsCache()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Queries []struct {
+				Query string `json:"query"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(req.Queries[0].Query, ", status)") {
+			http.Error(w, "timeout", http.StatusGatewayTimeout)
+			return
+		}
+		writeTempoFrames(w, []tempoFake{{map[string]string{"name": "GET /a", "p": "0.95"}, []float64{0.05}}})
+	}))
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL,
+		settings: queries.PluginSettings{TracesDataSource: queries.EnvAwareDataSource{UID: "tempo"}}}
+	to := time.Now()
+	resp := app.queryTraceBreakdown(context.Background(), http.Header{}, "tempo", "team-a", "api", "name", to.Add(-time.Hour), to)
+	if resp.Mode == "traceql" {
+		t.Errorf("a failed rate query was served as TraceQL rows: %+v", resp.Rows)
+	}
+}
+
+func TestTraceBreakdownWithAFailedQuantileIsNotCached(t *testing.T) {
+	if !(TraceBreakdownResponse{Incomplete: []string{"p99"}}).uncacheable() {
+		t.Error("an answer with a failed query must not be cached")
+	}
+	if (TraceBreakdownResponse{Mode: "traceql"}).uncacheable() {
+		t.Error("a full answer must be cached")
+	}
+}
+
+// Same-name services in two namespaces were summed: the breakdown's queries carried the
+// service name only, and the dimension cache was keyed without the namespace.
+func TestTraceBreakdownScopesToTheNamespace(t *testing.T) {
+	resetTraceDimsCache()
+	var mu sync.Mutex
+	var qs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Queries []struct {
+				Query string `json:"query"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		qs = append(qs, req.Queries[0].Query)
+		mu.Unlock()
+		writeTempoFrames(w, []tempoFake{{map[string]string{"name": "GET /a", "status": "ok"}, []float64{1}}})
+	}))
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL,
+		settings: queries.PluginSettings{TracesDataSource: queries.EnvAwareDataSource{UID: "tempo"}}}
+	to := time.Now()
+	resp := app.queryTraceBreakdown(context.Background(), http.Header{}, "tempo", "team-a", "api", "name", to.Add(-time.Hour), to)
+	if resp.Mode != "traceql" {
+		t.Fatalf("mode = %s", resp.Mode)
+	}
+	mu.Lock()
+	n := len(qs)
+	for _, q := range qs {
+		if !strings.Contains(q, `resource.service.namespace="team-a"`) {
+			t.Errorf("query without the namespace: %s", q)
+		}
+	}
+	mu.Unlock()
+
+	// The other namespace's service of the same name gets its own probe.
+	app.queryTraceBreakdown(context.Background(), http.Header{}, "tempo", "team-b", "api", "name", to.Add(-time.Hour), to)
+	mu.Lock()
+	defer mu.Unlock()
+	probedB := false
+	for _, q := range qs[n:] {
+		probedB = probedB || (strings.Contains(q, "rate() by (span.http.route)") && strings.Contains(q, `"team-b"`))
+	}
+	if !probedB {
+		t.Error("the dimensions probed for team-a were reused for team-b")
 	}
 }

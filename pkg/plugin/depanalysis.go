@@ -119,7 +119,7 @@ func (a *App) handleDependencyAnalysis(w http.ResponseWriter, req *http.Request)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("depanalysis", orgID, roundedUnix(from), roundedUnix(to), name, tracesUID)
 	headers := req.Header
-	a.writeCached(w, ck, "querying dependency analysis failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying dependency analysis failed", func(ctx context.Context) (any, error) {
 		return a.queryDependencyAnalysis(ctx, headers, tracesUID, name, from, to), nil
 	})
 }
@@ -342,7 +342,7 @@ func (a *App) handleDependencyTraces(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("deptraces", orgID, roundedUnix(from), roundedUnix(to), name, tracesUID, status)
 	headers := req.Header
-	a.writeCached(w, ck, "querying dependency traces failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying dependency traces failed", func(ctx context.Context) (any, error) {
 		return a.queryDependencyTraces(ctx, headers, tracesUID, name, status, from, to), nil
 	})
 }

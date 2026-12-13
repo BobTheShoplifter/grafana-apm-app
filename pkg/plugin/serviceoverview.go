@@ -35,7 +35,7 @@ func (a *App) handleServiceOverview(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("serviceoverview", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, env)
 	headers := req.Header
-	a.writeCached(w, ck, "querying service overview failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying service overview failed", func(ctx context.Context) (any, error) {
 		return a.queryServiceOverview(ctx, headers, tracesUID, detailTarget{namespace: namespace, service: service, env: env}, from, to), nil
 	})
 }
@@ -73,7 +73,7 @@ func (a *App) handleServiceOverviewTraces(w http.ResponseWriter, req *http.Reque
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("serviceoverviewtraces", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, status, order.key())
 	headers := req.Header
-	a.writeCached(w, ck, "querying service traces failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying service traces failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "service-overview-traces", "service", service)
 		api := a.newTempoAPI(ctx, headers, tracesUID)
 		if api == nil {

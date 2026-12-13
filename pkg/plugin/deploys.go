@@ -62,7 +62,7 @@ func (a *App) handleDeploys(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("deploys", orgID, roundedUnix(from), roundedUnix(to), namespace, service)
-	a.writeCached(w, ck, "querying deploys failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying deploys failed", func(ctx context.Context) (any, error) {
 		return a.deployMarkers(ctx, a.prom(ctx), namespace, service, from, to), nil
 	})
 }

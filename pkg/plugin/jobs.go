@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
@@ -28,6 +29,11 @@ import (
 //	kube_job_status_failed{job_name, reason, ...}          value = failed pods
 //	kube_job_status_start_time{job_name, ...}              value = unix seconds
 //	kube_job_status_completion_time{job_name, ...}         value = unix seconds
+//	kube_job_status_active{job_name, ...}                  value = running pods (optional)
+//	kube_job_failed{job_name, condition="true", ...}       value = 1 when the Job failed (optional)
+//
+// Failed pods alone do not fail a Job: it retries them up to its backoff limit. With the two
+// optional families a Job with failed pods still retrying reads "running"; without them, failed.
 //
 // When none of these are present the endpoint returns {available:false} and the
 // UI degrades to an explanatory empty state (capability gating).
@@ -107,18 +113,23 @@ func (a *App) handleJobs(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("jobs", orgID, roundedUnix(to), namespace)
-	a.writeCached(w, ck, "querying jobs failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying jobs failed", func(ctx context.Context) (any, error) {
 		return a.queryJobs(ctx, namespace, to), nil
 	})
 }
 
 // ksmScope builds a KSM namespace label matcher, e.g. `{namespace="team-a"}`,
-// or an empty string when no namespace filter is applied.
-func ksmScope(namespace string) string {
-	if namespace == "" {
+// plus any extra matchers, or an empty string when there are none.
+func ksmScope(namespace string, extra ...string) string {
+	var ms []string
+	if namespace != "" {
+		ms = append(ms, fmt.Sprintf(`%s="%s"`, ksmLabelNamespace, namespace))
+	}
+	ms = append(ms, extra...)
+	if len(ms) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(`{%s="%s"}`, ksmLabelNamespace, namespace)
+	return "{" + strings.Join(ms, ", ") + "}"
 }
 
 func (a *App) queryJobs(ctx context.Context, namespace string, at time.Time) JobsResponse {
@@ -134,6 +145,8 @@ func (a *App) queryJobs(ctx context.Context, namespace string, at time.Time) Job
 		{"jobFailed", "kube_job_status_failed" + scope},
 		{"jobStart", "kube_job_status_start_time" + scope},
 		{"jobCompletion", "kube_job_status_completion_time" + scope},
+		{"jobActive", "kube_job_status_active" + scope},
+		{"jobFailedCondition", "kube_job_failed" + ksmScope(namespace, `condition="true"`)},
 	}, logger)
 
 	return aggregateJobs(resultMap)
@@ -148,17 +161,33 @@ type jobRec struct {
 	ownerName    string
 	succeeded    float64
 	failed       float64
+	active       float64
 	reason       string
 	startMs      int64
 	completionMs int64
+	// hasFailedCondition: kube_job_failed{condition="true"} has a series for the job;
+	// failedCondition: the Job failed (its backoff limit or deadline was reached).
+	hasFailedCondition bool
+	failedCondition    bool
 }
 
 // outcome classifies a job from its status counters. Success takes precedence
 // over failure: a job with failed pods that ultimately completed succeeded.
+// Failed pods do not fail a Job that still retries them: a running pod, or (when
+// the Job's Failed condition is known) the condition not set, reads running.
 func (r *jobRec) outcome() string {
 	switch {
 	case r.succeeded >= 1:
 		return "succeeded"
+	case r.active >= 1:
+		return "running"
+	case r.hasFailedCondition && r.failedCondition:
+		return "failed"
+	case r.hasFailedCondition:
+		if r.startMs > 0 && r.completionMs == 0 {
+			return "running"
+		}
+		return "unknown"
 	case r.failed >= 1:
 		return "failed"
 	case r.startMs > 0 && r.completionMs == 0:
@@ -231,6 +260,16 @@ func aggregateJobs(resultMap map[string][]queries.PromResult) JobsResponse {
 	}
 	for _, r := range resultMap["jobStart"] {
 		getJob(r).startMs = int64(r.Value.Float()) * 1000
+	}
+	for _, r := range resultMap["jobActive"] {
+		if v := r.Value.Float(); v > getJob(r).active {
+			getJob(r).active = v
+		}
+	}
+	for _, r := range resultMap["jobFailedCondition"] {
+		jr := getJob(r)
+		jr.hasFailedCondition = true
+		jr.failedCondition = jr.failedCondition || r.Value.Float() >= 1
 	}
 	for _, r := range resultMap["jobCompletion"] {
 		getJob(r).completionMs = int64(r.Value.Float()) * 1000

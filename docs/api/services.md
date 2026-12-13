@@ -16,7 +16,8 @@ Contents:
 - [Other experimental endpoints](#other-experimental-endpoints)
 
 > **Point-in-time endpoints.** `operations`, `endpoints`, `runtime` (and `jobs`)
-> evaluate an *instant* query at `to`. When querying historical mock/backfill
+> evaluate an *instant* query at `to` (`operations` and `endpoints` over the
+> window `[from, to]`, clamped to 5m..24h). When querying historical mock/backfill
 > data, set `to` inside the data window or you will get empty results.
 
 ---
@@ -36,7 +37,7 @@ The service inventory with RED summaries and optional time series. Returns a
 | `environment` | `parseEnvironment` | Filter to environment(s). |
 | `services` | CSV of `ns/svc`, each half `MustSanitizeLabel` | Restrict to specific services. |
 | `from` / `to` | epoch seconds, standard defaults | Range. |
-| `step` | seconds, default 60, clamped up to keep ≤~50 points/series | Series resolution. |
+| `step` | seconds, default 60, clamped up to keep ≤~50 points/series | Series resolution; each point covers its step (at least 5 minutes). |
 | `withSeries` | `false` disables; anything else = true | Include `rateSeries`/`errorSeries`/`durationSeries`. |
 
 Cached 30 s. `503 metrics datasource not configured` when no metrics datasource
@@ -135,7 +136,7 @@ curl -s ".../services/teamsykmelding/syk-dig-backend/health?from=1783176000&to=1
 
 Per-span-name RED metrics. Returns a **JSON array** of `OperationSummary`.
 Params: `namespace`, `service` (path), `environment`, `from`, `to`. Instant query
-at `to`. Cached 30 s.
+at `to` over the window (rate range `[from, to]`, clamped to 5m..24h). Cached 30 s.
 
 **OperationSummary**: `spanName`, `spanKind` (formatted), `spanKindRaw` (raw
 label), `rate`, `errorRate`, `p50Duration`, `p95Duration`, `p99Duration`,
@@ -173,6 +174,10 @@ HTTP or gRPC; `grpc` the gRPC methods the service calls.
 `messagingKind` (`Consumer`/`Producer`), and for inbound endpoints `protocol`:
 `http` when the span name starts with an HTTP method, `grpc` when the spans
 carry `rpc_service`, absent when neither tells.
+
+`incomplete` (optional) names the groups some of whose queries the metrics store
+did not answer: their numbers may read 0 but are unknown, and the answer is not
+cached.
 
 ```bash
 curl -s ".../services/teamsykmelding/syk-dig-backend/endpoints?from=1783176000&to=1783180000"
@@ -308,7 +313,7 @@ most important regression first; `state` is `regressed`, `new`, `improved`,
 | --- | --- | --- |
 | `period` | `week` | `week`, or `24h`: the last 24 hours against the same hours a week earlier. |
 | `week` | yesterday | The week's last day, `YYYY-MM-DD` (UTC). A later day reads as yesterday. |
-| `environment` | all | One or more comma-separated environments. |
+| `environment` | all | One or more comma-separated environments. The new error types follow it only through the environment's own traces datasource; read from a shared one, they cover every environment and the report says so. |
 | `slo` | `0.999` | `0.99`, `0.995`, `0.999` or `0.9999`: the target the error budgets are read against. |
 | `latency` | | `skip` leaves out the latency buckets: no p95, p99 or latency flags. |
 | `errors` | | `include` adds the error types new this period. |
@@ -356,9 +361,9 @@ as unstable and consult the Go source (`pkg/plugin/`) for field-level detail.
 | Endpoint | Response (top level) | Notes |
 | --- | --- | --- |
 | `GET /services/{namespace}/{service}/dependencies` | `{ dependencies: [DependencySummary] }` | Downstream deps of a service (name, type, RED, `impact`). |
-| `GET /services/{namespace}/{service}/connected` | `{ inbound: [ConnectedService], outbound: [ConnectedService] }` | Peer connections in/out. |
+| `GET /services/{namespace}/{service}/connected` | `{ inbound: [ConnectedService], outbound: [ConnectedService], incomplete? }` | Peer connections in/out. `incomplete` names the queries that did not answer (such an answer is not cached). |
 | `GET /services/{namespace}/{service}/graphql` | `{ detected, framework, operations, fetchers }` | GraphQL/DGS per-operation metrics; `{ "detected": false }` when none. |
-| `GET /services/{namespace}/{service}/custom-metrics` | `{ metrics: [CustomMetric], truncated }` | App-defined metric families (capped at 50). |
+| `GET /services/{namespace}/{service}/custom-metrics` | `{ metrics: [CustomMetric], truncated }` | App-defined metric families (capped at 50), and their series, seen in the window `[from, to]`. |
 | `GET /dependencies` | `{ dependencies: [DependencySummary] }` | Fleet-wide dependency rollup. |
 | `GET /dependencies/{name}` | `{ dependency, upstreams, operations }` | One external dependency and its callers. Not cached. |
 | `GET /namespaces/{namespace}/dependencies` | `{ dependencies: [NamespaceDependency] }` | Dependencies for a namespace. |

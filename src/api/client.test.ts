@@ -103,6 +103,16 @@ describe('getOperations', () => {
     expect(url.pathname).toContain('svc%20with%20spaces');
     expect(url.pathname).toContain('/operations');
   });
+
+  it('sends the environment filter when provided', async () => {
+    await getOperations('ns', 'svc', 60000, 120000, 'prod,dev');
+    expect(lastURL().searchParams.get('environment')).toBe('prod,dev');
+  });
+
+  it('omits the environment when not provided', async () => {
+    await getOperations('ns', 'svc', 60000, 120000);
+    expect(lastURL().searchParams.has('environment')).toBe(false);
+  });
 });
 
 describe('getServiceMap', () => {

@@ -97,8 +97,8 @@ func (a *App) handleCustomMetrics(w http.ResponseWriter, req *http.Request) {
 	// respCache is a single-TTL cache currently set to 30s, so entries expire
 	// sooner than ideal. Acceptable for Phase 0 — revisit if discovery-query
 	// load shows up on Mimir.
-	a.writeCached(w, ck, "querying custom metrics failed", func() (any, error) {
-		return a.queryCustomMetrics(ctx, namespace, service, environment, to), nil
+	a.writeCached(ctx, w, ck, "querying custom metrics failed", func(ctx context.Context) (any, error) {
+		return a.queryCustomMetrics(ctx, namespace, service, environment, from, to), nil
 	})
 }
 
@@ -106,7 +106,10 @@ func (a *App) handleCustomMetrics(w http.ResponseWriter, req *http.Request) {
 // image of runtime.go's allowlist discovery), collapses classic-histogram
 // series (_bucket/_sum/_count) into their base family, then fans out bounded
 // metadata + series-count queries per family.
-func (a *App) queryCustomMetrics(ctx context.Context, namespace, service, environment string, at time.Time) CustomMetricsResponse {
+//
+// Discovery and the series counts cover the window [from, to], not the instant at `to`: a
+// service scaled to 0 still lists the metrics it sent in the window.
+func (a *App) queryCustomMetrics(ctx context.Context, namespace, service, environment string, from, to time.Time) CustomMetricsResponse {
 	logger := log.DefaultLogger.With("handler", "custom-metrics")
 	resp := CustomMetricsResponse{Metrics: []CustomMetric{}}
 
@@ -117,14 +120,15 @@ func (a *App) queryCustomMetrics(ctx context.Context, namespace, service, enviro
 
 	svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
+	window := to.Sub(from)
 	discoveryQuery := fmt.Sprintf(
-		`group by (__name__) ({%s, __name__!~"%s"})`,
-		svcFilter, a.otelCfg.CustomMetrics.Denylist,
+		`group by (__name__) (%s)`,
+		lookedBack(fmt.Sprintf(`{%s, __name__!~"%s"}`, svcFilter, a.otelCfg.CustomMetrics.Denylist), window),
 	)
-	results, err := client.InstantQuery(ctx, discoveryQuery, at)
+	results, err := client.InstantQuery(ctx, discoveryQuery, to)
 	if err != nil {
 		logger.Warn("custom metrics discovery query failed", "error", err)
 		return resp
@@ -156,7 +160,7 @@ func (a *App) queryCustomMetrics(ctx context.Context, namespace, service, enviro
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			defer wg.Done()
-			metrics[i] = a.enrichCustomMetric(ctx, client, fam, svcFilter, at, logger)
+			metrics[i] = a.enrichCustomMetric(ctx, client, fam, svcFilter, to, window, logger)
 		}(i, fam)
 	}
 	wg.Wait()
@@ -250,7 +254,7 @@ func collapseFamilies(names map[string]bool) []metricFamily {
 // metadata for it (metadata ingestion may be disabled or inconsistent).
 func (a *App) enrichCustomMetric(
 	ctx context.Context, client *queries.PrometheusClient,
-	fam metricFamily, svcFilter string, at time.Time, logger log.Logger,
+	fam metricFamily, svcFilter string, at time.Time, window time.Duration, logger log.Logger,
 ) CustomMetric {
 	m := CustomMetric{Name: fam.name}
 
@@ -270,7 +274,7 @@ func (a *App) enrichCustomMetric(
 	}()
 	go func() {
 		defer wg.Done()
-		countQuery := fmt.Sprintf(`count({__name__="%s", %s})`, fam.seriesName, svcFilter)
+		countQuery := fmt.Sprintf(`count(%s)`, lookedBack(fmt.Sprintf(`{__name__="%s", %s}`, fam.seriesName, svcFilter), window))
 		var err error
 		countRes, err = client.InstantQuery(ctx, countQuery, at)
 		if err != nil {

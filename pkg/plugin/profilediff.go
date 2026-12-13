@@ -505,7 +505,7 @@ func (a *App) handleProfileDiff(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("profilediff", orgID, uid, namespace, service, version, previous,
 		strconv.FormatInt(atSec, 10), strconv.FormatInt(int64(window.Seconds()), 10), in.profileType)
-	a.writeCached(w, ck, "comparing the profiles failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "comparing the profiles failed", func(ctx context.Context) (any, error) {
 		qctx, cancel := context.WithTimeout(ctx, pyroAPITimeout)
 		defer cancel()
 		resp, err := profileDiff(qctx, api, in)

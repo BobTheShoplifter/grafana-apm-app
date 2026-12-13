@@ -128,11 +128,18 @@ export async function getOperations(
   namespace: string,
   service: string,
   from: number,
-  to: number
+  to: number,
+  environment?: string
 ): Promise<OperationSummary[]> {
+  const params: Record<string, string> = {
+    ...timeParams(from, to),
+  };
+  if (environment) {
+    params.environment = environment;
+  }
   return fetchResource<OperationSummary[]>(
     `/services/${nsParam(namespace)}/${encodeURIComponent(service)}/operations`,
-    timeParams(from, to)
+    params
   );
 }
 

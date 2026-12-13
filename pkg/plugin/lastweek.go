@@ -95,7 +95,7 @@ func (a *App) handleLastWeek(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("lastweek", orgID, strconv.FormatInt(from.Unix(), 10), strconv.FormatInt(to.Unix(), 10), step.String(),
 		namespace, service, t.endpoint, t.kind, t.env)
-	a.writeCached(w, ck, "querying last week failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying last week failed", func(ctx context.Context) (any, error) {
 		logger := log.DefaultLogger.With("handler", "last-week", "service", service)
 		caps := a.cachedOrDetectCapabilities(ctx)
 		var prom promQuerier

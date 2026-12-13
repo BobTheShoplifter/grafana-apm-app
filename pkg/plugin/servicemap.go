@@ -114,7 +114,7 @@ func (a *App) handleClusteredServiceMap(w http.ResponseWriter, req *http.Request
 	// singleflighted against stampedes), mirroring handleGlobalDependencies.
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("servicemap-clustered", orgID, roundedUnix(from), roundedUnix(to), filterEnv)
-	a.writeCached(w, ck, "querying clustered service map failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying clustered service map failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.ServiceGraph.Detected {
 			return ServiceMapResponse{Nodes: []ServiceMapNode{}, Edges: []ServiceMapEdge{}}, nil
@@ -127,7 +127,7 @@ func (a *App) handleClusteredServiceMap(w http.ResponseWriter, req *http.Request
 // fetches all service-graph edges once (unscoped) plus the service→namespace
 // map, then folds edges into namespace nodes + cross-namespace edges.
 func (a *App) queryClusteredServiceMap(ctx context.Context, from, to time.Time, filterEnv string) ServiceMapResponse {
-	nsMap := a.buildServiceNamespaceMap(ctx, to, filterEnv)
+	nsMap := a.buildServiceNamespaceMap(ctx, from, to, filterEnv)
 	edges := a.queryServiceGraphEdges(ctx, from, to, filterEnv, "")
 	return aggregateByNamespace(edges, nsMap)
 }
@@ -298,6 +298,38 @@ type sgEdgeData struct {
 	connType        string
 	dbSystem        string
 	messagingSystem string
+	hasRate         bool
+}
+
+// addRate adds one rate series of the edge. The rate query has a series per connection type
+// (and db or messaging system), so an edge's rate is their sum: A→B over HTTP and RabbitMQ
+// carries both. The edge's connection type is the most service-like of its series' (a plain
+// request beats a virtual node, which beats a database or messaging system), so a server that
+// also answers plain requests is not taken for infrastructure; ties keep the first.
+func (e *sgEdgeData) addRate(rate float64, connType, dbSystem, messagingSystem string) {
+	if !e.hasRate || connTypeRank(connType) < connTypeRank(e.connType) {
+		e.connType = connType
+	}
+	e.hasRate = true
+	e.rate += rate
+	if dbSystem != "" {
+		e.dbSystem = dbSystem
+	}
+	if messagingSystem != "" {
+		e.messagingSystem = messagingSystem
+	}
+}
+
+// connTypeRank orders connection types from the most service-like: plain requests, then other
+// types (a virtual node), then infrastructure (a database or messaging system).
+func connTypeRank(connType string) int {
+	switch connType {
+	case "":
+		return 0
+	case "database", "messaging_system":
+		return 2
+	}
+	return 1
 }
 
 // queryServiceGraphEdges runs the 3 service graph queries (rate, error, P95)
@@ -356,30 +388,24 @@ func (a *App) queryServiceGraphEdges(ctx context.Context, from, to time.Time, fi
 		return e
 	}
 
+	l := a.otelCfg.Labels
 	for _, r := range resultMap["rate"] {
-		client := r.Metric[a.otelCfg.Labels.Client]
-		server := r.Metric[a.otelCfg.Labels.Server]
+		client := r.Metric[l.Client]
+		server := r.Metric[l.Server]
 		if client == "" || server == "" {
 			continue
 		}
-		e := getEdge(client, server)
-		e.rate = r.Value.Float()
-		e.connType = r.Metric[a.otelCfg.Labels.ConnectionType]
-		if ds := r.Metric[a.otelCfg.Labels.DBSystem]; ds != "" {
-			e.dbSystem = ds
-		}
-		if ms := r.Metric[a.otelCfg.Labels.MessagingSystem]; ms != "" {
-			e.messagingSystem = ms
-		}
+		getEdge(client, server).addRate(r.Value.Float(), r.Metric[l.ConnectionType], r.Metric[l.DBSystem], r.Metric[l.MessagingSystem])
 	}
 
+	// One series per connection type, like the rate: summed.
 	for _, r := range resultMap["error"] {
-		client := r.Metric[a.otelCfg.Labels.Client]
-		server := r.Metric[a.otelCfg.Labels.Server]
+		client := r.Metric[l.Client]
+		server := r.Metric[l.Server]
 		if client == "" || server == "" {
 			continue
 		}
-		getEdge(client, server).errorRate = r.Value.Float()
+		getEdge(client, server).errorRate += r.Value.Float()
 	}
 
 	for _, r := range resultMap["p95"] {
@@ -689,11 +715,7 @@ func (a *App) queryServiceGraphEdgesDirected(ctx context.Context, from, to time.
 		if client == "" || server == "" {
 			continue
 		}
-		e := getEdge(client, server)
-		e.rate = r.Value.Float()
-		e.connType = r.Metric[cfg.Labels.ConnectionType]
-		e.dbSystem = r.Metric[cfg.Labels.DBSystem]
-		e.messagingSystem = r.Metric[cfg.Labels.MessagingSystem]
+		getEdge(client, server).addRate(r.Value.Float(), r.Metric[cfg.Labels.ConnectionType], r.Metric[cfg.Labels.DBSystem], r.Metric[cfg.Labels.MessagingSystem])
 	}
 	for _, r := range resultMap["err"] {
 		client := r.Metric[cfg.Labels.Client]
@@ -702,7 +724,7 @@ func (a *App) queryServiceGraphEdgesDirected(ctx context.Context, from, to time.
 			continue
 		}
 		if e, ok := edges[sgEdgeKey{client, server}]; ok {
-			e.errorRate = r.Value.Float()
+			e.errorRate += r.Value.Float()
 		}
 	}
 	for _, r := range resultMap["p95"] {
@@ -861,6 +883,9 @@ func (a *App) querySpanmetricsTopologyBatch(
 
 // parseSGEdgeResults converts query results from the standard 6-query
 // service graph pattern into an edge map. Shared by scoped and batch queries.
+// An edge's series (one per connection type) are summed within a query; an
+// edge both queries return (its client and server both in scope) is counted
+// from the first ("out") only.
 func parseSGEdgeResults(resultMap map[string][]queries.PromResult, cfg otelconfig.Config) map[sgEdgeKey]*sgEdgeData {
 	edges := make(map[sgEdgeKey]*sgEdgeData)
 	getEdge := func(client, server string) *sgEdgeData {
@@ -873,6 +898,7 @@ func parseSGEdgeResults(resultMap map[string][]queries.PromResult, cfg otelconfi
 		return e
 	}
 
+	rateFrom := map[sgEdgeKey]string{}
 	for _, key := range []string{"outRate", "inRate"} {
 		for _, r := range resultMap[key] {
 			client := r.Metric[cfg.Labels.Client]
@@ -880,18 +906,16 @@ func parseSGEdgeResults(resultMap map[string][]queries.PromResult, cfg otelconfi
 			if client == "" || server == "" {
 				continue
 			}
-			e := getEdge(client, server)
-			e.rate = r.Value.Float()
-			e.connType = r.Metric[cfg.Labels.ConnectionType]
-			if ds := r.Metric[cfg.Labels.DBSystem]; ds != "" {
-				e.dbSystem = ds
+			k := sgEdgeKey{client, server}
+			if from, ok := rateFrom[k]; ok && from != key {
+				continue
 			}
-			if ms := r.Metric[cfg.Labels.MessagingSystem]; ms != "" {
-				e.messagingSystem = ms
-			}
+			rateFrom[k] = key
+			getEdge(client, server).addRate(r.Value.Float(), r.Metric[cfg.Labels.ConnectionType], r.Metric[cfg.Labels.DBSystem], r.Metric[cfg.Labels.MessagingSystem])
 		}
 	}
 
+	errFrom := map[sgEdgeKey]string{}
 	for _, key := range []string{"outErr", "inErr"} {
 		for _, r := range resultMap[key] {
 			client := r.Metric[cfg.Labels.Client]
@@ -899,7 +923,12 @@ func parseSGEdgeResults(resultMap map[string][]queries.PromResult, cfg otelconfi
 			if client == "" || server == "" {
 				continue
 			}
-			getEdge(client, server).errorRate = r.Value.Float()
+			k := sgEdgeKey{client, server}
+			if from, ok := errFrom[k]; ok && from != key {
+				continue
+			}
+			errFrom[k] = key
+			getEdge(client, server).errorRate += r.Value.Float()
 		}
 	}
 
@@ -1492,7 +1521,7 @@ func (a *App) queryServiceMap( //nolint:gocyclo // complex due to filtering + no
 	// environments).
 	var edges map[sgEdgeKey]*sgEdgeData
 	if filterNamespace != "" && filterService == "" {
-		nsMap := a.buildServiceNamespaceMap(ctx, to, filterEnvironment)
+		nsMap := a.buildServiceNamespaceMap(ctx, from, to, filterEnvironment)
 		nsServices := make([]string, 0)
 		for svc, ns := range nsMap {
 			if ns == filterNamespace {
@@ -1762,14 +1791,17 @@ func labelFilterStr(filter string) string {
 
 // buildServiceNamespaceMap queries spanmetrics to build a service_name → service_namespace
 // mapping. Service graph metrics lack namespace labels, so this mapping is used
-// to filter edges by namespace. The query is cheap (group by, no rate computation)
-// and results are cached for the response cache TTL.
-func (a *App) buildServiceNamespaceMap(ctx context.Context, to time.Time, filterEnv string) map[string]string {
+// to filter edges by namespace. It covers the same range as the edges
+// (computeRangeStr): an instant lookup at `to` knew only the services still
+// sending then, and dropped the edges of the rest. The query is cheap (group
+// by, no rate computation) and results are cached for the response cache TTL.
+func (a *App) buildServiceNamespaceMap(ctx context.Context, from, to time.Time, filterEnv string) map[string]string {
 	logger := log.DefaultLogger.With("handler", "nsmap")
 
 	orgID := httpHeaders(ctx).Get("X-Grafana-Org-Id")
 	roundedTo := fmt.Sprintf("%d", to.Unix()/30*30)
-	ck := cacheKey("nsmap", orgID, roundedTo, filterEnv)
+	rangeStr := computeRangeStr(from, to)
+	ck := cacheKey("nsmap", orgID, roundedTo, rangeStr, filterEnv)
 	if cached, ok := a.respCache.get(ck); ok {
 		var nsMap map[string]string
 		if err := json.Unmarshal(cached, &nsMap); err == nil {
@@ -1782,9 +1814,9 @@ func (a *App) buildServiceNamespaceMap(ctx context.Context, to time.Time, filter
 	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, filterEnv); m != "" {
 		envFilter = ", " + m
 	}
-	query := fmt.Sprintf(`group by (%s, %s) (%s{%s!=""%s})`,
+	query := fmt.Sprintf(`group by (%s, %s) (last_over_time(%s{%s!=""%s}%s))`,
 		a.otelCfg.Labels.ServiceName, a.otelCfg.Labels.ServiceNamespace,
-		callsMetric, a.otelCfg.Labels.ServiceName, envFilter,
+		callsMetric, a.otelCfg.Labels.ServiceName, envFilter, rangeStr,
 	)
 
 	results, err := a.prom(ctx).InstantQuery(ctx, query, to)

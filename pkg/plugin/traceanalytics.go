@@ -72,7 +72,13 @@ type TraceBreakdownResponse struct {
 	Dimensions []string            `json:"dimensions"`
 	Rows       []TraceBreakdownRow `json:"rows"`
 	Note       string              `json:"note,omitempty"`
+	// Incomplete names the columns whose queries did not answer ("rate", "errors", "p95",
+	// "p99"): they read 0 but are unknown. Empty when everything answered.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps an answer with failed queries out of the response cache.
+func (r TraceBreakdownResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // handleTraceBreakdown returns a per-dimension RED breakdown for a service's
 // spans. GET /services/{namespace}/{service}/traces/breakdown?from=&to=&tracesUid=&dimension=
@@ -102,7 +108,7 @@ func (a *App) handleTraceBreakdown(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("tracebreakdown", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID, dimension)
 	headers := req.Header
-	a.writeCached(w, ck, "querying trace breakdown failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying trace breakdown failed", func(ctx context.Context) (any, error) {
 		return a.queryTraceBreakdown(ctx, headers, tracesUID, namespace, service, dimension, from, to), nil
 	})
 }
@@ -113,11 +119,11 @@ func (a *App) queryTraceBreakdown(ctx context.Context, headers http.Header, trac
 
 	// Probe (cached) which curated dimensions carry data on this datasource for
 	// this service. When Tempo answers at all, we serve TraceQL metrics.
-	dims, tempoOK := a.traceDimensionCaps(ctx, tc, tracesUID, service, from, to)
+	dims, tempoOK := a.traceDimensionCaps(ctx, tc, tracesUID, namespace, service, from, to)
 	if tempoOK {
-		rows := a.traceQLBreakdown(ctx, tc, tracesUID, service, dimension, from, to)
+		rows, incomplete := a.traceQLBreakdown(ctx, tc, tracesUID, namespace, service, dimension, from, to)
 		if len(rows) > 0 {
-			return TraceBreakdownResponse{Mode: "traceql", Dimension: dimension, Dimensions: dims, Rows: rows}
+			return TraceBreakdownResponse{Mode: "traceql", Dimension: dimension, Dimensions: dims, Rows: rows, Incomplete: incomplete}
 		}
 		// Detection succeeded but the data queries came back empty — on busy
 		// services wide-range TraceQL metrics can exceed the client timeout
@@ -133,8 +139,8 @@ func (a *App) queryTraceBreakdown(ctx context.Context, headers http.Header, trac
 	if !caps.SpanMetrics.Detected {
 		return TraceBreakdownResponse{Mode: "unavailable", Dimension: dimension, Rows: []TraceBreakdownRow{}, Note: "trace metrics unavailable"}
 	}
-	fbDims, rows := a.spanMetricsBreakdown(ctx, caps, namespace, service, dimension, to)
-	return TraceBreakdownResponse{Mode: "spanmetrics", Dimension: dimension, Dimensions: fbDims, Rows: rows, Note: "computed from span metrics (Tempo TraceQL metrics unavailable)"}
+	fbDims, rows, incomplete := a.spanMetricsBreakdown(ctx, caps, namespace, service, dimension, to)
+	return TraceBreakdownResponse{Mode: "spanmetrics", Dimension: dimension, Dimensions: fbDims, Rows: rows, Note: "computed from span metrics (Tempo TraceQL metrics unavailable)", Incomplete: incomplete}
 }
 
 // ---------------------------------------------------------------------------
@@ -155,11 +161,13 @@ var (
 )
 
 // traceDimensionCaps returns the curated dimensions that carry real values for
-// this service, plus whether Tempo answered at all. Keyed by uid+service with a
-// short TTL — availability is a stable property of the service's span shape,
-// not the exact time window.
-func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) ([]string, bool) {
-	key := uid + "\x00" + service
+// this service, plus whether Tempo answered at all. Keyed by uid+namespace+service
+// with a short TTL — availability is a stable property of the service's span shape,
+// not the exact time window. An answer with a failed probe is not kept: a
+// timeout or a cancelled request would otherwise read as "Tempo down" (or a
+// missing dimension) for every caller for the whole TTL.
+func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid, namespace, service string, from, to time.Time) ([]string, bool) {
+	key := uid + "\x00" + namespace + "\x00" + service
 	traceDimsMu.Lock()
 	if e, ok := traceDimsCache[key]; ok && time.Since(e.fetchedAt) < traceDimsTTL {
 		traceDimsMu.Unlock()
@@ -167,7 +175,10 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 	}
 	traceDimsMu.Unlock()
 
-	dims, tempoOK := a.detectTraceDimensions(ctx, tc, uid, service, from, to)
+	dims, tempoOK, complete := a.detectTraceDimensions(ctx, tc, uid, namespace, service, from, to)
+	if !complete {
+		return dims, tempoOK
+	}
 
 	traceDimsMu.Lock()
 	traceDimsCache[key] = traceDimsCacheEntry{dims: dims, tempoOK: tempoOK, fetchedAt: time.Now()}
@@ -178,8 +189,8 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 // detectTraceDimensions probes each candidate with a cheap `rate() by (attr)`
 // and keeps those that return at least one real value. Any successful response
 // (even empty) marks Tempo as reachable; only when every probe errors do we
-// declare TraceQL metrics unavailable.
-func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) ([]string, bool) {
+// declare TraceQL metrics unavailable. complete is false when any probe errored.
+func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, namespace, service string, from, to time.Time) (dims []string, tempoOK, complete bool) {
 	// Probe over a NARROW recent window, never the requested range: dimension
 	// presence is a property of the service, and full-window probes on a busy
 	// Tempo take 3-11s EACH — seven concurrent ones blow the client timeout,
@@ -191,6 +202,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 		probeFrom = from
 	}
 	step := breakdownStep(probeFrom, probeTo)
+	sel := a.traceServiceSelector(namespace, service)
 	// Bounded concurrency keeps the probe fan-out gentle on Tempo.
 	sem := make(chan struct{}, 3)
 	var (
@@ -199,6 +211,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 		avail   = map[string]bool{}
 		anyOK   bool
 		allFail = true
+		anyFail bool
 	)
 	for _, d := range traceDimensions {
 		d := d
@@ -207,11 +220,12 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			query := fmt.Sprintf(`{%s="%s"} | rate() by (%s)`, a.otelCfg.TraceQL.ServiceName, service, d.traceAttr)
+			query := fmt.Sprintf(`{%s} | rate() by (%s)`, sel, d.traceAttr)
 			series, err := tc.metricQuery(ctx, uid, query, step, probeFrom, probeTo)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				anyFail = true
 				return
 			}
 			allFail = false
@@ -227,11 +241,11 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 	wg.Wait()
 
 	if allFail {
-		return nil, false
+		return nil, false, false
 	}
 	// Preserve curated order. `name` is intrinsic and effectively always
 	// present when Tempo answered; include it so the UI always has a default.
-	dims := make([]string, 0, len(traceDimensions))
+	dims = make([]string, 0, len(traceDimensions))
 	for _, d := range traceDimensions {
 		if avail[d.key] || (d.key == "name" && anyOK) {
 			dims = append(dims, d.key)
@@ -240,7 +254,13 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 	if len(dims) == 0 {
 		dims = []string{"name"}
 	}
-	return dims, true
+	return dims, true, !anyFail
+}
+
+// traceServiceSelector matches the service's spans (no braces): by name, and by namespace when
+// one is given and the traces carry it, so same-name services in two namespaces stay apart.
+func (a *App) traceServiceSelector(namespace, service string) string {
+	return a.endpointSelectors(namespace, service, "", "").svc
 }
 
 // realDimensionValue reports whether a grouped attribute value is a usable
@@ -256,18 +276,21 @@ func realDimensionValue(v string) bool {
 // ---------------------------------------------------------------------------
 
 // traceQLBreakdown computes rate/error-rate/p95/p99 per value of the selected
-// dimension via three TraceQL metrics queries.
-func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, service, dimension string, from, to time.Time) []TraceBreakdownRow {
+// dimension via three TraceQL metrics queries. Without the rate query's answer
+// there are no rows (the caller falls back to span metrics): rows of quantiles
+// alone would read 0 req/s and 0% errors. incomplete names the quantiles Tempo
+// did not answer.
+func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, namespace, service, dimension string, from, to time.Time) (rows []TraceBreakdownRow, incomplete []string) {
 	dim, ok := dimensionByKey(dimension)
 	if !ok {
-		return []TraceBreakdownRow{}
+		return []TraceBreakdownRow{}, nil
 	}
-	svc := a.otelCfg.TraceQL.ServiceName
+	sel := a.traceServiceSelector(namespace, service)
 	step := breakdownStep(from, to)
 
-	rateQ := fmt.Sprintf(`{%s="%s"} | rate() by (%s, status)`, svc, service, dim.traceAttr)
-	p95Q := fmt.Sprintf(`{%s="%s"} | quantile_over_time(duration, .95) by (%s)`, svc, service, dim.traceAttr)
-	p99Q := fmt.Sprintf(`{%s="%s"} | quantile_over_time(duration, .99) by (%s)`, svc, service, dim.traceAttr)
+	rateQ := fmt.Sprintf(`{%s} | rate() by (%s, status)`, sel, dim.traceAttr)
+	p95Q := fmt.Sprintf(`{%s} | quantile_over_time(duration, .95) by (%s)`, sel, dim.traceAttr)
+	p99Q := fmt.Sprintf(`{%s} | quantile_over_time(duration, .99) by (%s)`, sel, dim.traceAttr)
 
 	var (
 		wg                  sync.WaitGroup
@@ -281,17 +304,24 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 	wg.Wait()
 	if rateErr != nil {
 		log.DefaultLogger.Warn("TraceQL rate query failed", "error", rateErr, "dimension", sanitizeLogValue(dimension))
+		return nil, nil
 	}
 	if p95E != nil || p99E != nil {
 		log.DefaultLogger.Warn("TraceQL quantile query failed", "p95", p95E, "p99", p99E)
 	}
+	if p95E != nil {
+		incomplete = append(incomplete, "p95")
+	}
+	if p99E != nil {
+		incomplete = append(incomplete, "p99")
+	}
 
-	rows := make(map[string]*TraceBreakdownRow)
+	byValue := make(map[string]*TraceBreakdownRow)
 	get := func(value string) *TraceBreakdownRow {
-		r, ok := rows[value]
+		r, ok := byValue[value]
 		if !ok {
 			r = &TraceBreakdownRow{Value: value}
-			rows[value] = r
+			byValue[value] = r
 		}
 		return r
 	}
@@ -310,7 +340,7 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 			errorRate[value] += s.value
 		}
 	}
-	for value, r := range rows {
+	for value, r := range byValue {
 		if r.Rate > 0 {
 			r.ErrorRate = roundTo(100*errorRate[value]/r.Rate, 1)
 		}
@@ -329,8 +359,8 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 		}
 	}
 
-	out := make([]TraceBreakdownRow, 0, len(rows))
-	for _, r := range rows {
+	out := make([]TraceBreakdownRow, 0, len(byValue))
+	for _, r := range byValue {
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -339,7 +369,7 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 		}
 		return out[i].Value < out[j].Value
 	})
-	return out
+	return out, incomplete
 }
 
 // breakdownStep picks a single step spanning most of the window so 2–3 buckets
@@ -532,12 +562,13 @@ func stripQuotedLabels(in map[string]string) map[string]string {
 
 // spanMetricsBreakdown computes the breakdown from span metrics in Mimir when
 // TraceQL metrics are unavailable, grouping by the dimension's Prometheus label.
-// Returns the dimensions that have data plus the requested dimension's rows.
-func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilities, namespace, service, dimension string, at time.Time) ([]string, []TraceBreakdownRow) {
+// Returns the dimensions that have data plus the requested dimension's rows, and
+// the columns whose queries failed.
+func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilities, namespace, service, dimension string, at time.Time) ([]string, []TraceBreakdownRow, []string) {
 	logger := log.DefaultLogger.With("handler", "trace-breakdown-fallback")
 	dim, ok := dimensionByKey(dimension)
 	if !ok {
-		return []string{"name"}, []TraceBreakdownRow{}
+		return []string{"name"}, []TraceBreakdownRow{}, nil
 	}
 	callsMetric := caps.SpanMetrics.CallsMetric
 	durationBucket := caps.SpanMetrics.DurationMetric
@@ -554,9 +585,9 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 	p95Q := otelconfig.Quantile(0.95, durationBucket, filter, label, a.otelCfg.Labels.Le, rangeStr)
 	p99Q := otelconfig.Quantile(0.99, durationBucket, filter, label, a.otelCfg.Labels.Le, rangeStr)
 
-	resultMap := a.runInstantQueries(ctx, at, []QueryJob{
+	resultMap, failed := a.runInstantQueriesChecked(ctx, at, []QueryJob{
 		{"rate", rateQ},
-		{"error", errorQ},
+		{"errors", errorQ},
 		{"p95", p95Q},
 		{"p99", p99Q},
 	}, logger)
@@ -571,18 +602,22 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 		}
 		return row
 	}
+	// The error rate divides by the unrounded rate (the rounded one is only for display).
+	rawRate := make(map[*TraceBreakdownRow]float64)
 	for _, r := range resultMap["rate"] {
 		if r.Metric[label] == "" {
 			continue
 		}
-		get(r).Rate = roundTo(r.Value.Float(), 3)
+		row := get(r)
+		rawRate[row] = r.Value.Float()
+		row.Rate = roundTo(rawRate[row], 3)
 	}
-	for _, r := range resultMap["error"] {
+	for _, r := range resultMap["errors"] {
 		if r.Metric[label] == "" {
 			continue
 		}
 		row := get(r)
-		row.ErrorRate = calculateErrorRate(r.Value.Float(), row.Rate)
+		row.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[row])
 	}
 	toMs := func(v float64) float64 {
 		if durationUnit == "s" {
@@ -630,5 +665,5 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 			dims = append(dims, d.key)
 		}
 	}
-	return dims, out
+	return dims, out, failed
 }

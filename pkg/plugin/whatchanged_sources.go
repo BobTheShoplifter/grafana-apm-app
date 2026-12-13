@@ -237,7 +237,7 @@ var eventStreamAnswers = newChangeMemo[*k8sEventStream]()
 // detectEventStream finds the Kubernetes event stream in Loki and how it is labelled, kept for a
 // while per datasource and org. nil when there is none (or Loki did not answer).
 func (a *App) detectEventStream(ctx context.Context, l *lokiSource) *k8sEventStream {
-	s, err := eventStreamAnswers.do(ctx, lokiIdentity(l), changeDetectKeep, func() (*k8sEventStream, error) {
+	s, err := eventStreamAnswers.do(ctx, lokiIdentity(l), changeDetectKeep, func(ctx context.Context) (*k8sEventStream, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		now := time.Now()

@@ -88,7 +88,7 @@ func (a *App) handleExceptionGroups(w http.ResponseWriter, req *http.Request) {
 	// the sanctioned, non-deprecated path — rather than the datasource proxy.
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 
-	a.writeCached(w, ck, "querying exception groups failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying exception groups failed", func(ctx context.Context) (any, error) {
 		return a.queryExceptionGroups(ctx, dsClient, lokiUID, service, env, from, to), nil
 	})
 }

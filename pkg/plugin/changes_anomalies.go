@@ -158,7 +158,7 @@ func (a *App) handleServiceAnomalies(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("anomalies", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env, tracesUID)
 	headers := req.Header
-	a.writeCached(w, ck, "querying service changes failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying service changes failed", func(ctx context.Context) (any, error) {
 		src := changeSources{caps: a.cachedOrDetectCapabilities(ctx)}
 		if c := a.prom(ctx); c != nil {
 			src.prom = c.WithMaxResponseBytes(spanMetricsMaxResponse)

@@ -114,7 +114,7 @@ func (a *App) handleLogPatterns(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("logpatterns", orgID, roundedUnix(from), roundedUnix(to), service, environment, lokiUID)
 	headers := req.Header
-	a.writeCached(w, ck, "querying log patterns failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying log patterns failed", func(ctx context.Context) (any, error) {
 		return a.queryLogPatterns(ctx, headers, lokiUID, service, environment, from, to), nil
 	})
 }

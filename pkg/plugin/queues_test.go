@@ -970,3 +970,19 @@ func TestAssembleQueuesCountsEachConsumerOnce(t *testing.T) {
 		t.Errorf("timeline processed %v failed %v, want %v and %v", processed, failed, 2*10*n, n)
 	}
 }
+
+// Some trace searches failing leaves a partial sample: flagged, and not cached.
+func TestQueueLinksPartialSearchIsFlagged(t *testing.T) {
+	now := time.Now()
+	data := queueLinkData{from: now.Add(-time.Hour), to: now, partial: true}
+	resp := linksResponse(data, nil)
+	if !resp.Partial || resp.Note == "" || resp.Mode != "traces" {
+		t.Errorf("partial search not flagged: %+v", resp)
+	}
+	if !resp.uncacheable() {
+		t.Error("a partial sample must not be cached")
+	}
+	if full := linksResponse(queueLinkData{from: now.Add(-time.Hour), to: now}, nil); full.Partial || full.uncacheable() {
+		t.Errorf("a full sample is flagged: %+v", full)
+	}
+}

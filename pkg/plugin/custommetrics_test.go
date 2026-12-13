@@ -98,8 +98,8 @@ func getCustomMetrics(t *testing.T, app *App) CustomMetricsResponse {
 func TestHandleCustomMetrics(t *testing.T) {
 	t.Run("discovery uses the runtime filter and the otelconfig denylist", func(t *testing.T) {
 		srv, captured := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults("orders_processed_total", "queue_depth"),
-			"count({__name__=":    countResult(3),
+			"group by (__name__)":             nameResults("orders_processed_total", "queue_depth"),
+			"count(last_over_time({__name__=": countResult(3),
 		}, nil)
 		defer srv.Close()
 
@@ -136,8 +136,8 @@ func TestHandleCustomMetrics(t *testing.T) {
 
 	t.Run("enriches from the metadata API and derives chart from type", func(t *testing.T) {
 		srv, _ := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults("orders_processed_total"),
-			"count({__name__=":    countResult(12),
+			"group by (__name__)":             nameResults("orders_processed_total"),
+			"count(last_over_time({__name__=": countResult(12),
 		}, map[string][]queries.MetricMetadata{
 			"orders_processed_total": {{Type: "counter", Help: "Orders processed", Unit: "orders"}},
 		})
@@ -171,7 +171,7 @@ func TestHandleCustomMetrics(t *testing.T) {
 				"queue_depth",
 				"payload_bytes",
 			),
-			"count({__name__=": countResult(4),
+			"count(last_over_time({__name__=": countResult(4),
 		}, nil)
 		defer srv.Close()
 
@@ -214,7 +214,7 @@ func TestHandleCustomMetricsTypeInference(t *testing.T) {
 				"cache_evictions_count",
 				"active_sessions",
 			),
-			"count({__name__=": countResult(4),
+			"count(last_over_time({__name__=": countResult(4),
 		}, nil)
 		defer srv.Close()
 
@@ -247,7 +247,7 @@ func TestHandleCustomMetricsTypeInference(t *testing.T) {
 				"http_server_requests_seconds_sum",
 				"http_server_requests_seconds_max",
 			),
-			"count({__name__=": countResult(8),
+			"count(last_over_time({__name__=": countResult(8),
 		}, nil)
 		defer srv.Close()
 
@@ -280,7 +280,7 @@ func TestHandleCustomMetricsTypeInference(t *testing.T) {
 				"batch_duration_seconds_count",
 				"batch_duration_seconds_max",
 			),
-			"count({__name__=": countResult(40),
+			"count(last_over_time({__name__=": countResult(40),
 		}, nil)
 		defer srv.Close()
 
@@ -304,7 +304,7 @@ func TestHandleCustomMetricsTypeInference(t *testing.T) {
 				"db_query_latency_seconds_sum",
 				"db_query_latency_seconds_max",
 			),
-			"count({__name__=": countResult(6),
+			"count(last_over_time({__name__=": countResult(6),
 		}, nil)
 		defer srv.Close()
 
@@ -323,9 +323,9 @@ func TestHandleCustomMetricsGuards(t *testing.T) {
 
 	t.Run("flags high-cardinality families over the threshold", func(t *testing.T) {
 		srv, captured := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)":             nameResults("chatty_metric", "quiet_metric"),
-			`count({__name__="chatty_metric"`: countResult(150),
-			`count({__name__="quiet_metric"`:  countResult(99),
+			"group by (__name__)":                            nameResults("chatty_metric", "quiet_metric"),
+			`count(last_over_time({__name__="chatty_metric"`: countResult(150),
+			`count(last_over_time({__name__="quiet_metric"`:  countResult(99),
 		}, nil)
 		defer srv.Close()
 
@@ -346,7 +346,7 @@ func TestHandleCustomMetricsGuards(t *testing.T) {
 		// The guard query scopes the count to the service filter.
 		var sawScopedCount bool
 		for _, q := range *captured {
-			if strings.Contains(q, `count({__name__="chatty_metric", app="app", namespace="team"})`) {
+			if strings.Contains(q, `count(last_over_time({__name__="chatty_metric", app="app", namespace="team"}[`) {
 				sawScopedCount = true
 			}
 		}
@@ -361,8 +361,8 @@ func TestHandleCustomMetricsGuards(t *testing.T) {
 			names[i] = fmt.Sprintf("custom_metric_%02d", i)
 		}
 		srv, _ := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults(names...),
-			"count({__name__=":    countResult(1),
+			"group by (__name__)":             nameResults(names...),
+			"count(last_over_time({__name__=": countResult(1),
 		}, nil)
 		defer srv.Close()
 

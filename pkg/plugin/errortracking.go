@@ -148,7 +148,7 @@ func (a *App) handleServiceErrors(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("serviceerrors", orgID, roundedUnix(from), roundedUnix(to), namespace, service, tracesUID)
 	headers := req.Header
-	a.writeCached(w, ck, "querying service errors failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying service errors failed", func(ctx context.Context) (any, error) {
 		api := a.newTempoAPI(ctx, headers, tracesUID)
 		if api == nil {
 			return emptyErrorTracking("traces datasource not configured"), nil
@@ -313,7 +313,7 @@ func cachedErrorHistory(ctx context.Context, api *tempoAPI, scope, query string,
 	if _, failed := errorHistoryMisses.get(key); failed {
 		return nil, errHistoryRecentlyFailed
 	}
-	data, err := errorHistoryCache.getOrCompute(key, func() (any, error) {
+	data, err := errorHistoryCache.getOrCompute(ctx, key, func(ctx context.Context) (any, error) {
 		series, err := api.metricsRange(ctx, query, from, to, errorHistoryStep)
 		if err != nil {
 			errorHistoryMisses.set(key, []byte("1"))
@@ -361,7 +361,7 @@ func buildErrorHistory(series []tmSeries, from time.Time, step time.Duration) er
 // cachedVersionTimeline runs the version query, cached per service for a few minutes.
 func cachedVersionTimeline(ctx context.Context, api *tempoAPI, scope, query string, from, to time.Time) (*errVersionTimeline, error) {
 	key := cacheKey("errversions", scope, query, roundedUnix(to.Truncate(errorDeployStep)), roundedUnix(from.Truncate(errorDeployStep)))
-	data, err := errorDeployCache.getOrCompute(key, func() (any, error) {
+	data, err := errorDeployCache.getOrCompute(ctx, key, func(ctx context.Context) (any, error) {
 		series, err := api.metricsRange(ctx, query, from, to, errorDeployStep)
 		if err != nil {
 			return nil, err

@@ -51,6 +51,7 @@ type App struct {
 	alertRulesSF    singleflight.Group
 
 	naisToken      string         // nais Console API token (scorecard enrichment + deploy sync)
+	stopNaisSync   func()         // stops the deploy sync poller (Dispose); nil when it is off
 	anthropicKey   string         // Anthropic API key for the AI investigation (secureJsonData.anthropicApiKey)
 	scorecardOnce  sync.Once      // lazily builds the dedicated long-TTL scorecard cache
 	scorecardCache *responseCache // see scorecardResponseCache()
@@ -182,8 +183,13 @@ func NewApp(_ context.Context, settings backend.AppInstanceSettings) (instancemg
 	return &app, nil
 }
 
-// Dispose is called when the plugin instance is shut down.
-func (a *App) Dispose() {}
+// Dispose is called when the plugin instance is shut down (also when its settings are saved:
+// a new instance replaces it). It stops the background poller.
+func (a *App) Dispose() {
+	if a.stopNaisSync != nil {
+		a.stopNaisSync()
+	}
+}
 
 // ingressHostnames returns the configured ingress hostnames for a service, or nil.
 func (a *App) ingressHostnames(service string) []string {
@@ -365,7 +371,7 @@ func (a *App) CheckHealth(ctx context.Context, req *backend.CheckHealthRequest) 
 		ctx = withAuthContext(ctx, client)
 	}
 
-	caps := a.detectCapabilities(ctx, h, token)
+	caps, _ := a.detectCapabilities(ctx, h, token)
 
 	if !caps.SpanMetrics.Detected {
 		return &backend.CheckHealthResult{

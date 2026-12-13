@@ -267,7 +267,7 @@ func (a *App) handleDatabaseStatements(w http.ResponseWriter, req *http.Request)
 		return
 	}
 	ck := cacheKey("dbstatements", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), env, id)
-	a.writeCached(w, ck, "querying the server's statements failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the server's statements failed", func(ctx context.Context) (any, error) {
 		return a.queryStatements(ctx, prom, id, from, to), nil
 	})
 }
@@ -416,7 +416,7 @@ func (a *App) handleDatabaseStatementServices(w http.ResponseWriter, req *http.R
 	}
 	headers := req.Header
 	ck := cacheKey("dbstmtservices", headers.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), env, tracesUID, id)
-	a.writeCached(w, ck, "matching the statements to services failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "matching the statements to services failed", func(ctx context.Context) (any, error) {
 		return a.queryStatementServices(ctx, headers, prom, env, tracesUID, id, from, to), nil
 	})
 }
@@ -502,7 +502,7 @@ func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) 
 	}
 	from, to := parseTimeRange(req)
 	ck := cacheKey("dbstatement", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), parseEnvironment(req), id, schema, digest)
-	a.writeCached(w, ck, "querying the statement failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the statement failed", func(ctx context.Context) (any, error) {
 		return a.queryStatementDetail(ctx, prom, a.cachedOrDetectCapabilities(ctx), id, schema, digest, from, to), nil
 	})
 }
@@ -812,7 +812,7 @@ func (a *App) handleDatabaseTables(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	ck := cacheKey("dbtables", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), env, id)
-	a.writeCached(w, ck, "querying the server's tables failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the server's tables failed", func(ctx context.Context) (any, error) {
 		return a.queryTables(ctx, prom, id, from, to), nil
 	})
 }

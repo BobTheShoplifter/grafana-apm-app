@@ -2,15 +2,19 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
@@ -33,7 +37,10 @@ func naisSyncFixture(t *testing.T, deploymentsJSON string) (*mockAnnotationsAPI,
 		healthClient: &http.Client{Timeout: 5 * time.Second},
 		settings:     queries.PluginSettings{NaisAPIURL: nais.URL},
 	}
-	return mock, func() error { return app.syncNaisDeployments(context.Background(), "tok") }
+	return mock, func() error {
+		_, err := app.syncNaisDeployments(context.Background(), "tok", time.Time{})
+		return err
+	}
 }
 
 const oneDeployment = `{"data":{"deployments":{"nodes":[{
@@ -316,5 +323,133 @@ func TestPrunableDeploysTiebreaksEqualTimestampsByID(t *testing.T) {
 	}
 	if !slices.Equal(forward, reversed) {
 		t.Errorf("delete set depends on arrival order: %v vs %v", forward, reversed)
+	}
+}
+
+// Each settings save replaces the instance: Dispose must stop its poller, or every save leaves
+// one more syncing with the old token.
+func TestNaisPollerStopsOnDispose(t *testing.T) {
+	t.Setenv("GF_PLUGIN_INTERNAL_GRAFANA_URL", "http://127.0.0.1:1")
+	settings := backend.AppInstanceSettings{
+		JSONData:                []byte(`{"naisApiUrl":"https://console.example/graphql"}`),
+		DecryptedSecureJSONData: map[string]string{"naisApiToken": "token"},
+	}
+	var apps []*App
+	for i := 0; i < 5; i++ {
+		inst, err := NewApp(context.Background(), settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apps = append(apps, inst.(*App))
+	}
+	running := runtime.NumGoroutine()
+	for _, a := range apps {
+		if a.stopNaisSync == nil {
+			t.Fatal("the poller did not start")
+		}
+		a.Dispose()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for running-runtime.NumGoroutine() < len(apps) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pollers still running after Dispose: %d goroutines, %d before", runtime.NumGoroutine(), running)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// naisPage renders one page of the deployments connection: ids with their creation times
+// (newest first), and the next cursor ("" for the last page).
+func naisPage(next string, deploys ...[2]string) string {
+	var nodes []string
+	for _, d := range deploys {
+		nodes = append(nodes, `{"id":"`+d[0]+`","createdAt":"`+d[1]+`","environmentName":"prod","commitSha":"abc1234",`+
+			`"teamSlug":"team-a","resources":{"nodes":[{"kind":"Application","name":"app-`+d[0]+`"}]},"statuses":{"nodes":[{"state":"SUCCESS"}]}}`)
+	}
+	return `{"data":{"deployments":{"pageInfo":{"hasNextPage":` + strconv.FormatBool(next != "") + `,"endCursor":"` + next + `"},` +
+		`"nodes":[` + strings.Join(nodes, ",") + `]}}}`
+}
+
+// More deploys than a page between two passes: the pass pages back to the previous one's newest
+// deploy instead of syncing only the newest page.
+func TestNaisSyncPagesBackToThePreviousPass(t *testing.T) {
+	pages := map[string]string{
+		"":   naisPage("c1", [2]string{"d6", "2026-07-03T10:06:00Z"}, [2]string{"d5", "2026-07-03T10:05:00Z"}),
+		"c1": naisPage("c2", [2]string{"d4", "2026-07-03T10:04:00Z"}, [2]string{"d3", "2026-07-03T10:03:00Z"}),
+		"c2": naisPage("c3", [2]string{"d2", "2026-07-03T10:02:00Z"}, [2]string{"d1", "2026-07-03T10:01:00Z"}),
+		"c3": naisPage("", [2]string{"d0", "2026-07-03T10:00:00Z"}),
+	}
+	var mu sync.Mutex
+	var asked []string
+	nais := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Variables struct {
+				After string `json:"after"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		asked = append(asked, req.Variables.After)
+		mu.Unlock()
+		_, _ = w.Write([]byte(pages[req.Variables.After]))
+	}))
+	defer nais.Close()
+	mock := &mockAnnotationsAPI{}
+	grafana := mock.server(t)
+	defer grafana.Close()
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+	// The previous pass read up to d2.
+	through, err := app.syncNaisDeployments(context.Background(), "tok", time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
+		t.Errorf("through = %v, want %v", through, want)
+	}
+	mu.Lock()
+	if strings.Join(asked, ",") != ",c1,c2" {
+		t.Errorf("pages asked = %q, want the first three", asked)
+	}
+	mu.Unlock()
+	var ids []string
+	for _, ann := range mock.anns {
+		for _, tag := range ann.Tags {
+			if strings.HasPrefix(tag, "deploy-id:") {
+				ids = append(ids, strings.TrimPrefix(tag, "deploy-id:"))
+			}
+		}
+	}
+	slices.Sort(ids)
+	if strings.Join(ids, ",") != "d1,d2,d3,d4,d5,d6" {
+		t.Errorf("synced %v", ids)
+	}
+}
+
+// An API without the cursor argument refuses the paged query: the newest page is still synced.
+func TestNaisSyncFallsBackToTheNewestPage(t *testing.T) {
+	nais := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(req.Query, "$after") {
+			_, _ = w.Write([]byte(`{"errors":[{"message":"Unknown argument \"after\""}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(oneDeployment))
+	}))
+	defer nais.Close()
+	mock := &mockAnnotationsAPI{}
+	grafana := mock.server(t)
+	defer grafana.Close()
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+	if _, err := app.syncNaisDeployments(context.Background(), "tok", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(mock.anns) != 1 {
+		t.Errorf("synced %d annotations, want 1", len(mock.anns))
 	}
 }

@@ -98,7 +98,7 @@ func (a *App) handleDatabaseQueries(w http.ResponseWriter, req *http.Request) {
 
 	ck := topQueriesCacheKey(req.Header.Get("X-Grafana-Org-Id"), namespace, service, tracesUID, from, to)
 	headers := req.Header
-	a.writeCached(w, ck, "querying top database queries failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying top database queries failed", func(ctx context.Context) (any, error) {
 		return a.topQueriesAnswer(ctx, headers, tracesUID, namespace, service, from, to), nil
 	})
 }

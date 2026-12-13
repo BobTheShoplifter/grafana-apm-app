@@ -57,7 +57,7 @@ func (a *App) handleServices(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	data, err := a.respCache.getOrCompute(ck, func() (any, error) {
+	data, err := a.respCache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		// Get capability info for metric names
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
@@ -88,7 +88,9 @@ func (a *App) fetchServiceSummaries(
 	durationBucket := caps.SpanMetrics.DurationMetric
 
 	rangeStr := computeRangeStr(from, to)
-	sparklineRangeStr := "[5m]"
+	// Each sparkline point covers its whole step (at least 5 minutes): with a fixed [5m] a 7d
+	// board's points (one per ~3h) sampled 2.5% of the time.
+	sparklineRangeStr := "[" + promDuration(maxDuration(step, 5*time.Minute)) + "]"
 
 	// Build optional label filters for namespace/environment/services
 	extraFilters := ""
@@ -346,17 +348,20 @@ func (a *App) aggregateServiceResults( //nolint:gocyclo // complexity from many 
 		}
 	}
 
-	// Fill rate (SERVER spans only) — mark services that have server spans
+	// Fill rate (SERVER spans only) — mark services that have server spans. The error rate
+	// divides by the unrounded rate (the rounded one is only for display).
+	rawRate := make(map[*queries.ServiceSummary]float64)
 	for _, r := range resultMap["rate"] {
 		s := getOrCreate(r)
-		s.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[s] = r.Value.Float()
+		s.Rate = roundTo(rawRate[s], 3)
 		s.HasServerSpans = true
 	}
 
 	// Fill error rate as percentage
 	for _, r := range resultMap["error"] {
 		s := getOrCreate(r)
-		s.ErrorRate = calculateErrorRate(r.Value.Float(), s.Rate)
+		s.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[s])
 	}
 
 	// Fill P95 duration
@@ -373,13 +378,14 @@ func (a *App) aggregateServiceResults( //nolint:gocyclo // complexity from many 
 	for _, r := range resultMap["fallbackRate"] {
 		s := getOrCreate(r)
 		if !s.HasServerSpans {
-			s.Rate = roundTo(r.Value.Float(), 3)
+			rawRate[s] = r.Value.Float()
+			s.Rate = roundTo(rawRate[s], 3)
 		}
 	}
 	for _, r := range resultMap["fallbackError"] {
 		s := getOrCreate(r)
 		if !s.HasServerSpans {
-			s.ErrorRate = calculateErrorRate(r.Value.Float(), s.Rate)
+			s.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[s])
 		}
 	}
 	for _, r := range resultMap["fallbackP95"] {
@@ -541,7 +547,9 @@ func valuesToDataPoints(values []queries.PromValue) []queries.DataPoint {
 // cachedOrDetectCapabilities returns cached capabilities or detects fresh ones.
 // Uses the same negative-cache TTL (30s) as handleCapabilities to ensure
 // consistent recovery across all endpoints. Detection is singleflighted so
-// concurrent requests arriving after cache expiry run only one probe.
+// concurrent requests arriving after cache expiry run only one probe, which
+// runs detached from the request that started it (every waiting handler gets
+// its answer).
 func (a *App) cachedOrDetectCapabilities(ctx context.Context) queries.Capabilities {
 	if caps, ok := a.freshCapabilities(); ok {
 		return caps
@@ -560,10 +568,10 @@ func (a *App) cachedOrDetectCapabilities(ctx context.Context) queries.Capabiliti
 			token = c.ServiceToken()
 		}
 
-		caps := a.detectCapabilities(ctx, httpHeaders(ctx), token)
-		a.capMu.Lock()
-		a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now()}
-		a.capMu.Unlock()
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), capabilitiesProbeTimeout)
+		defer cancel()
+		caps, complete := a.detectCapabilities(dctx, httpHeaders(dctx), token)
+		a.storeCapabilities(caps, complete && dctx.Err() == nil)
 		return caps, nil
 	})
 	return v.(queries.Capabilities)

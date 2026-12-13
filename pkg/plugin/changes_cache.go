@@ -27,7 +27,8 @@ const (
 )
 
 // changeMemo keeps answers for a while and shares an answer being fetched with every caller
-// asking for it meanwhile. A failed fetch is not kept.
+// asking for it meanwhile. A failed fetch is not kept. The fetch runs detached from the request
+// that started it (detachedContext), so its cancellation reaches no other caller.
 type changeMemo[T any] struct {
 	mu      sync.Mutex
 	entries map[string]*changeMemoEntry[T]
@@ -45,7 +46,7 @@ func newChangeMemo[T any]() *changeMemo[T] {
 }
 
 // do returns key's kept answer, or runs fetch and keeps its answer for ttl.
-func (m *changeMemo[T]) do(ctx context.Context, key string, ttl time.Duration, fetch func() (T, error)) (T, error) {
+func (m *changeMemo[T]) do(ctx context.Context, key string, ttl time.Duration, fetch func(ctx context.Context) (T, error)) (T, error) {
 	now := time.Now()
 	m.mu.Lock()
 	if e, ok := m.entries[key]; ok && now.Before(e.expires) {
@@ -70,7 +71,9 @@ func (m *changeMemo[T]) do(ctx context.Context, key string, ttl time.Duration, f
 		m.entries[key] = e
 	}
 	m.mu.Unlock()
-	e.val, e.err = fetch()
+	fctx, cancel := detachedContext(ctx)
+	e.val, e.err = fetch(fctx)
+	cancel()
 	close(e.done)
 	if e.err != nil {
 		m.mu.Lock()
@@ -196,7 +199,7 @@ func errorTypesRange(ctx context.Context, api *tempoAPI, query string, from, to 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		hist, histErr = errorHistoryAnswers.do(ctx, key, errorHistoryKeep, func() ([]tmSeries, error) {
+		hist, histErr = errorHistoryAnswers.do(ctx, key, errorHistoryKeep, func(ctx context.Context) ([]tmSeries, error) {
 			return api.metricsRange(ctx, query, histFrom, split, step)
 		})
 	}()

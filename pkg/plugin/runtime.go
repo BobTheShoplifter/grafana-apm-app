@@ -28,7 +28,7 @@ func (a *App) handleRuntime(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("runtime", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying runtime metrics failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying runtime metrics failed", func(ctx context.Context) (any, error) {
 		return a.queryRuntimeMetrics(ctx, namespace, service, environment, to), nil
 	})
 }
@@ -45,10 +45,10 @@ func (a *App) queryRuntimeMetrics(ctx context.Context, namespace, service, envir
 	rt := a.otelCfg.Runtime
 	svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
-	discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, at)
+	discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, at, 0)
 	if err != nil {
 		logger.Warn("runtime discovery query failed", "error", err)
 		return queries.RuntimeResponse{}
@@ -122,10 +122,10 @@ func (a *App) queryRuntimeMetrics(ctx context.Context, namespace, service, envir
 
 // discoverRuntimeMetrics runs a single discovery query: the runtime metric families the
 // service emits at the given time, by name.
-func discoverRuntimeMetrics(ctx context.Context, client *queries.PrometheusClient, svcFilter string, at time.Time) (map[string]bool, error) {
+func discoverRuntimeMetrics(ctx context.Context, client *queries.PrometheusClient, svcFilter string, at time.Time, window time.Duration) (map[string]bool, error) {
 	discoveryQuery := fmt.Sprintf(
-		`count by (__name__) ({%s, __name__=~"jvm_.*|nodejs_.*|hikaricp_.*|db_client_connections_.*|kafka_consumer_.*|kafka_producer_.*|process_.*|system_.*|go_.*"})`,
-		svcFilter,
+		`count by (__name__) (%s)`,
+		lookedBack(fmt.Sprintf(`{%s, __name__=~"jvm_.*|nodejs_.*|hikaricp_.*|db_client_connections_.*|kafka_consumer_.*|kafka_producer_.*|process_.*|system_.*|go_.*"}`, svcFilter), window),
 	)
 	results, err := client.InstantQuery(ctx, discoveryQuery, at)
 	if err != nil {
@@ -138,6 +138,16 @@ func discoverRuntimeMetrics(ctx context.Context, client *queries.PrometheusClien
 		}
 	}
 	return discovered, nil
+}
+
+// lookedBack is selector as the series seen in the window before the query's time
+// (last_over_time keeps their names), or as the instant selector without a window. Discovery
+// over a window still finds the metrics of a service that stopped sending in it (scaled to 0).
+func lookedBack(selector string, window time.Duration) string {
+	if window <= 0 {
+		return selector
+	}
+	return fmt.Sprintf(`last_over_time(%s[%s])`, selector, promDuration(maxDuration(window, 5*time.Minute)))
 }
 
 // ---------------------------------------------------------------------------
@@ -160,10 +170,12 @@ func (a *App) queryJVMRuntime( //nolint:gocyclo // many independent metric queri
 		name  string
 		query string
 	}{
-		// Memory: avg across pods, grouped by area
-		{"memUsed", fmt.Sprintf(`avg by (%s) (avg_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryUsed, svcFilter, lookback)},
-		{"memMax", fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryMax, svcFilter, lookback)},
-		{"memCommitted", fmt.Sprintf(`avg by (%s) (avg_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryCommitted, svcFilter, lookback)},
+		// Memory by area: a pod's heap is its memory pools together, so the pools are summed
+		// per pod first (averaging the pool series read about a third of the heap), then
+		// averaged across pods; the max is the largest pod's (pools without a max report -1).
+		{"memUsed", fmt.Sprintf(`avg by (%s) (sum by (%s, instance) (avg_over_time(%s{%s}%s)))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryUsed, svcFilter, lookback)},
+		{"memMax", fmt.Sprintf(`max by (%s) (sum by (%s, instance) (max_over_time(%s{%s}%s) > 0))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryMax, svcFilter, lookback)},
+		{"memCommitted", fmt.Sprintf(`avg by (%s) (sum by (%s, instance) (avg_over_time(%s{%s}%s)))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryCommitted, svcFilter, lookback)},
 		// GC: rate across all pods and GC types
 		{"gcCount", fmt.Sprintf(`sum(rate(%s_count{%s}%s))`, rt.GCDuration, svcFilter, lookback)},
 		{"gcSum", fmt.Sprintf(`sum(rate(%s_sum{%s}%s))`, rt.GCDuration, svcFilter, lookback)},

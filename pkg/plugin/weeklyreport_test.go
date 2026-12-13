@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
+	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
 func TestReportWindowFor(t *testing.T) {
@@ -582,5 +583,40 @@ func TestWeeklyReportTool(t *testing.T) {
 	}
 	if _, err := runWeeklyReportTool(context.Background(), &investigation{app: a, headers: http.Header{}}, []byte(`{}`)); err == nil {
 		t.Error("no namespace or service: no error")
+	}
+}
+
+// The error types read the traces datasource, which is the environment's own only when one is
+// configured for it: from a shared one they cover every environment, and the report says so.
+func TestWeeklyReportSaysWhenErrorTypesCoverEveryEnvironment(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default(), settings: queries.PluginSettings{TracesDataSource: queries.EnvAwareDataSource{
+		UID: "tempo-all", ByEnvironment: map[string]queries.DataSourceRef{"prod": {UID: "tempo-prod"}},
+	}}}
+	for _, tc := range []struct {
+		env, uid string
+		own      bool
+	}{{"prod", "tempo-prod", true}, {"prod", "tempo-all", false}, {"dev", "tempo-all", false}, {"prod,dev", "tempo-all", false}} {
+		if got := a.tracesOnlyFor(tc.env, tc.uid); got != tc.own {
+			t.Errorf("tracesOnlyFor(%q, %q) = %v, want %v", tc.env, tc.uid, got, tc.own)
+		}
+	}
+
+	to := time.Now().UTC().Truncate(reportDay)
+	from := to.Add(-reportWeek)
+	srv, _ := fakeSpanMetricsStore(t, reportModel(from.Add(-reportWeek).Unix(), from.Unix()), nil, 0)
+	app, src := anchoredApp(t, srv.URL)
+	reportTempoAnswers = newChangeMemo[[]tmSeries]()
+	reportErrorAnswers = newChangeMemo[reportErrorResult]()
+	weeklyReportAnswers = newChangeMemo[WeeklyReport]()
+	api, _ := reportTempo(t, from.Add(-30*reportDay), nil)
+	prom, _ := src.prom.(*queries.PrometheusClient)
+	cs := changeSources{prom: prom, tempo: api, caps: anchoredCaps()}
+	r := reportRequest{namespace: "shop", env: "dev", win: reportWindow{period: "week", from: from, to: to}, errorTypes: true, target: 0.999}
+	for _, allEnvs := range []bool{true, false} {
+		r.errorTypesAllEnvs = allEnvs
+		rep := app.weeklyReport(context.Background(), cs, "", r)
+		if rep.ErrorTypes == nil || strings.Contains(rep.ErrorTypes.Note, envTracesNote) != allEnvs {
+			t.Errorf("all envs %v: error types %+v", allEnvs, rep.ErrorTypes)
+		}
 	}
 }

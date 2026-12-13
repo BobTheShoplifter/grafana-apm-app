@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,14 +53,19 @@ func (a *App) handleEndpoints(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("endpoints", orgID, roundedUnix(from), roundedUnix(to), computeRangeStr(from, to), namespace, service, environment)
-	a.writeCached(w, ck, "querying endpoints failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying endpoints failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return queries.EndpointGroups{}, nil
 		}
-		return a.queryEndpoints(ctx, caps, namespace, service, environment, from, to), nil
+		return endpointsAnswer{a.queryEndpoints(ctx, caps, namespace, service, environment, from, to)}, nil
 	})
 }
+
+// endpointsAnswer is the endpoints payload: one with failed queries is served but not cached.
+type endpointsAnswer struct{ queries.EndpointGroups }
+
+func (r endpointsAnswer) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 func (a *App) queryEndpoints(
 	ctx context.Context,
@@ -76,7 +82,7 @@ func (a *App) queryEndpoints(
 
 	baseFilter := a.otelCfg.ServiceFilter(service, namespace)
 	if environment != "" {
-		baseFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		baseFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 	// A span is gRPC when it carries the gRPC service: the "grpc" category's rule, which also
 	// tells which inbound endpoints are gRPC methods.
@@ -185,6 +191,7 @@ func (a *App) queryEndpoints(
 	type categoryResult struct {
 		name      string
 		endpoints []queries.EndpointSummary
+		failed    bool
 	}
 
 	var wg sync.WaitGroup
@@ -194,8 +201,8 @@ func (a *App) queryEndpoints(
 		wg.Add(1)
 		go func(c endpointCategory) {
 			defer wg.Done()
-			eps := a.queryEndpointCategory(ctx, logger, c, callsMetric, durationBucket, rangeStr, durationUnit, to)
-			ch <- categoryResult{name: c.name, endpoints: eps}
+			eps, failed := a.queryEndpointCategory(ctx, logger, c, callsMetric, durationBucket, rangeStr, durationUnit, to)
+			ch <- categoryResult{name: c.name, endpoints: eps, failed: failed}
 		}(cat)
 	}
 
@@ -205,6 +212,9 @@ func (a *App) queryEndpoints(
 	}()
 
 	for r := range ch {
+		if r.failed {
+			groups.Incomplete = append(groups.Incomplete, r.name)
+		}
 		switch r.name {
 		case "http":
 			groups.HTTP = filterNoisyEndpoints(r.endpoints)
@@ -220,6 +230,7 @@ func (a *App) queryEndpoints(
 			groups.Client = filterNoisyEndpoints(r.endpoints)
 		}
 	}
+	sort.Strings(groups.Incomplete)
 
 	return groups
 }
@@ -241,7 +252,7 @@ func (a *App) queryEndpointCategory(
 	c endpointCategory,
 	callsMetric, durationBucket, rangeStr, durationUnit string,
 	at time.Time,
-) []queries.EndpointSummary {
+) (eps []queries.EndpointSummary, failed bool) {
 	filter, groupBy, keyExtract := c.filter, c.groupBy, c.keyExtract
 	rateQ := otelconfig.Rate(callsMetric, filter, groupBy, rangeStr)
 	errorQ := otelconfig.Rate(callsMetric, a.otelCfg.ErrorFilter(filter), groupBy, rangeStr)
@@ -259,7 +270,7 @@ func (a *App) queryEndpointCategory(
 	if c.grpcFilter != "" {
 		jobs = append(jobs, QueryJob{"grpc", otelconfig.Rate(callsMetric, c.grpcFilter, groupBy, rangeStr)})
 	}
-	resultMap := a.runInstantQueries(ctx, at, jobs, logger)
+	resultMap, failedJobs := a.runInstantQueriesChecked(ctx, at, jobs, logger)
 
 	// Build endpoint map keyed by span name
 	epsMap := make(map[string]*queries.EndpointSummary)
@@ -274,13 +285,17 @@ func (a *App) queryEndpointCategory(
 		return &base
 	}
 
+	// The error rate divides by the unrounded rate: a rate rounded to 3 decimals is off by up
+	// to 30% at 0.0016 req/s, and 0 below 0.0005.
+	rawRate := make(map[*queries.EndpointSummary]float64)
 	for _, r := range resultMap["rate"] {
 		ep := getOrCreate(r)
-		ep.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[ep] = r.Value.Float()
+		ep.Rate = roundTo(rawRate[ep], 3)
 	}
 	for _, r := range resultMap["error"] {
 		ep := getOrCreate(r)
-		ep.ErrorRate = calculateErrorRate(r.Value.Float(), ep.Rate)
+		ep.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[ep])
 	}
 	for _, r := range resultMap["p50"] {
 		ep := getOrCreate(r)
@@ -311,11 +326,11 @@ func (a *App) queryEndpointCategory(
 		}
 	}
 
-	eps := make([]queries.EndpointSummary, 0, len(epsMap))
+	eps = make([]queries.EndpointSummary, 0, len(epsMap))
 	for _, ep := range epsMap {
 		eps = append(eps, *ep)
 	}
-	return eps
+	return eps, len(failedJobs) > 0
 }
 
 // noisyPathSegments are framework-generated route segments that clutter the

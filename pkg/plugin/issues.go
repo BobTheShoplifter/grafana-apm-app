@@ -181,7 +181,7 @@ func (a *App) handleIssues(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("issues", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to),
 		strconv.Quote(facets.Version), strconv.Quote(facets.Browser), strconv.Quote(facets.Page))
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
-	a.writeCached(w, ck, "querying issues failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying issues failed", func(ctx context.Context) (any, error) {
 		return a.queryIssues(ctx, dsClient, lokiUID, service, env, from, to, facets), nil
 	})
 }

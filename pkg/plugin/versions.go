@@ -82,7 +82,7 @@ func (a *App) handleFrontendVersions(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("frontendversions", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to))
 	lokiClient := queries.NewLokiMetricClient(lokiURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 
-	a.writeCached(w, ck, "querying frontend versions failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying frontend versions failed", func(ctx context.Context) (any, error) {
 		return a.queryFrontendVersions(ctx, lokiClient, service, env, from, to), nil
 	})
 }

@@ -270,7 +270,7 @@ func (a *App) handleEndpointDetail(w http.ResponseWriter, req *http.Request) {
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("endpointdetail", orgID, roundedUnix(from), roundedUnix(to), namespace, service, name, kind, tracesUID, env)
 	headers := req.Header
-	a.writeCached(w, ck, "querying endpoint detail failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying endpoint detail failed", func(ctx context.Context) (any, error) {
 		t := detailTarget{namespace: namespace, service: service, env: env, endpoint: name, kind: kind}
 		return a.queryEndpointDetail(ctx, headers, tracesUID, t, from, to), nil
 	})
@@ -365,13 +365,19 @@ var errorGroupQueries = map[string]bool{"errSelf": true, "errInner": true, "errS
 func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelectors, name, kind string, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
 	serviceScope := scope.service
 	step := metricsStep(from, to)
+	// Tempo answers at most tempoMaxRange: the queries cover the clamped window, so the rates
+	// divide by it too (a 30-day window read about 4.3 times too low).
+	from = clampTempoRange(from, to, step)
 	qs := buildEndpointQueries(s, serviceScope)
 	if !scope.errorGroups {
 		qs = withoutErrorGroups(qs)
 	}
 	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
 	if len(results.failed) == len(qs) {
-		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
+		// A failure, not an answer: Incomplete keeps it out of the response cache.
+		resp := emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
+		resp.Incomplete = incompleteSections(results.failed)
+		return resp
 	}
 
 	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)

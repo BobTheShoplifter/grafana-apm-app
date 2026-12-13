@@ -68,7 +68,13 @@ type ConnectedService struct {
 type ConnectedServicesResponse struct {
 	Inbound  []ConnectedService `json:"inbound"`
 	Outbound []ConnectedService `json:"outbound"`
+	// Incomplete names the queries the metrics store did not answer: the connections they
+	// read are missing or their numbers unknown. Empty when everything answered.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps an answer with failed queries out of the response cache.
+func (r ConnectedServicesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // ---------------------------------------------------------------------------
 // API response models — GraphQL endpoints

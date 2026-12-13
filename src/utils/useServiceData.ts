@@ -76,8 +76,8 @@ export function useServiceData({ service, namespace, envFilter, fromMs, toMs, de
     loading: opsLoading,
     error: opsError,
   } = useFetch<OperationSummary[]>(
-    () => getOperations(namespace, service, fromMs, toMs),
-    [service, namespace, fromMs, toMs]
+    () => getOperations(namespace, service, fromMs, toMs, envFilter || undefined),
+    [service, namespace, fromMs, toMs, envFilter]
   );
   const operations = useMemo(() => rawOperations ?? [], [rawOperations]);
 

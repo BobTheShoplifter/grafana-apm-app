@@ -885,6 +885,7 @@ paths:
                 properties:
                   inbound: { type: array, items: { type: object } }
                   outbound: { type: array, items: { type: object } }
+                  incomplete: { type: array, items: { type: string }, description: "Queries that did not answer (not cached)." }
 
   /services/{namespace}/{service}/graphql:
     get:
@@ -2149,6 +2150,7 @@ paths:
                   to: { type: integer, format: int64 }
                   traces: { type: integer }
                   pairs: { type: integer }
+                  partial: { type: boolean, description: "Some searches did not answer: the sample is partial (not cached)." }
                   patches:
                     type: array
                     items:
@@ -3106,6 +3108,7 @@ components:
         internal: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
         client: { type: array, items: { $ref: "#/components/schemas/EndpointSummary" } }
         durationUnit: { type: string }
+        incomplete: { type: array, items: { type: string }, description: "Groups some of whose queries did not answer (not cached)." }
     EndpointSummary:
       type: object
       properties:
@@ -3318,6 +3321,7 @@ components:
               p95Ms: { type: number }
               p99Ms: { type: number }
         note: { type: string }
+        incomplete: { type: array, items: { type: string }, description: "Columns whose queries did not answer (not cached)." }
 
     ScorecardResponse:
       type: object

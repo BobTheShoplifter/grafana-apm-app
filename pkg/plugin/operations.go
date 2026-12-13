@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -27,7 +26,7 @@ func (a *App) handleOperations(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("operations", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying operations failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying operations failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		if !caps.SpanMetrics.Detected {
 			return []queries.OperationSummary{}, nil
@@ -40,19 +39,20 @@ func (a *App) queryOperations(
 	ctx context.Context,
 	caps queries.Capabilities,
 	namespace, service, environment string,
-	_, to time.Time,
+	from, to time.Time,
 ) []queries.OperationSummary {
 	logger := log.DefaultLogger.With("handler", "operations")
 	callsMetric := caps.SpanMetrics.CallsMetric
 	durationUnit := caps.SpanMetrics.DurationUnit
 	durationBucket := caps.SpanMetrics.DurationMetric
 
-	rangeStr := "[5m]"
+	// Over the selected window (as the endpoints table), not the last 5 minutes before `to`.
+	rangeStr := computeRangeStr(from, to)
 
 	// Build label filter
 	labelFilter := a.otelCfg.ServiceFilter(service, namespace)
 	if environment != "" {
-		labelFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		labelFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	groupBy := a.otelCfg.Labels.SpanName + ", " + a.otelCfg.Labels.SpanKind
@@ -94,14 +94,17 @@ func (a *App) queryOperations(
 		return o
 	}
 
+	// The error rate divides by the unrounded rate (the rounded one is only for display).
+	rawRate := make(map[*queries.OperationSummary]float64)
 	for _, r := range resultMap["rate"] {
 		o := getOrCreate(r)
-		o.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[o] = r.Value.Float()
+		o.Rate = roundTo(rawRate[o], 3)
 	}
 
 	for _, r := range resultMap["error"] {
 		o := getOrCreate(r)
-		o.ErrorRate = calculateErrorRate(r.Value.Float(), o.Rate)
+		o.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[o])
 	}
 
 	for _, r := range resultMap["p50"] {

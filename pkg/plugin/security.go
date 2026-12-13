@@ -210,7 +210,7 @@ func (a *App) handleServiceSecurity(w http.ResponseWriter, req *http.Request) {
 	}
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("security", orgID, roundedUnix(from), roundedUnix(to), namespace, service, env)
-	a.writeCached(w, ck, "querying the service's security data failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the service's security data failed", func(ctx context.Context) (any, error) {
 		caps := a.cachedOrDetectCapabilities(ctx)
 		loki := a.changeLoki(req.Header, a.resolveServiceToken(ctx), env)
 		return a.serviceSecurity(ctx, a.prom(ctx), loki, caps.Security, namespace, service, env, from, to), nil

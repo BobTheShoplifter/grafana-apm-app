@@ -115,7 +115,7 @@ func (a *App) handleScorecard(w http.ResponseWriter, req *http.Request) {
 	if _, ok := cache.get(ck); ok {
 		w.Header().Set("X-Cache", "HIT")
 	}
-	data, err := cache.getOrCompute(ck, func() (any, error) {
+	data, err := cache.getOrCompute(ctx, ck, func(ctx context.Context) (any, error) {
 		return a.computeBaseScorecard(ctx, headers, namespace, service, env), nil
 	})
 	if err != nil {
@@ -596,12 +596,12 @@ func (a *App) fetchConsoleEnrichment(ctx context.Context, namespace, service str
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		deployments, err := a.fetchNaisDeployments(ctx, a.naisToken)
+		page, err := a.fetchNaisDeployments(ctx, a.naisToken, "")
 		if err != nil {
 			logger.Debug("Console deployments query degraded", "error", err)
 			return
 		}
-		for _, d := range deployments {
+		for _, d := range page.deployments {
 			if d.TeamSlug != namespace {
 				continue
 			}

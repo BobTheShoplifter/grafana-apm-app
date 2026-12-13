@@ -103,7 +103,7 @@ func (a *App) handleRuntimeTimeline(w http.ResponseWriter, req *http.Request) {
 	from, to := parseTimeRange(req)
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("runtime-timeline", orgID, roundedUnix(from), roundedUnix(to), namespace, service, environment)
-	a.writeCached(w, ck, "querying the runtime timeline failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying the runtime timeline failed", func(ctx context.Context) (any, error) {
 		return a.runtimeTimeline(ctx, a.prom(ctx), namespace, service, environment, from, to), nil
 	})
 }
@@ -374,9 +374,10 @@ func (a *App) runtimeTimeline(ctx context.Context, client *queries.PrometheusCli
 		defer wg.Done()
 		svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 		if environment != "" {
-			svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+			svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 		}
-		discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, to)
+		// Over the window, not at `to`: a service scaled to 0 still has its runtime history.
+		discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, to, to.Sub(from))
 		if err != nil {
 			logger.Warn("runtime discovery query failed", "error", err)
 			mu.Lock()

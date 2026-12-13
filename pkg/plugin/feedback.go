@@ -76,7 +76,7 @@ func (a *App) handleFeedback(w http.ResponseWriter, req *http.Request) {
 	ck := cacheKey("feedback", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to), sessionID, fingerprint)
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 
-	a.writeCached(w, ck, "querying feedback failed", func() (any, error) {
+	a.writeCached(ctx, w, ck, "querying feedback failed", func(ctx context.Context) (any, error) {
 		return a.queryFeedback(ctx, dsClient, lokiUID, service, env, from, to, sessionID, fingerprint), nil
 	})
 }
