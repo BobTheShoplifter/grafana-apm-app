@@ -547,6 +547,46 @@ func TestBuildFleetRows(t *testing.T) { //nolint:gocyclo // one fixture, many in
 	}
 }
 
+// A window off the steps' boundaries: the plan drops its short head, while the window query
+// counts over the whole window. The MySQL throughput divides that count by the seconds it
+// covers, not by the steps'.
+func TestFleetRowsMySQLThroughputOverTheWindowQuery(t *testing.T) {
+	from := time.Date(2026, 1, 5, 10, 0, 40, 0, time.UTC)
+	to := from.Add(5 * time.Minute)
+	caps := queries.Capabilities{}
+	caps.SpanMetrics.Anchored = true
+	plan := dbFleetPlan(caps, from, to)
+	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan,
+		window: map[string][]queries.PromResult{}, windowSec: dbWindowSeconds(caps, from, to)}
+	snap.buckets = plan.buckets()
+	if secs := plan.coveredSeconds(); secs >= 300 {
+		t.Fatalf("the plan covers %vs: the fixture needs a dropped head", secs)
+	}
+	// 1 query/s over the 300 s the window query reads.
+	snap.window["mysql"] = []queries.PromResult{promRes("300", withLabels(fxMySQLEastNew, dbStatLabel, "queries"))}
+	rows, _ := buildFleetRows(snap, "")
+	r := rowByID(t, rows, "mysql~east~monitoring~mysql-exporter")
+	if r.Throughput == nil || *r.Throughput != 1 {
+		t.Errorf("throughput %v, want 1/s", r.Throughput)
+	}
+	for _, st := range r.Stats {
+		if st.Key == "qps" && st.Value != 1 {
+			t.Errorf("Queries stat %v, want 1/s", st.Value)
+		}
+	}
+	// Without the window query's seconds, they are read from the plan's window.
+	snap.windowSec = 0
+	if rows, _ := buildFleetRows(snap, ""); *rowByID(t, rows, "mysql~east~monitoring~mysql-exporter").Throughput != 1 {
+		t.Error("throughput from the plan's window")
+	}
+	// A long window is read in steps: its counts cover the steps and the partial ends kept (a
+	// 30 s head is not).
+	dayEnd := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
+	if long := dbWindowSeconds(caps, dayEnd.Add(-3*24*time.Hour-30*time.Second), dayEnd); long != 3*24*3600 {
+		t.Errorf("stepped window seconds %v", long)
+	}
+}
+
 func TestMySQLReplicationStates(t *testing.T) {
 	kinds := func(v map[string]float64) string {
 		var out []string

@@ -363,8 +363,12 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 
 // promWindow is the range of a window for a PromQL range selector, in whole seconds.
 func promWindow(from, to time.Time) string {
-	s := int(math.Max(60, math.Round(to.Sub(from).Seconds())))
-	return strconv.Itoa(s) + "s"
+	return strconv.Itoa(promWindowSeconds(from, to)) + "s"
+}
+
+// promWindowSeconds is promWindow's length: the window in whole seconds, at least a minute.
+func promWindowSeconds(from, to time.Time) int {
+	return int(math.Max(60, math.Round(to.Sub(from).Seconds())))
 }
 
 // promStr quotes a label value for a PromQL matcher.
