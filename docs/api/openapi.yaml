@@ -832,6 +832,10 @@ paths:
                   dependencies:
                     type: array
                     items: { $ref: "#/components/schemas/DependencySummary" }
+                  incomplete:
+                    type: array
+                    items: { type: string }
+                    description: The queries that failed; such an answer is not cached.
 
   /services/{namespace}/{service}/queues:
     get:
@@ -1687,17 +1691,24 @@ paths:
                   dependencies:
                     type: array
                     items: { $ref: "#/components/schemas/DependencySummary" }
+                  incomplete:
+                    type: array
+                    items: { type: string }
+                    description: The queries that failed; such an answer is not cached.
 
   /dependencies/{name}:
     get:
       tags: [experimental]
-      summary: One external dependency and its callers. Not cached.
+      summary: >
+        One external dependency and its callers over the window (its last day at most), with the
+        dependency's own p95 over every caller. Not cached.
       parameters:
         - name: name
           in: path
           required: true
           schema: { type: string }
         - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
         "200":

@@ -37,7 +37,7 @@ func (a *App) handleServiceDependencies(w http.ResponseWriter, req *http.Request
 		if !caps.ServiceGraph.Detected {
 			return DependenciesResponse{Dependencies: []DependencySummary{}}, nil
 		}
-		return DependenciesResponse{Dependencies: a.queryDependencies(ctx, from, to, service, "", namespace, filterEnv)}, nil
+		return a.queryDependencies(ctx, from, to, service, "", namespace, filterEnv), nil
 	})
 }
 
@@ -63,7 +63,7 @@ func (a *App) handleGlobalDependencies(w http.ResponseWriter, req *http.Request)
 		if !caps.ServiceGraph.Detected {
 			return DependenciesResponse{Dependencies: []DependencySummary{}}, nil
 		}
-		return DependenciesResponse{Dependencies: a.queryDependencies(ctx, from, to, "", "", "", filterEnv)}, nil
+		return a.queryDependencies(ctx, from, to, "", "", "", filterEnv), nil
 	})
 }
 
@@ -213,7 +213,8 @@ func (a *App) queryNamespaceDependencies(
 	return result
 }
 
-// handleDependencyDetail returns RED metrics and upstream services for a specific dependency.
+// handleDependencyDetail returns RED metrics and upstream services for a specific dependency,
+// over the window (its last day for a longer one, as the dependency lists).
 // GET /dependencies/{name}?from=&to=&environment=
 func (a *App) handleDependencyDetail(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
@@ -238,10 +239,9 @@ func (a *App) handleDependencyDetail(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	to := parseUnixParam(req, "to", now)
+	from, to := parseTimeRange(req)
 
-	detail := a.queryDependencyDetail(ctx, caps, to, depName, filterEnv)
+	detail := a.queryDependencyDetail(ctx, caps, from, to, depName, filterEnv)
 	writeJSON(w, detail)
 }
 
@@ -252,6 +252,8 @@ func (a *App) handleDependencyDetail(w http.ResponseWriter, req *http.Request) {
 // Note: environment filtering is applied to both service graph and
 // spanmetrics queries. Service graph metrics carry the environment label
 // as an external label from Mimir (set per-cluster by the collector).
+// A query that fails is named in Incomplete, which keeps the answer out of
+// the response cache: its numbers would read 0 (no calls, no errors).
 func (a *App) queryDependencies(
 	ctx context.Context,
 	from, to time.Time,
@@ -259,7 +261,7 @@ func (a *App) queryDependencies(
 	filterServer string,
 	_ string,
 	filterEnvironment string,
-) []DependencySummary {
+) DependenciesResponse {
 	logger := log.DefaultLogger.With("handler", "dependencies")
 	rangeStr := computeRangeStr(from, to)
 	sgp := a.serviceGraphPrefix()
@@ -320,6 +322,13 @@ func (a *App) queryDependencies(
 	}
 
 	resultMap := a.runInstantQueries(ctx, to, allJobs, logger)
+	// runInstantQueries leaves a failed query out of the map (an empty answer is in it).
+	var incomplete []string
+	for _, j := range allJobs {
+		if _, ok := resultMap[j.Name]; !ok {
+			incomplete = append(incomplete, j.Name)
+		}
+	}
 
 	// Build db_system and messaging_system maps from service graph rate results.
 	// These labels are now available directly on service graph metrics.
@@ -423,7 +432,7 @@ func (a *App) queryDependencies(
 		return result[i].Impact > result[j].Impact
 	})
 
-	return result
+	return DependenciesResponse{Dependencies: result, Incomplete: incomplete}
 }
 
 // spanmetricsQuery is a named query for the spanmetrics supplement.

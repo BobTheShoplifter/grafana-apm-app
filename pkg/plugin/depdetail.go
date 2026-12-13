@@ -10,16 +10,17 @@ import (
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
 
-// queryDependencyDetail returns RED metrics + upstream callers + operations for a dependency.
+// queryDependencyDetail returns RED metrics + upstream callers + operations for a dependency,
+// over [from, to] (computeRangeStr: its last day at most, as the dependency lists read it).
 func (a *App) queryDependencyDetail(
 	ctx context.Context,
 	caps queries.Capabilities,
-	to time.Time,
+	from, to time.Time,
 	depName string,
 	filterEnvironment string,
 ) DependencyDetailResponse {
 	logger := log.DefaultLogger.With("handler", "dependency-detail", "dep", depName)
-	rangeStr := "[5m]"
+	rangeStr := computeRangeStr(from, to)
 	sgp := a.serviceGraphPrefix()
 	cfg := a.otelCfg
 	labelFilter := fmt.Sprintf(`%s=~"%s"`, cfg.Labels.Server, addressMatchRegex(depName))
@@ -44,6 +45,11 @@ func (a *App) queryDependencyDetail(
 		`histogram_quantile(0.95, sum by (%s, %s) (rate(%s%s{%s}%s)))`,
 		cfg.Labels.Client, cfg.Labels.Le,
 		sgp, cfg.ServiceGraph.RequestServerBucket, labelFilter, rangeStr,
+	)
+	// The dependency's own p95, over every caller's requests (the largest caller's p95 is not it).
+	p95AllQuery := fmt.Sprintf(
+		`histogram_quantile(0.95, sum by (%s) (rate(%s%s{%s}%s)))`,
+		cfg.Labels.Le, sgp, cfg.ServiceGraph.RequestServerBucket, labelFilter, rangeStr,
 	)
 	// Spanmetrics supplement: find upstream callers that target this dependency
 	// via server_address or http_host. Uses regex matching to handle address
@@ -88,6 +94,7 @@ func (a *App) queryDependencyDetail(
 		{"rate", rateQuery},
 		{"error", errorQuery},
 		{"p95", p95Query},
+		{"p95All", p95AllQuery},
 		{"smUpRate", smUpRateQ},
 		{"smUpErr", smUpErrQ},
 	}
@@ -126,7 +133,7 @@ func (a *App) queryDependencyDetail(
 	}
 
 	// Query operations that target this dependency via spanmetrics peer_service dimension
-	operations := a.queryDependencyOperations(ctx, caps, to, depName, filterEnvironment)
+	operations := a.queryDependencyOperations(ctx, caps, rangeStr, to, depName, filterEnvironment)
 
 	return DependencyDetailResponse{
 		Dependency: DependencySummary{
@@ -153,7 +160,7 @@ type upstreamData struct {
 
 // aggregateUpstreams merges service graph and spanmetric upstream callers,
 // deduplicating services present in both sources. Returns the upstream list
-// and aggregate totals (rate, error, p95).
+// and aggregate totals (rate, error, p95: the dependency's own, over every caller).
 func (a *App) aggregateUpstreams(
 	resultMap map[string][]queries.PromResult,
 	caps queries.Capabilities,
@@ -196,13 +203,14 @@ func (a *App) aggregateUpstreams(
 			continue
 		}
 		if u, ok := upstreams[client]; ok {
-			v := r.Value.Float()
-			if isValidMetricValue(v) {
+			if v := r.Value.Float(); isValidMetricValue(v) {
 				u.p95 = v
-				if v > totalP95 {
-					totalP95 = v
-				}
 			}
+		}
+	}
+	for _, r := range resultMap["p95All"] {
+		if v := r.Value.Float(); isValidMetricValue(v) {
+			totalP95 = v
 		}
 	}
 
@@ -281,11 +289,12 @@ func (a *App) aggregateUpstreams(
 	return list, totalRate, totalError, totalP95
 }
 
-// queryDependencyOperations queries spanmetrics for operations calling this dependency.
-// Tries peer_service first, then falls back to server_address / http_host.
+// queryDependencyOperations queries spanmetrics for operations calling this dependency over
+// rangeStr before to. Tries peer_service first, then falls back to server_address / http_host.
 func (a *App) queryDependencyOperations(
 	ctx context.Context,
 	caps queries.Capabilities,
+	rangeStr string,
 	to time.Time,
 	depName string,
 	filterEnvironment string,
@@ -295,8 +304,6 @@ func (a *App) queryDependencyOperations(
 	callsMetric := caps.SpanMetrics.CallsMetric
 	durationUnit := caps.SpanMetrics.DurationUnit
 	durationBucket := caps.SpanMetrics.DurationMetric
-
-	rangeStr := "[5m]"
 
 	envFilter := ""
 	if m := envMatcher(cfg.Labels.DeploymentEnv, filterEnvironment); m != "" {
