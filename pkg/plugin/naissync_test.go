@@ -1,9 +1,11 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -451,5 +453,209 @@ func TestNaisSyncFallsBackToTheNewestPage(t *testing.T) {
 	}
 	if len(mock.anns) != 1 {
 		t.Errorf("synced %d annotations, want 1", len(mock.anns))
+	}
+}
+
+// naisPagesServer serves pages of the deployments connection by cursor; fail(cursor) answers
+// a page with a 502 instead.
+func naisPagesServer(t *testing.T, pages map[string]string, fail func(cursor string) bool) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var asked []string
+	nais := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Variables struct {
+				After string `json:"after"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		asked = append(asked, req.Variables.After)
+		mu.Unlock()
+		if fail != nil && fail(req.Variables.After) {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(pages[req.Variables.After]))
+	}))
+	t.Cleanup(nais.Close)
+	return nais, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+}
+
+// syncedDeployIDs lists the deploy ids the annotations carry, sorted.
+func syncedDeployIDs(mock *mockAnnotationsAPI) string {
+	var ids []string
+	for _, ann := range mock.anns {
+		for _, tag := range ann.Tags {
+			if strings.HasPrefix(tag, "deploy-id:") {
+				ids = append(ids, strings.TrimPrefix(tag, "deploy-id:"))
+			}
+		}
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, ",")
+}
+
+var sixDeployPages = map[string]string{
+	"":   naisPage("c1", [2]string{"d6", "2026-07-03T10:06:00Z"}, [2]string{"d5", "2026-07-03T10:05:00Z"}),
+	"c1": naisPage("c2", [2]string{"d4", "2026-07-03T10:04:00Z"}, [2]string{"d3", "2026-07-03T10:03:00Z"}),
+	"c2": naisPage("c3", [2]string{"d2", "2026-07-03T10:02:00Z"}, [2]string{"d1", "2026-07-03T10:01:00Z"}),
+	"c3": naisPage("", [2]string{"d0", "2026-07-03T10:00:00Z"}),
+}
+
+// A page that fails partway through paging back leaves the older deploys unsynced: the
+// watermark stays, and the next pass pages back over them.
+func TestNaisSyncKeepsTheWatermarkWhenAPageFails(t *testing.T) {
+	var broken sync.Mutex
+	down := true
+	nais, _ := naisPagesServer(t, sixDeployPages, func(cursor string) bool {
+		broken.Lock()
+		defer broken.Unlock()
+		return down && cursor == "c1"
+	})
+	mock := &mockAnnotationsAPI{}
+	grafana := mock.server(t)
+	defer grafana.Close()
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+	watermark := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)
+
+	through, err := app.syncNaisDeployments(context.Background(), "tok", watermark)
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Errorf("err = %v, want the failed page's 502", err)
+	}
+	if !through.Equal(watermark) {
+		t.Errorf("through = %v, want the old watermark %v", through, watermark)
+	}
+	if got := syncedDeployIDs(mock); got != "d5,d6" {
+		t.Errorf("synced %s, want the first page's deploys", got)
+	}
+
+	broken.Lock()
+	down = false
+	broken.Unlock()
+	through, err = app.syncNaisDeployments(context.Background(), "tok", through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
+		t.Errorf("through = %v, want %v", through, want)
+	}
+	if got := syncedDeployIDs(mock); got != "d1,d2,d3,d4,d5,d6" {
+		t.Errorf("synced %s after the retry", got)
+	}
+}
+
+// An annotation that is not written, by an API error or by the pass's timeout running out
+// partway, keeps the watermark: the next pass writes it.
+func TestNaisSyncKeepsTheWatermarkWhenAnAnnotationIsNotWritten(t *testing.T) {
+	watermark := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		failing func(posts int, body string, cancel context.CancelFunc) bool
+	}{
+		{"api error", func(_ int, body string, _ context.CancelFunc) bool {
+			return strings.Contains(body, "deploy-id:d4")
+		}},
+		{"timeout", func(posts int, _ string, cancel context.CancelFunc) bool {
+			if posts == 2 {
+				cancel() // the pass's deadline runs out during the second write
+				return true
+			}
+			return false
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nais, _ := naisPagesServer(t, sixDeployPages, nil)
+			mock := &mockAnnotationsAPI{}
+			inner := mock.server(t)
+			defer inner.Close()
+			var (
+				mu     sync.Mutex
+				posts  int
+				broken = true
+			)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					mu.Lock()
+					posts++
+					fail := broken && tc.failing(posts, string(body), cancel)
+					mu.Unlock()
+					if fail {
+						http.Error(w, "database is locked", http.StatusInternalServerError)
+						return
+					}
+				}
+				inner.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer grafana.Close()
+			app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+				settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+			through, err := app.syncNaisDeployments(ctx, "tok", watermark)
+			if err == nil {
+				t.Error("a pass that left a deploy unwritten reported no error")
+			}
+			if !through.Equal(watermark) {
+				t.Errorf("through = %v, want the old watermark %v", through, watermark)
+			}
+			if got := syncedDeployIDs(mock); got == "d1,d2,d3,d4,d5,d6" {
+				t.Fatalf("every deploy was written: the failure was not exercised")
+			}
+
+			mu.Lock()
+			broken = false
+			mu.Unlock()
+			through, err = app.syncNaisDeployments(context.Background(), "tok", through)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
+				t.Errorf("through = %v, want %v", through, want)
+			}
+			if got := syncedDeployIDs(mock); got != "d1,d2,d3,d4,d5,d6" {
+				t.Errorf("synced %s after the retry", got)
+			}
+		})
+	}
+}
+
+// A backlog deeper than the page cap still moves the watermark to the newest deploy: a pass
+// can't page past the cap, so holding it would re-read the same pages every minute.
+func TestNaisSyncAdvancesAtThePageCap(t *testing.T) {
+	pages := map[string]string{}
+	start := time.Date(2026, 7, 3, 12, 0, 0, 0, time.UTC)
+	for i := range naisSyncMaxPages + 2 {
+		cursor, next := "", "c"+strconv.Itoa(i+1)
+		if i > 0 {
+			cursor = "c" + strconv.Itoa(i)
+		}
+		at := start.Add(-time.Duration(i) * time.Minute).Format(time.RFC3339)
+		pages[cursor] = naisPage(next, [2]string{"p" + strconv.Itoa(i), at})
+	}
+	nais, asked := naisPagesServer(t, pages, nil)
+	mock := &mockAnnotationsAPI{}
+	grafana := mock.server(t)
+	defer grafana.Close()
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+	through, err := app.syncNaisDeployments(context.Background(), "tok", start.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !through.Equal(start) {
+		t.Errorf("through = %v, want the newest deploy %v", through, start)
+	}
+	if n := len(asked()); n != naisSyncMaxPages {
+		t.Errorf("read %d pages, want the cap %d", n, naisSyncMaxPages)
 	}
 }
