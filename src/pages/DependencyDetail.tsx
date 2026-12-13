@@ -418,33 +418,40 @@ function DependencyDetail() {
                     </tr>
                   </thead>
                   <tbody>
-                    {sorted.map((upstream) => (
-                      <tr
-                        key={upstream.name}
-                        className={styles.clickableRow}
-                        onClick={() => {
-                          const ns = serviceNsMap.get(upstream.name);
-                          if (ns) {
-                            appNavigate(`services/${encodeURIComponent(ns)}/${encodeURIComponent(upstream.name)}`);
+                    {sorted.map((upstream) => {
+                      // Only a caller in the service list has a page; '' is a service without a namespace.
+                      const ns = serviceNsMap.get(upstream.name);
+                      const linked = ns !== undefined;
+                      return (
+                        <tr
+                          key={upstream.name}
+                          className={linked ? styles.clickableRow : undefined}
+                          onClick={
+                            linked
+                              ? () =>
+                                  appNavigate(
+                                    `services/${encodeURIComponent(ns || '_')}/${encodeURIComponent(upstream.name)}`
+                                  )
+                              : undefined
                           }
-                        }}
-                      >
-                        <td className={styles.linkNameCell} title={upstream.name}>
-                          <Icon name="gf-layout-simple" size="sm" />
-                          <span style={{ marginLeft: 8 }}>{upstream.name}</span>
-                        </td>
-                        <td className={styles.numCell}>{formatRate(upstream.rate)}</td>
-                        <td className={upstream.errorRate > 0 ? styles.errorCell : styles.numCell}>
-                          {formatErrorRate(upstream.errorRate)}
-                        </td>
-                        <td className={styles.numCell}>
-                          {formatDuration(upstream.p95Duration, upstream.durationUnit)}
-                        </td>
-                        <td className={styles.numCell}>
-                          <ImpactBar impact={upstream.impact} />
-                        </td>
-                      </tr>
-                    ))}
+                        >
+                          <td className={linked ? styles.linkNameCell : styles.plainNameCell} title={upstream.name}>
+                            <Icon name="gf-layout-simple" size="sm" />
+                            <span style={{ marginLeft: 8 }}>{upstream.name}</span>
+                          </td>
+                          <td className={styles.numCell}>{formatRate(upstream.rate)}</td>
+                          <td className={upstream.errorRate > 0 ? styles.errorCell : styles.numCell}>
+                            {formatErrorRate(upstream.errorRate)}
+                          </td>
+                          <td className={styles.numCell}>
+                            {formatDuration(upstream.p95Duration, upstream.durationUnit)}
+                          </td>
+                          <td className={styles.numCell}>
+                            <ImpactBar impact={upstream.impact} />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -649,6 +656,12 @@ const getStyles = (theme: GrafanaTheme2) => ({
     overflow: hidden;
     text-overflow: ellipsis;
     color: ${theme.colors.text.link};
+  `,
+  plainNameCell: css`
+    font-weight: ${theme.typography.fontWeightMedium};
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   `,
 });
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import DependencyDetail from './DependencyDetail';
 import { refreshTimeRange } from '../utils/timeRange';
@@ -130,5 +130,19 @@ describe('DependencyDetail', () => {
         expect(fn).toHaveBeenCalledTimes(1);
       }
     });
+  });
+
+  it('opens an upstream service, and leaves one the service list does not know unlinked', async () => {
+    renderPage();
+    const unknown = (await screen.findByText('unknown-caller')).closest('tr')!;
+    const known = screen.getByText('checkout').closest('tr')!;
+    await waitFor(() => expect(known.className).not.toBe(unknown.className));
+
+    fireEvent.click(unknown);
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/a\/nais-apm-app\/dependencies\/redis/);
+
+    // A service without a namespace opens under the '_' placeholder.
+    fireEvent.click(screen.getByText('legacy-job'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/a/nais-apm-app/services/_/legacy-job');
   });
 });
