@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -180,7 +181,9 @@ type tmPart struct {
 // buckets on multiples of the step, so the scan cut at a whole hour (errorTypesSplit) returns
 // the same buckets: the settled hours before the cut are kept (errorHistoryAnswers), and only
 // the rest is read again. The first bucket starts where an uncut scan's does (the step at or
-// before from), so the kept hours read before it are dropped.
+// before from), so the kept hours read before it are dropped. The recent part is kept whole:
+// Tempo rounds its end up to the step and stamps a bucket at its end, so the bucket holding
+// the window's last partial step is stamped after to.
 func errorTypesRange(ctx context.Context, api *tempoAPI, query string, from, to time.Time, step time.Duration) ([]tmSeries, error) {
 	histFrom, split, ok := errorTypesSplit(from, to, step, time.Now())
 	if !ok {
@@ -211,7 +214,7 @@ func errorTypesRange(ctx context.Context, api *tempoAPI, query string, from, to 
 	first := from.Truncate(step).UnixMilli()
 	return mergeTMSeries(
 		tmPart{series: hist, fromMs: first, toMs: split.UnixMilli()},
-		tmPart{series: recent, fromMs: split.UnixMilli(), toMs: to.UnixMilli() + 1},
+		tmPart{series: recent, fromMs: split.UnixMilli(), toMs: math.MaxInt64},
 	), nil
 }
 
