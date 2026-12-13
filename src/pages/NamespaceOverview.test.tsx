@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import NamespaceOverview from './NamespaceOverview';
 import { getServices } from '../api/client';
 
@@ -31,12 +31,19 @@ jest.mock('../components/ServiceGraph', () => ({
 }));
 jest.mock('../components/CopyMermaidButton', () => ({ CopyMermaidButton: () => null }));
 
+let navigate: NavigateFunction;
+function GrabNavigate() {
+  navigate = useNavigate();
+  return null;
+}
+
 function renderPage(search: string) {
   return render(
     <MemoryRouter
       initialEntries={[`/namespaces/shop${search}`]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
     >
+      <GrabNavigate />
       <Routes>
         <Route path="/namespaces/:namespace" element={<NamespaceOverview />} />
       </Routes>
@@ -60,5 +67,13 @@ describe('NamespaceOverview', () => {
         { namespace: 'shop' }
       )
     );
+  });
+
+  it('drops the "was N" deltas after switching to an absolute range', async () => {
+    renderPage('');
+    expect(await screen.findAllByText('was 0')).toHaveLength(1);
+
+    await act(async () => navigate('/namespaces/shop?from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z'));
+    await waitFor(() => expect(screen.queryByText(/^was \d+$/)).not.toBeInTheDocument());
   });
 });

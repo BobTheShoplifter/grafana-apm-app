@@ -147,11 +147,16 @@ function StatusBoard() {
   const rangeDuration = toMs - fromMs;
   const prevFromMs = fromMs - rangeDuration;
   const prevToMs = fromMs;
-  const { data: prevServices, refetch: refetchPrev } = useFetch<ServiceSummary[]>(
+  const skipPrev = !isRelativeRange || cardSize === 'sm';
+  const prev = useFetch<ServiceSummary[]>(
     () => getServices(prevFromMs, prevToMs, 60, false, { namespace: decodedNs }),
     [prevFromMs, prevToMs, decodedNs],
-    { skip: !isRelativeRange || cardSize === 'sm' }
+    { skip: skipPrev }
   );
+  const refetchPrev = prev.refetch;
+  // useFetch keeps its last answer when it is skipped or a refetch fails; that answer is for
+  // another range, so it must not feed the deltas.
+  const prevServices = skipPrev || prev.error ? null : prev.data;
 
   // Sparklines only for lg
   const { data: sparklineResult, refetch: refetchSparklines } = useFetch<ServiceSummary[]>(

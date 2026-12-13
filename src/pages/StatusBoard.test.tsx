@@ -104,4 +104,22 @@ describe('StatusBoard', () => {
     expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
     expect(screen.getByText('api-gw')).toBeInTheDocument();
   });
+
+  it('drops the previous-period arrows after switching to an absolute range', async () => {
+    const absoluteTo = Date.parse('2026-12-11T04:00:00.000Z');
+    // The current window of the relative range, its previous window, and the absolute window.
+    mockGetServices.mockImplementation((_from: number, to: number) =>
+      Promise.resolve([{ ...SERVICES[0], rate: to === absoluteTo ? 50 : to > Date.now() - 60_000 ? 10 : 2 }])
+    );
+    const { container } = renderBoard('myteam', '?size=md&rotation=0');
+    await waitFor(() => expect(container.textContent).toContain('↑'));
+
+    await act(async () =>
+      navigate(
+        '/a/nais-apm-app/namespaces/myteam/status?size=md&rotation=0&from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z'
+      )
+    );
+    expect(await screen.findByText(/50\.00 req\/s/)).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/[↑↓→]/);
+  });
 });
