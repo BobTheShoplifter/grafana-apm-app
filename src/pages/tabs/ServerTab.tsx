@@ -246,6 +246,19 @@ export function ServerTab({
 
 const PAGE_SIZE = 25;
 
+/**
+ * The page to show: a page from the URL (a shared link, or a list that has since shrunk) can be
+ * past the end or not a number, and would show an empty table. Pure.
+ */
+function clampPage(requested: number, totalPages: number): number {
+  return Math.max(0, Math.min(Number.isFinite(requested) ? Math.floor(requested) : 0, totalPages - 1));
+}
+
+/** "26–50 of 80", or "0 of 0" when nothing matches. Pure. */
+function pageRange(page: number, rows: number): string {
+  return rows === 0 ? '0 of 0' : `${page * PAGE_SIZE + 1}–${Math.min((page + 1) * PAGE_SIZE, rows)} of ${rows}`;
+}
+
 function EndpointSection({
   title,
   subtitle,
@@ -289,7 +302,7 @@ function EndpointSection({
   const sortField = (urlPrefix ? urlSortField : localSortField) as SortField;
   const sortDir = (urlPrefix ? urlSortDir : localSortDir) as 'asc' | 'desc';
   const search = urlPrefix ? urlSearch : localSearch;
-  const page = urlPrefix ? urlPage : localPage;
+  const requestedPage = urlPrefix ? urlPage : localPage;
 
   // Several URL params that change together must change in ONE update: React Router hands
   // every setSearchParams call of a render the same "previous" params, so a second call
@@ -349,6 +362,7 @@ function EndpointSection({
   }, [filtered, sortField, sortDir]);
 
   const totalPages = Math.ceil(sorted.length / PAGE_SIZE);
+  const page = clampPage(requestedPage, totalPages);
   const paged = sorted.length > PAGE_SIZE ? sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : sorted;
 
   const toggleSort = (field: SortField) => {
@@ -373,7 +387,8 @@ function EndpointSection({
       </h4>
       {!collapsed && (
         <>
-          {endpoints.length > PAGE_SIZE && (
+          {/* Shown while a filter is set too, so a search from the URL can be seen and cleared. */}
+          {(endpoints.length > PAGE_SIZE || !!search) && (
             <div className={styles.tableControls}>
               <Input
                 prefix={<Icon name="search" />}
@@ -388,9 +403,7 @@ function EndpointSection({
                 </span>
               )}
               <div className={styles.pagination}>
-                <span className={styles.pageInfo}>
-                  {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, sorted.length)} of {sorted.length}
-                </span>
+                <span className={styles.pageInfo}>{pageRange(page, sorted.length)}</span>
                 <IconButton
                   name="angle-left"
                   aria-label="Previous page"
@@ -590,7 +603,7 @@ function GraphQLSection({
   const sortField = (urlPrefix ? urlSortField : localSortField) as GQLSortField;
   const sortDir = (urlPrefix ? urlSortDir : localSortDir) as 'asc' | 'desc';
   const search = urlPrefix ? urlSearch : localSearch;
-  const page = urlPrefix ? urlPage : localPage;
+  const requestedPage = urlPrefix ? urlPage : localPage;
 
   // One URL update per change: see EndpointSection.
   const setPage = urlPrefix ? setUrlPage : setLocalPage;
@@ -664,6 +677,7 @@ function GraphQLSection({
   }, [filtered, sortField, sortDir]);
 
   const totalPages = Math.ceil(sorted.length / PAGE_SIZE);
+  const page = clampPage(requestedPage, totalPages);
   const paged = sorted.length > PAGE_SIZE ? sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) : sorted;
 
   const toggleSort = (field: GQLSortField) => {
@@ -694,7 +708,8 @@ function GraphQLSection({
       </h4>
       {!collapsed && (
         <>
-          {operations.length > PAGE_SIZE && (
+          {/* Shown while a filter is set too, so a search from the URL can be seen and cleared. */}
+          {(operations.length > PAGE_SIZE || !!search) && (
             <div className={styles.tableControls}>
               <Input
                 prefix={<Icon name="search" />}
@@ -709,9 +724,7 @@ function GraphQLSection({
                 </span>
               )}
               <div className={styles.pagination}>
-                <span className={styles.pageInfo}>
-                  {page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, sorted.length)} of {sorted.length}
-                </span>
+                <span className={styles.pageInfo}>{pageRange(page, sorted.length)}</span>
                 <IconButton
                   name="angle-left"
                   aria-label="Previous page"
