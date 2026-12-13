@@ -173,6 +173,92 @@ func TestServerIDsCollide(t *testing.T) {
 	if a.id != "redis~east~shop~cache~cache-a" || b.id != "redis~east~shop~cache~cache-b" {
 		t.Errorf("ids: %s %s", a.id, b.id)
 	}
+	// The one that reports at the window's end keeps the name alone, wherever it comes.
+	a.current = false
+	b.current = true
+	serverIDs([]*dbServer{a, b})
+	if a.id != "redis~east~shop~cache~cache-a" || b.id != "redis~east~shop~cache" {
+		t.Errorf("ids with a current server: %s %s", a.id, b.id)
+	}
+}
+
+// A renamed exporter Deployment under the same job: the server that reports at the window's
+// end keeps the id a short window gives it, the old one gets its workload appended.
+func TestServerIDStableAcrossWindows(t *testing.T) {
+	cur := labelsOf("job", "mysql-exporter", "namespace", "monitoring", "pod", "mysql-exporter-v2-6f7d8c9b5-xyzab", "instance", "10.0.0.7:9104")
+	old := labelsOf("job", "mysql-exporter", "namespace", "monitoring", "pod", "mysql-exporter-5d8f7c9b4-abcde", "instance", "10.0.0.1:9104")
+	id := "mysql~_~monitoring~mysql-exporter"
+	short := fleetOf(tagged("mysql", cur), tagged("mysql"+nowSuffix, cur))
+	long := fleetOf(tagged("mysql", old), tagged("mysql", cur), tagged("mysql"+nowSuffix, cur))
+	if short[id] == nil || long[id] == nil || long[id].discriminator != "mysql-exporter-v2" {
+		t.Fatalf("the current server's id: 1h %v, 7d %v", keysOf(short), keysOf(long))
+	}
+	if s := long[id+"~mysql-exporter"]; s == nil || s.current {
+		t.Errorf("the old server: %v", keysOf(long))
+	}
+	// Neither reports at the window's end: both get their workload.
+	gone := fleetOf(tagged("mysql", old), tagged("mysql", cur))
+	if gone[id+"~mysql-exporter"] == nil || gone[id+"~mysql-exporter-v2"] == nil {
+		t.Errorf("no current server: %v", keysOf(gone))
+	}
+}
+
+// A CloudNativePG pod that restarted on a new address, in a store without topology labels, is
+// one cluster: only same-named clusters in two Kubernetes clusters report on both addresses at
+// the window's end.
+func TestCNPGPodRestartIsNotAmbiguous(t *testing.T) {
+	pod := func(kind, name, instance string) queries.PromResult {
+		return tagged(kind, labelsOf("namespace", "shop", "cluster_name", "orders-pg", "pod", name, "instance", instance))
+	}
+	if q := exporterTargetsQuery("3600s"); !strings.Contains(q, `label_replace(cnpg_collector_collections_total, "apm_db", "postgres_now"`) {
+		t.Errorf("the targets query does not read the pods at the window's end: %s", q)
+	}
+	window := []queries.PromResult{
+		pod("postgres", "orders-pg-1", "10.0.1.1:9187"), pod("postgres", "orders-pg-1", "10.0.1.9:9187"), pod("postgres", "orders-pg-2", "10.0.1.2:9187"),
+	}
+	for _, c := range []struct {
+		name      string
+		now       []queries.PromResult
+		ambiguous bool
+	}{
+		{"restarted", []queries.PromResult{pod("postgres_now", "orders-pg-1", "10.0.1.9:9187"), pod("postgres_now", "orders-pg-2", "10.0.1.2:9187")}, false},
+		{"restarted pod gone", []queries.PromResult{pod("postgres_now", "orders-pg-2", "10.0.1.2:9187")}, false},
+		{"two clusters", []queries.PromResult{pod("postgres_now", "orders-pg-1", "10.0.1.1:9187"), pod("postgres_now", "orders-pg-1", "10.0.1.9:9187")}, true},
+		{"nothing reports now", nil, true},
+	} {
+		f := discoverServers(parseExporterTargets(append(append([]queries.PromResult{}, window...), c.now...)))
+		if len(f.servers) != 1 || f.servers[0].ambiguous != c.ambiguous {
+			t.Errorf("%s: servers %d, ambiguous %v, want %v", c.name, len(f.servers), len(f.servers) > 0 && f.servers[0].ambiguous, c.ambiguous)
+		}
+	}
+}
+
+// After a Redis failover in the window each instance has had both roles: the role at the
+// window's end says which is the primary (the one a service's in-cluster name ties to).
+func TestRedisRoleAtTheWindowsEnd(t *testing.T) {
+	r0 := labelsOf("job", "cache", "namespace", "shop", "cluster", "east", "pod", "cache-0", "instance", "10.0.0.2:9121")
+	r1 := labelsOf("job", "cache", "namespace", "shop", "cluster", "east", "pod", "cache-1", "instance", "10.0.0.3:9121")
+	res := []queries.PromResult{tagged("redis", r0), tagged("redis", r1),
+		tagged("redis_info", r0, "role", "master"), tagged("redis_info", r0, "role", "slave"),
+		tagged("redis_info", r1, "role", "master"), tagged("redis_info", r1, "role", "slave"),
+		tagged("redis_info_now", r0, "role", "slave"), tagged("redis_info_now", r1, "role", "master")}
+	roles := func(res []queries.PromResult) map[string]string {
+		out := map[string]string{}
+		for _, t := range parseExporterTargets(res) {
+			out[t.labels["instance"]] = t.role
+		}
+		return out
+	}
+	if got := roles(res); got["10.0.0.2:9121"] != "slave" || got["10.0.0.3:9121"] != "master" {
+		t.Errorf("roles now: %v", got)
+	}
+	// Without the role now, two roles in the window name no primary.
+	if got := roles(res[:6]); got["10.0.0.2:9121"] != "" || got["10.0.0.3:9121"] != "" {
+		t.Errorf("roles in the window: %v", got)
+	}
+	if got := roles(res[:3]); got["10.0.0.2:9121"] != "master" {
+		t.Errorf("one role in the window: %v", got)
+	}
 }
 
 // Exporters outside Kubernetes (Docker Compose, a VM): no pod label, the instance is the
@@ -584,6 +670,53 @@ func TestFleetRowsMySQLThroughputOverTheWindowQuery(t *testing.T) {
 	dayEnd := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
 	if long := dbWindowSeconds(caps, dayEnd.Add(-3*24*time.Hour-30*time.Second), dayEnd); long != 3*24*3600 {
 		t.Errorf("stepped window seconds %v", long)
+	}
+}
+
+// A Redis failover inside one step: both members report both roles in it. The step keeps its
+// throughput (each member was the primary for part of it) instead of counting neither.
+func TestFleetRowsRedisFailoverStep(t *testing.T) {
+	from := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	plan := planSpanMetrics(from, from.Add(10*time.Minute), true)
+	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan, window: map[string][]queries.PromResult{}}
+	snap.buckets = plan.buckets()
+	n := len(snap.buckets)
+	const failover = 5
+	pts := func(v string, keep func(i int) bool) []queries.PromValue {
+		var out []queries.PromValue
+		for i := 0; i < n; i++ {
+			if keep(i) {
+				out = append(out, queries.NewPromValue(float64(snap.buckets[i].endMs/1000), v))
+			}
+		}
+		return out
+	}
+	all := func(int) bool { return true }
+	r := func(m map[string]string, key string, vals []queries.PromValue) queries.PromResult {
+		return queries.PromResult{Metric: withLabels(m, dbStatLabel, key), Values: vals}
+	}
+	// Range results come sorted by labels: role="master" before role="slave".
+	snap.series = []queries.PromResult{
+		r(fxRedis0, "redis_tp", pts("600", all)),
+		r(fxRedis1, "redis_tp", pts("600", all)),
+		r(withLabels(fxRedis0, "role", "master"), "redis_role", pts("1", func(i int) bool { return i <= failover })),
+		r(withLabels(fxRedis0, "role", "slave"), "redis_role", pts("1", func(i int) bool { return i >= failover })),
+		r(withLabels(fxRedis1, "role", "master"), "redis_role", pts("1", func(i int) bool { return i >= failover })),
+		r(withLabels(fxRedis1, "role", "slave"), "redis_role", pts("1", func(i int) bool { return i <= failover })),
+	}
+	rows, _ := buildFleetRows(snap, "")
+	row := rowByID(t, rows, "redis~east~shop~cache-redis")
+	for i, v := range row.ThroughputSeries {
+		want := 10.0
+		if i == failover {
+			want = 20
+		}
+		if v == nil || *v != want {
+			t.Errorf("step %d: throughput %v, want %v", i, v, want)
+		}
+	}
+	if row.Members[0].Role != "replica" || row.Members[1].Role != "primary" {
+		t.Errorf("roles after the failover: %+v", row.Members)
 	}
 }
 

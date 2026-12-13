@@ -166,6 +166,8 @@ type dbServer struct {
 	// discriminator tells the server from another with the same id (pod workload or address).
 	discriminator string
 	ambiguous     bool
+	// current: one of its targets reports at the window's end.
+	current bool
 }
 
 type dbServerMember struct {
@@ -374,6 +376,7 @@ func discoverServers(targets []dbTarget) dbFleet {
 			return &dbServer{kind: t.kind, name: name, fallbackTitle: title, namespace: t.labels["namespace"], scopeLabel: sl, scope: sv,
 				discriminator: disc, target: dbTarget{kind: t.kind, labels: base, name: name}}
 		})
+		s.current = s.current || t.current
 		m := s.member(memberName)
 		if !containsString(m.instances, instance) {
 			m.instances = append(m.instances, instance)
@@ -457,19 +460,38 @@ func idSegment(s string) string {
 }
 
 // serverIDs names each server kind~scope~namespace~name, with its pod workload or address
-// appended when two servers would share a name. Pure.
+// appended when two servers would share a name. Of servers sharing a name, the one that still
+// reports at the window's end keeps the name alone, so its id is the one a window without the
+// others gives it (an exporter whose Deployment was renamed keeps its id over a longer window).
+// Pure.
 func serverIDs(servers []*dbServer) {
-	count := map[string]int{}
+	count, current := map[string]int{}, map[string]int{}
 	base := func(s *dbServer) string {
 		return dbEngine(s.kind) + "~" + idSegment(s.scope) + "~" + idSegment(s.namespace) + "~" + idSegment(s.name)
 	}
 	for _, s := range servers {
 		count[base(s)]++
+		if s.current {
+			current[base(s)]++
+		}
 	}
 	used := map[string]bool{}
+	keepsName := func(s *dbServer) bool {
+		b := base(s)
+		return count[b] == 1 || (s.current && current[b] == 1)
+	}
 	for _, s := range servers {
+		if keepsName(s) {
+			s.id = base(s)
+			used[s.id] = true
+		}
+	}
+	for _, s := range servers {
+		if keepsName(s) {
+			continue
+		}
 		id := base(s)
-		if count[id] > 1 && s.discriminator != "" {
+		if s.discriminator != "" {
 			id += "~" + idSegment(s.discriminator)
 		}
 		for n := 2; used[id]; n++ {
@@ -1237,14 +1259,16 @@ type serverAcc struct {
 	vals map[string]map[string]float64
 	// version per member; role per member and step.
 	version map[string]string
-	// per member: throughput, up (min) and role per step.
-	tp, up map[string][]*float64
-	role   map[string][]string
+	// per member: throughput, up (min) and role per step; primary marks the steps it was the
+	// primary in at any time (a failover inside a step leaves both members a role each).
+	tp, up  map[string][]*float64
+	role    map[string][]string
+	primary map[string][]bool
 }
 
 func newServerAcc(s *dbServer) *serverAcc {
 	return &serverAcc{s: s, vals: map[string]map[string]float64{}, version: map[string]string{},
-		tp: map[string][]*float64{}, up: map[string][]*float64{}, role: map[string][]string{}}
+		tp: map[string][]*float64{}, up: map[string][]*float64{}, role: map[string][]string{}, primary: map[string][]bool{}}
 }
 
 // dbAggregate is how a window number of two instances of one member (or two members) combine.
@@ -1347,10 +1371,10 @@ func (snap dbFleetSnapshot) accumulate() map[*dbServer]*serverAcc {
 			case strings.HasSuffix(key, "_up"):
 				addStep(a.up, member, i, len(snap.buckets), v, true)
 				if role := r.Metric["role"]; role != "" {
-					setRole(a.role, member, i, len(snap.buckets), role)
+					a.setRole(member, i, len(snap.buckets), role)
 				}
 			case key == "redis_role" && v >= 1:
-				setRole(a.role, member, i, len(snap.buckets), r.Metric["role"])
+				a.setRole(member, i, len(snap.buckets), r.Metric["role"])
 			}
 		}
 	}
@@ -1375,11 +1399,19 @@ func addStep(m map[string][]*float64, member string, i, n int, v float64, isMin 
 	}
 }
 
-func setRole(m map[string][]string, member string, i, n int, role string) {
-	if m[member] == nil {
-		m[member] = make([]string, n)
+// setRole records a member's role in step i, and marks the step when it was the primary.
+func (a *serverAcc) setRole(member string, i, n int, role string) {
+	if a.role[member] == nil {
+		a.role[member] = make([]string, n)
 	}
-	m[member][i] = normalizeRole(role)
+	role = normalizeRole(role)
+	a.role[member][i] = role
+	if role == "primary" {
+		if a.primary[member] == nil {
+			a.primary[member] = make([]bool, n)
+		}
+		a.primary[member][i] = true
+	}
 }
 
 func normalizeRole(role string) string {
@@ -1568,10 +1600,8 @@ func throughputSteps(kind string, a *serverAcc, members []*dbServerMember, n int
 	primaryKnown := false
 	if kind == "redis" {
 		for _, m := range members {
-			for _, r := range a.role[m.name] {
-				if r == "primary" {
-					primaryKnown = true
-				}
+			for _, p := range a.primary[m.name] {
+				primaryKnown = primaryKnown || p
 			}
 		}
 	}
@@ -1581,9 +1611,10 @@ func throughputSteps(kind string, a *serverAcc, members []*dbServerMember, n int
 			if series[i] == nil {
 				continue
 			}
+			// A step with a failover counts both members: each was the primary for part of it.
 			if primaryKnown {
-				roles := a.role[m.name]
-				if i >= len(roles) || roles[i] != "primary" {
+				primary := a.primary[m.name]
+				if i >= len(primary) || !primary[i] {
 					continue
 				}
 			}

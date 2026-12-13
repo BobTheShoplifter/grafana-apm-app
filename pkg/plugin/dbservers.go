@@ -204,6 +204,8 @@ type dbTarget struct {
 	// name appears in more than one Kubernetes cluster.
 	role      string
 	ambiguous bool
+	// current: the target reports at the window's end (MySQL, Redis and postgres_exporter).
+	current bool
 	// upSelector selects a CloudNativePG cluster's cnpg_collector_* series (by address).
 	upSelector string
 	// serverAddrs are the addresses postgres_exporter reads its database at (pg_static's server
@@ -537,14 +539,55 @@ func sqlStatementsOf(top TopQueriesResponse, systems ...string) []TopQuery {
 // exporterTargetsQuery lists every exporter target seen in the window, tagged by family.
 // CloudNativePG pods are found by cnpg_collector_collections_total: cnpg_collector_up carries
 // CloudNativePG's own `cluster` label (the Postgres cluster's name), which hides the Kubernetes
-// cluster the other series carry.
+// cluster the other series carry. The legs tagged <family>_now are what reports at the window's
+// end (an instant selector): which targets are current, each Redis instance's role now, and
+// which CloudNativePG pods run on which address now.
 func exporterTargetsQuery(window string) string {
 	return fmt.Sprintf(`label_replace(last_over_time(mysql_up[%[1]s]), "apm_db", "mysql", "", "")`+
 		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
 		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
 		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`+
 		` or label_replace(last_over_time(pg_up[%[1]s]), "apm_db", "`+kindPGExporter+`", "", "")`+
-		` or label_replace(last_over_time(pg_static[%[1]s]), "apm_db", "pg_info", "", "")`, window)
+		` or label_replace(last_over_time(pg_static[%[1]s]), "apm_db", "pg_info", "", "")`+
+		` or label_replace(mysql_up, "apm_db", "mysql`+nowSuffix+`", "", "")`+
+		` or label_replace(redis_up, "apm_db", "redis`+nowSuffix+`", "", "")`+
+		` or label_replace(pg_up, "apm_db", "`+kindPGExporter+nowSuffix+`", "", "")`+
+		` or label_replace(redis_instance_info, "apm_db", "redis_info`+nowSuffix+`", "", "")`+
+		` or label_replace(cnpg_collector_collections_total, "apm_db", "postgres`+nowSuffix+`", "", "")`, window)
+}
+
+// nowSuffix tags the exporter targets query's legs read at the window's end.
+const nowSuffix = "_now"
+
+// pgTargetKey is the CloudNativePG target a series belongs to: its namespace, cluster name and
+// topology. ok is false for a series that names no cluster.
+func pgTargetKey(m map[string]string) (key, ns, name, scopeLabel, scope string, ok bool) {
+	ns, name = m["namespace"], m["cluster_name"]
+	if name == "" {
+		if mm := rePodOrdinal.FindStringSubmatch(m["pod"]); mm != nil {
+			name = mm[1]
+		}
+	}
+	if ns == "" || name == "" {
+		return "", "", "", "", "", false
+	}
+	scopeLabel, scope = pgScope(m)
+	return "postgres\x00" + ns + "\x00" + name + "\x00" + scopeLabel + "=" + scope, ns, name, scopeLabel, scope, true
+}
+
+// addDistinct appends v to the list at m[k] unless it is empty or there already.
+func addDistinct(m map[string][]string, k, v string) {
+	if v != "" && !containsString(m[k], v) {
+		m[k] = append(m[k], v)
+	}
+}
+
+// oneOf is the single value of a list, "" for none or several.
+func oneOf(vals []string) string {
+	if len(vals) == 1 {
+		return vals[0]
+	}
+	return ""
 }
 
 var (
@@ -558,16 +601,34 @@ var (
 func parseExporterTargets(res []queries.PromResult) []dbTarget {
 	byKey := map[string]*dbTarget{}
 	var order []string
-	roles := map[string]string{}
+	// A Redis instance's roles in the window and at its end (a failover leaves two).
+	roles, rolesNow := map[string][]string{}, map[string][]string{}
+	current := map[string]bool{}
 	pgServers := map[string][]string{}
 	type pgPod struct{ pod, instance string }
 	pgPods := map[string][]pgPod{}
+	// The instances each CloudNativePG pod reports on at the window's end, by target.
+	pgNow := map[string]map[string][]string{}
 	for _, r := range res {
 		m := r.Metric
 		kind := m["apm_db"]
 		switch kind {
 		case "redis_info":
-			roles[m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = m["role"]
+			addDistinct(roles, m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m), m["role"])
+			continue
+		case "redis_info" + nowSuffix:
+			addDistinct(rolesNow, m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m), m["role"])
+			continue
+		case "mysql" + nowSuffix, "redis" + nowSuffix, kindPGExporter + nowSuffix:
+			current[strings.TrimSuffix(kind, nowSuffix)+"\x00"+m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = true
+			continue
+		case "postgres" + nowSuffix:
+			if k, _, _, _, _, ok := pgTargetKey(m); ok && m["pod"] != "" {
+				if pgNow[k] == nil {
+					pgNow[k] = map[string][]string{}
+				}
+				addDistinct(pgNow[k], m["pod"], m["instance"])
+			}
 			continue
 		case "pg_info":
 			k := m["job"] + "\x00" + m["instance"] + "\x00" + topoKey(m)
@@ -594,18 +655,10 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 			}
 			t.raw = append(t.raw, stripMeta(m))
 		case "postgres":
-			ns := m["namespace"]
-			name := m["cluster_name"]
-			if name == "" {
-				if mm := rePodOrdinal.FindStringSubmatch(m["pod"]); mm != nil {
-					name = mm[1]
-				}
-			}
-			if ns == "" || name == "" {
+			k, ns, name, scopeLabel, scope, ok := pgTargetKey(m)
+			if !ok {
 				continue
 			}
-			scopeLabel, scope := pgScope(m)
-			k := kind + "\x00" + ns + "\x00" + name + "\x00" + scopeLabel + "=" + scope
 			t, ok := byKey[k]
 			if !ok {
 				labels := map[string]string{"namespace": ns, "cluster_name": name}
@@ -627,24 +680,38 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 	out := make([]dbTarget, 0, len(order))
 	for _, k := range order {
 		t := byKey[k]
+		tk := t.labels["job"] + "\x00" + t.labels["instance"] + "\x00" + topoKey(t.labels)
+		t.current = current[t.kind+"\x00"+tk]
 		if t.kind == "redis" {
-			t.role = roles[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+			// The role now; the window's only role when the instance does not report now. After a
+			// failover in the window an instance has had both: unknown without the role now.
+			t.role = oneOf(rolesNow[tk])
+			if t.role == "" && len(rolesNow[tk]) == 0 {
+				t.role = oneOf(roles[tk])
+			}
 		}
 		if t.kind == kindPGExporter {
-			t.serverAddrs = pgServers[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+			t.serverAddrs = pgServers[tk]
 		}
 		if t.kind == "postgres" {
 			// Without a topology label, the same pod name on two instances may be same-named
-			// clusters in several Kubernetes clusters, which the labels cannot tell apart.
-			seen := map[string]string{}
+			// clusters in several Kubernetes clusters, which the labels cannot tell apart, or one
+			// pod that restarted on a new address. Same-named clusters run at once: the pod reports
+			// on both addresses at the window's end. When the cluster does not report then, it
+			// cannot be told.
+			byPod := map[string][]string{}
 			var insts []string
 			for _, p := range pgPods[k] {
-				if inst, ok := seen[p.pod]; ok && inst != p.instance && topoKey(t.labels) == topoKey(nil) {
-					t.ambiguous = true
-				}
-				seen[p.pod] = p.instance
+				addDistinct(byPod, p.pod, p.instance)
 				if p.instance != "" && !containsString(insts, regexp.QuoteMeta(p.instance)) {
 					insts = append(insts, regexp.QuoteMeta(p.instance))
+				}
+			}
+			if topoKey(t.labels) == topoKey(nil) {
+				for pod, in := range byPod {
+					if len(in) > 1 && (len(pgNow[k]) == 0 || len(pgNow[k][pod]) > 1) {
+						t.ambiguous = true
+					}
 				}
 			}
 			// cnpg_collector_* may carry CloudNativePG's own `cluster` label: read them by address.

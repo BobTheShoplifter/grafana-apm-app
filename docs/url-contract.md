@@ -102,9 +102,10 @@ The page also opens the trace drawer from `traceId`/`spanId` (below).
 ### Database server (`/databases/{id}`)
 
 `{id}` is the server's id from the list, `kind~scope~namespace~name` (`_` for an
-empty part; a fifth part tells apart two servers that would share the rest),
-e.g. `mysql~prod-eu~monitoring~orders-db`. It is built from the exporter's
-labels, so it stays the same across exporter restarts.
+empty part; a fifth part tells apart two servers that would share the rest, and the
+one still reporting at the window's end goes without it), e.g.
+`mysql~prod-eu~monitoring~orders-db`. It is built from the exporter's labels, so it
+stays the same across exporter restarts and windows.
 
 | Param               | Values                          | Meaning                                                                     |
 | ------------------- | ------------------------------- | --------------------------------------------------------------------------- |
