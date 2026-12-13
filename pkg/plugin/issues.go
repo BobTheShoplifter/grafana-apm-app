@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,9 +90,9 @@ const issueFacetLimit = 15
 
 // browserFacets are the optional /issues query params that scope the
 // browser-source aggregation. They map to Faro logfmt fields on exception
-// lines (app_version / browser_name / page_url). Values arrive pre-sanitized
-// via queries.MustSanitizeLabel — an unsafe value sanitizes to "" and is
-// simply ignored, never interpolated.
+// lines (app_version / browser_name / page_url). Values are taken as sent (a
+// page URL has `?`, `=`, `&` and `+`) and quoted as LogQL strings where they
+// are interpolated (browserFacetFilter).
 type browserFacets struct {
 	Version string
 	Browser string
@@ -151,10 +152,17 @@ func (a *App) handleIssues(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	from, to := parseTimeRange(req)
-	facets := browserFacets{
-		Version: parseFacetParam(req, "version"),
-		Browser: parseFacetParam(req, "browser"),
-		Page:    parseFacetParam(req, "page"),
+	var facets browserFacets
+	for _, f := range []struct {
+		name string
+		dst  *string
+	}{{"version", &facets.Version}, {"browser", &facets.Browser}, {"page", &facets.Page}} {
+		v, ok := parseFacetParam(req, f.name)
+		if !ok {
+			http.Error(w, `{"error":"facet value too long"}`, http.StatusBadRequest)
+			return
+		}
+		*f.dst = v
 	}
 
 	lokiUID := a.settings.LogsDataSource.Resolve(env).UID
@@ -165,18 +173,24 @@ func (a *App) handleIssues(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("issues", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to),
-		facets.Version, facets.Browser, facets.Page)
+		strconv.Quote(facets.Version), strconv.Quote(facets.Browser), strconv.Quote(facets.Page))
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 	a.writeCached(w, ck, "querying issues failed", func() (any, error) {
 		return a.queryIssues(ctx, dsClient, lokiUID, service, env, from, to, facets), nil
 	})
 }
 
-// parseFacetParam reads an optional facet query param and guards it with the
-// shared label sanitizer: an unsafe value becomes "" (facet ignored) so no
-// unsanitized text is ever interpolated into a LogQL expression.
-func parseFacetParam(req *http.Request, name string) string {
-	return queries.MustSanitizeLabel(strings.TrimSpace(req.URL.Query().Get(name)))
+// issueFacetMaxLen bounds a facet value: a long page URL fits, a query of
+// arbitrary size does not.
+const issueFacetMaxLen = 4096
+
+// parseFacetParam reads an optional facet query param, trimmed. Any text is a
+// valid value (browserFacetFilter quotes it); ok is false only for one longer
+// than issueFacetMaxLen, which the handler refuses rather than ignore: an
+// ignored facet would return the unfiltered list under the facet's chip.
+func parseFacetParam(req *http.Request, name string) (string, bool) {
+	v := strings.TrimSpace(req.URL.Query().Get(name))
+	return v, len(v) <= issueFacetMaxLen
 }
 
 // queryIssues fans out to the browser (Faro) and server (backend logs)
@@ -256,18 +270,20 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 
 // browserFacetFilter builds the logfmt label-filter fragment injected into the
 // faceted browser count/sessions queries — each active facet becomes a
-// ` | field="value"` filter. Values are already sanitized by the handler.
+// ` | field="value"` filter, the value quoted as a LogQL string (Go's quoting,
+// which LogQL reads back), so any text matches exactly and cannot end the
+// string early.
 func (a *App) browserFacetFilter(f browserFacets) string {
 	fl := a.otelCfg.FaroLoki
 	var b strings.Builder
 	if f.Version != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.AppVersion, f.Version)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.AppVersion, strconv.Quote(f.Version))
 	}
 	if f.Browser != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.BrowserName, f.Browser)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.BrowserName, strconv.Quote(f.Browser))
 	}
 	if f.Page != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.PageURL, f.Page)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.PageURL, strconv.Quote(f.Page))
 	}
 	return b.String()
 }

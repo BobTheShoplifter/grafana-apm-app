@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -717,6 +718,62 @@ func TestFacetedIssueQueryShapes(t *testing.T) {
 		if strings.Contains(e, "exception_type") || strings.Contains(e, "sum(count_over_time(") {
 			t.Errorf("server-side query issued despite active browser facet:\n%s", e)
 		}
+	}
+}
+
+// A page facet is a URL: `?`, `=`, `&`, `+`, quotes and backslashes reach the faceted query as
+// one exactly quoted LogQL string, instead of the facet being dropped (an unfiltered list under
+// the facet's chip). Only an absurdly long value is refused.
+func TestIssuesPageFacetKeepsAnyURL(t *testing.T) {
+	var mu sync.Mutex
+	var exprs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Queries []struct {
+				RefID string `json:"refId"`
+				Expr  string `json:"expr"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		exprs = append(exprs, req.Queries[0].Expr)
+		mu.Unlock()
+		writeMock(w, map[string]any{"results": map[string]any{req.Queries[0].RefID: map[string]any{}}})
+	}))
+	t.Cleanup(srv.Close)
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL}
+	app.settings.LogsDataSource = queries.EnvAwareDataSource{UID: "loki"}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	page := `https://shop.example.com/cart?item=1&q=a+b "x" \y`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/shop/web/issues?"+url.Values{"page": {page}, "version": {"1.2.3+build.7"}}.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp IssuesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.FacetedSource != issueSourceBrowser {
+		t.Fatalf("facetedSource = %q (%v), want the list scoped by the facets", resp.FacetedSource, err)
+	}
+	mu.Lock()
+	var count string
+	for _, e := range exprs {
+		if strings.Contains(e, "sum by (hash, type, value)") {
+			count = e
+		}
+	}
+	mu.Unlock()
+	for _, want := range []string{`page_url="https://shop.example.com/cart?item=1&q=a+b \"x\" \\y"`, `app_version="1.2.3+build.7"`} {
+		if !strings.Contains(count, want) {
+			t.Errorf("faceted count query lacks %s:\n%s", want, count)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/shop/web/issues?page="+strings.Repeat("a", issueFacetMaxLen+1), nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("over-long facet: status %d, want 400", rec.Code)
 	}
 }
 

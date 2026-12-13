@@ -690,16 +690,16 @@ paths:
         - { $ref: "#/components/parameters/to" }
         - name: version
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 4096 }
           description: Facet - restrict to a browser app version.
         - name: browser
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 4096 }
           description: Facet - restrict to a browser.
         - name: page
           in: query
-          schema: { type: string }
-          description: Facet - restrict to a page URL.
+          schema: { type: string, maxLength: 4096 }
+          description: Facet - restrict to a page URL, query string included.
       responses:
         "200":
           description: Issue list.

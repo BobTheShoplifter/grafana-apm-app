@@ -34,12 +34,13 @@ gates and bots read.
 | query | `environment` | `parseEnvironment` (CSV, each `MustSanitizeLabel`) | Filter to one or more environments, e.g. `prod` or `prod,prod-fss`. |
 | query | `from` | epoch seconds, default `now-1h` | Range start. |
 | query | `to` | epoch seconds, default `now` | Range end. |
-| query | `version` | `MustSanitizeLabel` of trimmed value | Facet: restrict to a browser app version. |
-| query | `browser` | `MustSanitizeLabel` | Facet: restrict to a browser. |
-| query | `page` | `MustSanitizeLabel` | Facet: restrict to a page URL. |
+| query | `version` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a browser app version. |
+| query | `browser` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a browser. |
+| query | `page` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a page URL (query strings included). |
 
 When any of `version`/`browser`/`page` is set, the list is scoped to **browser**
-telemetry only (server side is skipped) and `facetedSource` is `"browser"`.
+telemetry only (server side is skipped) and `facetedSource` is `"browser"`. A
+facet value longer than 4096 bytes → `400 {"error":"facet value too long"}`.
 
 ### Response — `IssuesResponse`
 
