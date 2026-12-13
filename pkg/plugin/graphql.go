@@ -121,7 +121,12 @@ func (a *App) queryGraphQLMetrics(ctx context.Context, namespace, service, envir
 
 	// Build the service filter — try both app and service_name labels.
 	// Most Nav services have app=service_name and namespace=service_namespace.
-	svcFilter := fmt.Sprintf(`app="%s", namespace="%s"`, service, namespace)
+	// Without a namespace (the "_" wildcard) any namespace matches: namespace=""
+	// would match only series without the label.
+	svcFilter := fmt.Sprintf(`app="%s"`, service)
+	if namespace != "" {
+		svcFilter += fmt.Sprintf(`, namespace="%s"`, namespace)
+	}
 	if environment != "" {
 		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
@@ -398,7 +403,8 @@ func queryPDLOperations(
 		name := strings.TrimPrefix(countMetric, "graphql_")
 		name = strings.TrimSuffix(name, "_seconds_count")
 
-		sumMetric := strings.Replace(countMetric, "_count", "_sum", 1)
+		// Only the suffix: a query named "countries" has "_count" in its name too.
+		sumMetric := strings.TrimSuffix(countMetric, "_count") + "_sum"
 
 		rateQuery := fmt.Sprintf(`sum(rate(%s{%s}%s))`, countMetric, svcFilter, rangeStr)
 		latQuery := fmt.Sprintf(
