@@ -6,7 +6,7 @@
  */
 import React, { Suspense, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from '@grafana/ui';
-import { fetchReplay, ReplayData, ReplayMode, ReplayQueryOptions } from './fetchReplay';
+import { fetchReplay, REPLAY_MAX_LINES, ReplayData, ReplayMode, ReplayQueryOptions } from './fetchReplay';
 import { LazyReplayPlayer } from './LazyReplayPlayer';
 
 /** Start recordings this long before the exception so the lead-up is visible. */
@@ -90,18 +90,26 @@ export function ReplaySection({ mode, exceptionTsMs, autoLoad, ...query }: Repla
   }
 
   return (
-    <Suspense
-      fallback={
-        <span>
-          <Spinner inline /> Loading player…
-        </span>
-      }
-    >
-      <LazyReplayPlayer
-        events={data.events}
-        mode={data.mode}
-        seekToMs={data.mode === 'recording' && exceptionTsMs !== undefined ? exceptionTsMs - SEEK_LEAD_MS : undefined}
-      />
-    </Suspense>
+    <>
+      {data.truncated && (
+        <Alert severity="info" title="Replay cut short">
+          This session has more than {REPLAY_MAX_LINES.toLocaleString()} replay lines in the time range. The first ones
+          are loaded, so the replay stops before the session ends.
+        </Alert>
+      )}
+      <Suspense
+        fallback={
+          <span>
+            <Spinner inline /> Loading player…
+          </span>
+        }
+      >
+        <LazyReplayPlayer
+          events={data.events}
+          mode={data.mode}
+          seekToMs={data.mode === 'recording' && exceptionTsMs !== undefined ? exceptionTsMs - SEEK_LEAD_MS : undefined}
+        />
+      </Suspense>
+    </>
   );
 }

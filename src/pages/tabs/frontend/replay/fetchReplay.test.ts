@@ -6,6 +6,7 @@ import {
   decodeReplayChunk,
   decodeReplayEvent,
   listReplaySessions,
+  REPLAY_MAX_LINES,
   ReplayEventWithTime,
 } from './fetchReplay';
 
@@ -185,6 +186,75 @@ describe('fetchReplay', () => {
     // The @nais/apm path is untouched by the addition: chunks win outright.
     expect(data?.events.map((e) => e.timestamp)).toEqual([1]);
     expect(data?.chunkCount).toBe(1);
+  });
+
+  it('reads a session past one page of lines, page by page', async () => {
+    // A single-event session: one line per rrweb event, more than one page of them.
+    const page = (first: number, n: number) =>
+      of({
+        data: {
+          data: {
+            result: [
+              {
+                stream: {},
+                values: Array.from({ length: n }, (_, i) => [`${first + i}000000`, eventLine(ev(first + i))]),
+              },
+            ],
+          },
+        },
+      });
+    mockFetch.mockReturnValueOnce(page(1751500000000, 1000)).mockReturnValueOnce(page(1751500000999, 6));
+
+    const data = await fetchReplay(baseOpts);
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    // The second page starts at the newest line of the first; that line comes again and is
+    // dropped as a duplicate.
+    expect(mockFetch.mock.calls[1][0].params.start).toBe('1751500000999000000');
+    expect(data?.events).toHaveLength(1005);
+    expect(data?.truncated).toBeUndefined();
+  });
+
+  it('stops at the cap and says the replay is cut short', async () => {
+    let next = 1751500000000;
+    mockFetch.mockImplementation(() => {
+      const first = next;
+      next += 1000;
+      return of({
+        data: {
+          data: {
+            result: [
+              {
+                stream: {},
+                values: Array.from({ length: 1000 }, (_, i) => [`${first + i}000000`, eventLine(ev(first + i))]),
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    const data = await fetchReplay(baseOpts);
+
+    expect(mockFetch).toHaveBeenCalledTimes(REPLAY_MAX_LINES / 1000);
+    expect(data?.truncated).toBe(true);
+  });
+
+  it('moves past a full page that sits on one nanosecond', async () => {
+    const same = of({
+      data: {
+        data: {
+          result: [
+            { stream: {}, values: Array.from({ length: 1000 }, () => ['1751500000000000000', eventLine(ev(1))]) },
+          ],
+        },
+      },
+    });
+    mockFetch.mockReturnValueOnce(same).mockReturnValueOnce(lokiStreams([]));
+
+    await fetchReplay(baseOpts);
+
+    expect(mockFetch.mock.calls[1][0].params.start).toBe('1751500000000000001');
   });
 
   it('rejects unknown chunk encodings instead of rendering garbage', async () => {
