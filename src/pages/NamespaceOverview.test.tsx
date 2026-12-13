@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import NamespaceOverview from './NamespaceOverview';
@@ -31,9 +31,13 @@ jest.mock('../components/ServiceGraph', () => ({
 }));
 jest.mock('../components/CopyMermaidButton', () => ({ CopyMermaidButton: () => null }));
 
-let navigate: NavigateFunction;
+// The router's navigate, to change the URL from a test as the page's own controls would.
+const router: { navigate?: NavigateFunction } = {};
 function GrabNavigate() {
-  navigate = useNavigate();
+  const navigate = useNavigate();
+  useEffect(() => {
+    router.navigate = navigate;
+  }, [navigate]);
   return null;
 }
 
@@ -73,7 +77,9 @@ describe('NamespaceOverview', () => {
     renderPage('');
     expect(await screen.findAllByText('was 0')).toHaveLength(1);
 
-    await act(async () => navigate('/namespaces/shop?from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z'));
+    await act(async () =>
+      router.navigate!('/namespaces/shop?from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z')
+    );
     await waitFor(() => expect(screen.queryByText(/^was \d+$/)).not.toBeInTheDocument());
   });
 

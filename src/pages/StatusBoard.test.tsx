@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import StatusBoard from './StatusBoard';
@@ -36,9 +36,13 @@ beforeEach(() => {
   mockGetServices.mockResolvedValue(SERVICES);
 });
 
-let navigate: NavigateFunction;
+// The router's navigate, to change the URL from a test as the page's own controls would.
+const router: { navigate?: NavigateFunction } = {};
 function GrabNavigate() {
-  navigate = useNavigate();
+  const navigate = useNavigate();
+  useEffect(() => {
+    router.navigate = navigate;
+  }, [navigate]);
   return null;
 }
 
@@ -99,7 +103,9 @@ describe('StatusBoard', () => {
     renderBoard('myteam', '?size=md&rotation=0');
     expect(await screen.findByText('worker')).toBeInTheDocument();
 
-    await act(async () => navigate('/a/nais-apm-app/namespaces/myteam/status?size=md&rotation=0&environment=prod'));
+    await act(async () =>
+      router.navigate!('/a/nais-apm-app/namespaces/myteam/status?size=md&rotation=0&environment=prod')
+    );
     await waitFor(() => expect(screen.queryByText('worker')).not.toBeInTheDocument());
     expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
     expect(screen.getByText('api-gw')).toBeInTheDocument();
@@ -115,7 +121,7 @@ describe('StatusBoard', () => {
     await waitFor(() => expect(container.textContent).toContain('↑'));
 
     await act(async () =>
-      navigate(
+      router.navigate!(
         '/a/nais-apm-app/namespaces/myteam/status?size=md&rotation=0&from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z'
       )
     );
