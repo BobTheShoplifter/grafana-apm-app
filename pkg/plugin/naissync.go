@@ -37,6 +37,11 @@ const (
 	// naisSyncMaxPages bounds one pass: after a long outage it catches up on the newest
 	// naisSyncMaxPages*naisSyncPageSize deploys.
 	naisSyncMaxPages = 10
+	// naisSyncMaxFailures is how many passes a deploy's annotation may fail in before the sync
+	// gives it up (with a warning) and stops retrying it: one the annotations API always rejects
+	// must not hold the watermark, and with it every later deploy, forever. Only a pass that
+	// wrote another annotation counts, so an outage of the annotations API gives up nothing.
+	naisSyncMaxFailures = 5
 )
 
 // Deploy-marker pruning (#128). [annotations.api] retention is org-wide and
@@ -86,9 +91,9 @@ func (a *App) startNaisDeploySync(naisToken string) {
 		// Stagger the first sweep: a fleet-wide restart would otherwise fire
 		// every replica's sweep at the same tick.
 		lastPrune := time.Now().Add(-deployPruneEvery + rand.N(deployPruneJitter))
-		// syncedThrough is the newest deploy the passes have synced everything up to: the next
-		// pass pages back to it.
-		var syncedThrough time.Time
+		// state is what each pass hands the next: the watermark it pages back to, and the
+		// deploys whose annotation keeps failing.
+		var state naisSyncState
 		for {
 			select {
 			case <-life.Done():
@@ -96,13 +101,11 @@ func (a *App) startNaisDeploySync(naisToken string) {
 			case <-ticker.C:
 			}
 			ctx, cancel := context.WithTimeout(life, naisSyncTimeout)
-			through, err := a.syncNaisDeployments(ctx, naisToken, syncedThrough)
+			next, err := a.syncNaisDeployments(ctx, naisToken, state)
 			if err != nil {
 				logger.Warn("Deploy sync failed", "error", err)
 			}
-			if through.After(syncedThrough) {
-				syncedThrough = through
-			}
+			state = next
 			cancel()
 
 			if time.Since(lastPrune) < deployPruneEvery {
@@ -263,13 +266,26 @@ func (a *App) fetchNaisDeployPage(ctx context.Context, naisToken, query, cursor 
 	return page, nil
 }
 
+// naisSyncState is what one sync pass hands the next.
+type naisSyncState struct {
+	// through is the watermark: every deploy created before it is synced or given up, and the
+	// next pass pages back to it.
+	through time.Time
+	// failures counts, per deploy still on the pages read, the passes its annotation failed in
+	// (those that wrote another): at naisSyncMaxFailures the deploy is given up and skipped.
+	failures map[string]int
+}
+
 // syncNaisDeployments mirrors the deploys since the previous pass: it pages back until it
-// reaches syncedThrough (the newest deploy the previous pass read), so a burst of more than a
-// page of deploys between two passes, or a pause, loses none (up to naisSyncMaxPages). The
-// first pass (zero syncedThrough) reads the newest page. through is where the next pass pages
-// back to: the newest deploy read when the pass covered everything since syncedThrough, else
-// syncedThrough itself.
-func (a *App) syncNaisDeployments(ctx context.Context, naisToken string, syncedThrough time.Time) (through time.Time, err error) {
+// reaches prev.through (the watermark), so a burst of more than a page of deploys between two
+// passes, or a pause, loses none (up to naisSyncMaxPages). The first pass (zero watermark)
+// reads the newest page. The deploys are written oldest first, and the returned watermark
+// moves up to the first one left unsynced (never back): a pass the timeout cuts short still
+// makes progress, so a backlog drains over the following passes instead of being re-read whole
+// every minute, and a deploy whose annotation keeps failing is given up after
+// naisSyncMaxFailures passes. With nothing left unsynced it moves to the newest deploy read.
+func (a *App) syncNaisDeployments(ctx context.Context, naisToken string, prev naisSyncState) (naisSyncState, error) {
+	syncedThrough := prev.through
 	var (
 		deployments []naisDeployment
 		newest      time.Time
@@ -292,37 +308,132 @@ func (a *App) syncNaisDeployments(ctx context.Context, naisToken string, syncedT
 		cursor = page.next
 	}
 	if pageErr != nil && len(deployments) == 0 {
-		return syncedThrough, pageErr
+		return prev, pageErr
 	}
 	store := &annotationTriageStore{ // reuse the annotations HTTP plumbing
 		grafanaURL: a.grafanaURL,
 		token:      a.resolveServiceToken(ctx),
 		httpClient: a.healthClient,
 	}
-	failed := 0
-	for _, d := range deployments {
-		if err := a.syncOneDeployment(ctx, store, d); err != nil {
-			failed++
-			log.DefaultLogger.Warn("Deploy annotation sync failed", "deploy", d.ID, "error", err)
-		}
-	}
-	// A page that failed, or an annotation that was not written (an API error, or the pass's
-	// timeout running out partway), leaves deploys unsynced: keep the watermark so the next
-	// pass pages back over them again. The written ones are skipped there by their deploy-id.
+	pass := a.writeDeployAnnotations(ctx, store, deployments, prev.failures)
+	next := naisSyncState{through: syncedThrough, failures: pass.failures}
 	switch {
 	case pageErr != nil:
-		return syncedThrough, fmt.Errorf("paging stopped early: %w", pageErr)
-	case failed > 0:
-		return syncedThrough, fmt.Errorf("%d of %d deploy annotations not written", failed, len(deployments))
+		// A page that failed leaves the deploys between it and the watermark unread: keep the
+		// watermark so the next pass pages back over them. The ones written are skipped there by
+		// their deploy-id.
+		return next, fmt.Errorf("paging stopped early: %w", pageErr)
+	case pass.unsynced != nil:
+		// Every deploy read before the oldest one left unsynced is synced: move up to just
+		// before it (never back), so the next pass pages back to it and goes on from there.
+		if before := pass.unsynced.CreatedAt.Add(-time.Nanosecond); before.After(syncedThrough) {
+			next.through = before
+		}
+		return next, fmt.Errorf("%d of %d deploy annotations not written", pass.failed, len(deployments))
 	}
-	// Running out of pages before reaching syncedThrough still moves the watermark to the
-	// newest deploy: every pass pages back from the newest, so a pass can never read past the
-	// cap, and holding the watermark would only re-read the same pages each minute. The older
-	// deploys are given up, as naisSyncMaxPages says.
-	return newest, nil
+	// Running out of pages before reaching the watermark still moves it to the newest deploy:
+	// every pass pages back from the newest, so a pass can never read past the cap, and
+	// holding the watermark would only re-read the same pages each minute. The older deploys
+	// are given up, as naisSyncMaxPages says.
+	if newest.After(syncedThrough) {
+		next.through = newest
+	}
+	return next, nil
 }
 
-func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStore, d naisDeployment) error {
+// deployAnnotationPass is what writing one pass's deploys came to.
+type deployAnnotationPass struct {
+	// unsynced is the oldest deploy left unsynced: its annotation failed (and is not given
+	// up), or the pass's deadline ran out before it. Nil when none.
+	unsynced *naisDeployment
+	// failed counts the deploys left unsynced.
+	failed int
+	// failures is the next pass's naisSyncState.failures.
+	failures map[string]int
+}
+
+// deployOutcome is what became of one deploy in a pass.
+type deployOutcome int
+
+const (
+	deploySynced    deployOutcome = iota // written, already there, or nothing to mark
+	deployFailed                         // its annotation failed
+	deployGivenUp                        // failed naisSyncMaxFailures passes: skipped
+	deployUnreached                      // the pass's deadline ran out first
+)
+
+// writeDeployAnnotations writes the deploys' annotations oldest first, so a pass the deadline
+// cuts short has synced the oldest ones and the watermark can move past them. It skips the
+// deploys given up (failures, the previous pass's naisSyncState.failures). A failure counts
+// against its deploy only when the pass wrote another annotation: an outage of the annotations
+// API fails every deploy, and must not get them given up. A failure the pass's deadline caused
+// is not counted either.
+func (a *App) writeDeployAnnotations(ctx context.Context, store *annotationTriageStore, deployments []naisDeployment, failures map[string]int) deployAnnotationPass {
+	ordered := slices.Clone(deployments)
+	slices.SortStableFunc(ordered, func(x, y naisDeployment) int {
+		if c := x.CreatedAt.Compare(y.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.ID, y.ID)
+	})
+	outcomes := make([]deployOutcome, len(ordered))
+	errs := make([]error, len(ordered))
+	wroteAny := false
+	for i, d := range ordered {
+		switch {
+		case failures[d.ID] >= naisSyncMaxFailures:
+			outcomes[i] = deployGivenUp
+			continue
+		case ctx.Err() != nil:
+			outcomes[i] = deployUnreached
+			continue
+		}
+		wrote, err := a.syncOneDeployment(ctx, store, d)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			outcomes[i] = deployUnreached // the deadline, not this deploy: retried uncounted
+		case err != nil:
+			outcomes[i], errs[i] = deployFailed, err
+			log.DefaultLogger.Warn("Deploy annotation sync failed", "deploy", d.ID, "error", err)
+		case wrote:
+			wroteAny = true
+		}
+	}
+
+	pass := deployAnnotationPass{failures: map[string]int{}}
+	for i, d := range ordered {
+		n := failures[d.ID]
+		switch outcomes[i] {
+		case deploySynced:
+			continue
+		case deployGivenUp:
+			pass.failures[d.ID] = n // stays skipped while the pages read hold it
+			continue
+		case deployFailed:
+			if wroteAny {
+				n++
+			}
+			if n >= naisSyncMaxFailures {
+				log.DefaultLogger.Warn("Giving up on a deploy annotation that keeps failing",
+					"deploy", d.ID, "passes", n, "error", errs[i])
+				pass.failures[d.ID] = n
+				continue
+			}
+		}
+		if n > 0 {
+			pass.failures[d.ID] = n
+		}
+		pass.failed++
+		if pass.unsynced == nil {
+			pass.unsynced = &ordered[i]
+		}
+	}
+	return pass
+}
+
+// syncOneDeployment writes the deploy's annotation unless it is there already (wrote says
+// whether it wrote one).
+func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStore, d naisDeployment) (wrote bool, err error) {
 	// Application/Job resources carry the service name.
 	service := ""
 	for _, r := range d.Resources {
@@ -332,7 +443,7 @@ func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStor
 		}
 	}
 	if service == "" || d.CommitSha == "" {
-		return nil // nothing to mark
+		return false, nil // nothing to mark
 	}
 
 	// Idempotency probe by deploy-id tag.
@@ -343,14 +454,14 @@ func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStor
 	q.Set("to", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	resp, err := store.do(ctx, http.MethodGet, "/api/annotations?"+q.Encode(), nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	existing, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 	if err == nil && resp.StatusCode == http.StatusOK {
 		var found []json.RawMessage
 		if json.Unmarshal(existing, &found) == nil && len(found) > 0 {
-			return nil // already synced
+			return false, nil // already synced
 		}
 	}
 
@@ -371,18 +482,18 @@ func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStor
 		},
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	wresp, err := store.do(ctx, http.MethodPost, "/api/annotations", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer wresp.Body.Close() //nolint:errcheck
 	if wresp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(wresp.Body, 256))
-		return fmt.Errorf("annotations API returned %d: %s", wresp.StatusCode, string(raw))
+		return false, fmt.Errorf("annotations API returned %d: %s", wresp.StatusCode, string(raw))
 	}
-	return nil
+	return true, nil
 }
 
 // deployPruneKey is the identity a deploy marker is retained for: the service
