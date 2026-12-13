@@ -20,16 +20,18 @@ export type TriageView = 'open' | 'resolved' | 'ignored' | 'all';
 
 /**
  * A group's status from its triage state: resolved stays resolved until the group is seen
- * after the resolve, then it is regressed. Pure.
+ * after the resolve, then it is regressed. lastSeen is the end of the group's newest trend
+ * bucket (bucketMs wide), so only a bucket that starts at or after the resolve proves an error
+ * since: the errors that led to the resolve share the bucket the resolve fell in. Pure.
  */
-export function groupStatus(g: ErrorTrackingGroup, state?: TriageState): GroupStatus {
+export function groupStatus(g: ErrorTrackingGroup, bucketMs: number, state?: TriageState): GroupStatus {
   if (!state || state.status === 'active') {
     return 'open';
   }
   if (state.status === 'ignored') {
     return 'ignored';
   }
-  return g.lastSeen > (state.statusAt ?? state.updatedAt) ? 'regressed' : 'resolved';
+  return g.lastSeen - Math.max(bucketMs, 0) >= (state.statusAt ?? state.updatedAt) ? 'regressed' : 'resolved';
 }
 
 /** Whether a status shows in a view. Open includes regressed: both need someone. Pure. */

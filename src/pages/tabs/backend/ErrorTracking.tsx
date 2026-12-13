@@ -42,7 +42,10 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
   const triage = useErrorTriage(namespace, service);
   // Each group with its triage status; regressed ones first, the rest in the server's order.
   const rows = useMemo(() => {
-    const all = (data?.groups ?? []).map((g) => ({ g, status: groupStatus(g, triage.states[g.fingerprint]) }));
+    const all = (data?.groups ?? []).map((g) => ({
+      g,
+      status: groupStatus(g, data?.bucketMs ?? 0, triage.states[g.fingerprint]),
+    }));
     return [...all.filter((r) => r.status === 'regressed'), ...all.filter((r) => r.status !== 'regressed')];
   }, [data, triage.states]);
   const counts = useMemo(() => {
