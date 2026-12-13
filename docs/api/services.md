@@ -363,7 +363,7 @@ as unstable and consult the Go source (`pkg/plugin/`) for field-level detail.
 | `GET /services/{namespace}/{service}/dependencies` | `{ dependencies: [DependencySummary] }` | Downstream deps of a service (name, type, RED, `impact`). |
 | `GET /services/{namespace}/{service}/connected` | `{ inbound: [ConnectedService], outbound: [ConnectedService], incomplete? }` | Peer connections in/out. `incomplete` names the queries that did not answer (such an answer is not cached). |
 | `GET /services/{namespace}/{service}/graphql` | `{ detected, framework, operations, fetchers }` | GraphQL/DGS per-operation metrics; `{ "detected": false }` when none. |
-| `GET /services/{namespace}/{service}/custom-metrics` | `{ metrics: [CustomMetric], truncated }` | App-defined metric families (capped at 50). |
+| `GET /services/{namespace}/{service}/custom-metrics` | `{ metrics: [CustomMetric], truncated }` | App-defined metric families (capped at 50), and their series, seen in the window `[from, to]`. |
 | `GET /dependencies` | `{ dependencies: [DependencySummary] }` | Fleet-wide dependency rollup. |
 | `GET /dependencies/{name}` | `{ dependency, upstreams, operations }` | One external dependency and its callers. Not cached. |
 | `GET /namespaces/{namespace}/dependencies` | `{ dependencies: [NamespaceDependency] }` | Dependencies for a namespace. |

@@ -376,7 +376,8 @@ func (a *App) runtimeTimeline(ctx context.Context, client *queries.PrometheusCli
 		if environment != "" {
 			svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 		}
-		discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, to)
+		// Over the window, not at `to`: a service scaled to 0 still has its runtime history.
+		discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, to, to.Sub(from))
 		if err != nil {
 			logger.Warn("runtime discovery query failed", "error", err)
 			mu.Lock()
