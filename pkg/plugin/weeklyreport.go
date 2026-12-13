@@ -276,6 +276,19 @@ type reportRequest struct {
 	win                     reportWindow
 	latency, errorTypes     bool
 	target                  float64
+	// errorTypesAllEnvs: env narrows the span metrics, but the traces datasource the error types
+	// read is not the environment's own, so they cover every environment (see envTracesNote).
+	errorTypesAllEnvs bool
+}
+
+// envTracesNote says the new error types are not narrowed to the report's environment.
+const envTracesNote = "New error types cover every environment: the traces are not split by environment."
+
+// tracesOnlyFor says whether the traces datasource uid holds env's traces alone: the datasource
+// configured for that one environment. Traces carry no environment the queries could narrow to.
+func (a *App) tracesOnlyFor(env, uid string) bool {
+	ds, ok := a.settings.TracesDataSource.ByEnvironment[env]
+	return ok && ds.UID != "" && ds.UID == uid
 }
 
 // handleNamespaceWeeklyReport serves GET /namespaces/{namespace}/weekly-report.
@@ -336,6 +349,7 @@ func (a *App) serveWeeklyReport(w http.ResponseWriter, req *http.Request, namesp
 		if uid != "" {
 			src.tempo = a.newTempoAPI(ctx, req.Header, uid)
 		}
+		r.errorTypesAllEnvs = r.env != "" && !a.tracesOnlyFor(r.env, uid)
 	}
 	report := a.weeklyReport(ctx, src, req.Header.Get("X-Grafana-Org-Id"), r)
 	if markdown {
@@ -402,6 +416,10 @@ func (a *App) weeklyReport(ctx context.Context, src changeSources, orgID string,
 					}
 					return out, nil
 				})
+				// The kept answer is the datasource's, whatever the environment: noted on a copy.
+				if r.errorTypesAllEnvs {
+					res.info.Note = strings.TrimSpace(res.info.Note + " " + envTracesNote)
+				}
 			}
 			errs = &res
 		}()

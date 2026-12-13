@@ -313,7 +313,7 @@ most important regression first; `state` is `regressed`, `new`, `improved`,
 | --- | --- | --- |
 | `period` | `week` | `week`, or `24h`: the last 24 hours against the same hours a week earlier. |
 | `week` | yesterday | The week's last day, `YYYY-MM-DD` (UTC). A later day reads as yesterday. |
-| `environment` | all | One or more comma-separated environments. |
+| `environment` | all | One or more comma-separated environments. The new error types follow it only through the environment's own traces datasource; read from a shared one, they cover every environment and the report says so. |
 | `slo` | `0.999` | `0.99`, `0.995`, `0.999` or `0.9999`: the target the error budgets are read against. |
 | `latency` | | `skip` leaves out the latency buckets: no p95, p99 or latency flags. |
 | `errors` | | `include` adds the error types new this period. |
