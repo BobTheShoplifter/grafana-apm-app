@@ -398,14 +398,13 @@ function SummaryBar({ report, errorsPending }: { report: Report; errorsPending: 
   const calm = s.regressed === 0 && (s.newErrorTypes === 0 || errorsPending);
   return (
     <div className={styles.summary} aria-label="Summary">
-      {calm ? (
+      {calm && (
         <span className={styles.calm}>
           <Icon name="check-circle" /> Nothing got worse against last week
           {errorsPending ? ' (still looking for new error types)' : ''}.
         </span>
-      ) : (
-        <Badge color="red" icon="arrow-up" text={`${s.regressed} regressed`} />
       )}
+      {s.regressed > 0 && <Badge color="red" icon="arrow-up" text={`${s.regressed} regressed`} />}
       {s.improved > 0 && <Badge color="green" icon="arrow-down" text={`${s.improved} improved`} />}
       {s.new > 0 && <Badge color="blue" icon="plus-circle" text={`${s.new} new`} />}
       {s.steady > 0 && <Badge color="darkgrey" text={`${s.steady} steady`} />}

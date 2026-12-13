@@ -276,6 +276,17 @@ describe('WeeklyReport', () => {
     );
   });
 
+  it('shows only the new error types when nothing regressed', async () => {
+    const summary = { ...report().summary, regressed: 0, newErrorTypes: 2 };
+    getReport.mockResolvedValue(report({ summary, errorTypes: { checked: true, total: 2, tookMs: 800 } }));
+    renderAt('/a/nais-apm-app/namespaces/shop/weekly-report');
+
+    const bar = await screen.findByLabelText('Summary');
+    await waitFor(() => expect(within(bar).getByText('2 new error types')).toBeInTheDocument());
+    expect(within(bar).queryByText(/regressed/)).not.toBeInTheDocument();
+    expect(within(bar).queryByText(/Nothing got worse/)).not.toBeInTheDocument();
+  });
+
   it('says when last week cannot be compared', async () => {
     getReport.mockResolvedValue(report({ compared: false, previousCoverage: 0.14 }));
     renderAt('/a/nais-apm-app/namespaces/shop/weekly-report');
