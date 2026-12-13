@@ -497,7 +497,12 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
           {visitedTabs.has('issues') && (
             <div style={{ display: activeTab === 'issues' ? undefined : 'none' }}>
               <ErrorBoundary label="Issues tab" resetKeys={[namespace, service, activeTab]}>
-                <IssuesTab service={service} namespace={namespace} environment={envFilter} />
+                <IssuesTab
+                  service={service}
+                  namespace={namespace}
+                  environment={envFilter}
+                  active={activeTab === 'issues'}
+                />
               </ErrorBoundary>
             </div>
           )}
@@ -555,7 +560,12 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
           {visitedTabs.has('frontend') && (
             <div style={{ display: activeTab === 'frontend' ? undefined : 'none' }}>
               <ErrorBoundary label="Frontend tab" resetKeys={[namespace, service, activeTab]}>
-                <FrontendTab service={service} namespace={namespace} environment={envFilter} />
+                <FrontendTab
+                  service={service}
+                  namespace={namespace}
+                  environment={envFilter}
+                  active={activeTab === 'frontend'}
+                />
               </ErrorBoundary>
             </div>
           )}

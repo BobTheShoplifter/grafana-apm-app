@@ -169,7 +169,9 @@ legacy `exceptionHash`) resolve identically on **both** `tab=issues` (#69 P1,
 the unified triage surface) and `tab=frontend` (the compact browser-scoped
 row) via the shared `useExceptionDrawerState` hook
 (`src/pages/tabs/frontend/useExceptionDrawer.ts`) — a link built for one tab
-still opens the drawer if shared or bookmarked with the other:
+still opens the drawer if shared or bookmarked with the other. Visited tabs stay
+mounted, so only the tab on screen renders the drawer: one drawer at a time, and
+none over the other tabs while the params stay in the URL.
 
 ```
 /a/nais-apm-app/services/{namespace}/{service}?tab=issues&environment={env}&issueId={fingerprint}[&exceptionSessionId={id}]

@@ -29,10 +29,10 @@ jest.mock('@grafana/runtime', () => ({
 const getFrontendMetrics = client.getFrontendMetrics as jest.Mock;
 const getFrontendVersions = client.getFrontendVersions as jest.Mock;
 
-function renderTab(initialEntries: string[] = ['/']) {
+function renderTab(initialEntries: string[] = ['/'], active?: boolean) {
   return render(
     <MemoryRouter initialEntries={initialEntries}>
-      <IssuesTab namespace="ns" service="svc" />
+      <IssuesTab namespace="ns" service="svc" active={active} />
     </MemoryRouter>
   );
 }
@@ -92,8 +92,7 @@ describe('IssuesTab (#69 P1/P2/P3)', () => {
     expect(screen.queryByText('No releases')).not.toBeInTheDocument();
   });
 
-  it('opens the ExceptionDrawer from an issueId deep link (#69 P10)', async () => {
-    // The drawer resolves issueId → source + hashes via the unified issues list (#84).
+  const deepLinkedIssue = () => {
     (client.getIssues as jest.Mock).mockResolvedValue({
       fingerprintVersion: 'v1',
       sources: { browser: true, serverLogs: true },
@@ -114,9 +113,24 @@ describe('IssuesTab (#69 P1/P2/P3)', () => {
     mockFetch.mockReturnValue(
       of({ data: { data: { result: [{ stream: {}, values: [['1751536800000000000', exceptionLine]] }] } } })
     );
+  };
 
+  it('opens the ExceptionDrawer from an issueId deep link (#69 P10)', async () => {
+    // The drawer resolves issueId → source + hashes via the unified issues list (#84).
+    deepLinkedIssue();
     renderTab(['/?issueId=v1:aaaa']);
 
     expect(await screen.findByText('TypeError')).toBeInTheDocument();
+  });
+
+  it('leaves the drawer to the tab on screen while it is hidden', async () => {
+    // The Frontend tab reads the same issueId: a hidden Issues tab must not open a second drawer.
+    deepLinkedIssue();
+    renderTab(['/?issueId=v1:aaaa'], false);
+
+    await waitFor(() => expect(client.getIssues).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('TypeError')).not.toBeInTheDocument();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });

@@ -43,9 +43,15 @@ interface FrontendTabProps {
   service: string;
   namespace: string;
   environment?: string;
+  /**
+   * Whether this is the tab on screen. Visited tabs stay mounted (hidden), and the Issues and
+   * Frontend tabs both open the drawer from `issueId`: only the active one renders it, so one
+   * drawer opens, and none over another tab.
+   */
+  active?: boolean;
 }
 
-export function FrontendTab({ service, namespace, environment }: FrontendTabProps) {
+export function FrontendTab({ service, namespace, environment, active = true }: FrontendTabProps) {
   const styles = useStyles2(getStyles);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [hasLoki, setHasLoki] = useState<boolean>(false);
@@ -122,7 +128,7 @@ export function FrontendTab({ service, namespace, environment }: FrontendTabProp
         from={from}
         to={to}
       />
-      {(drawerLoading || (drawerHashes && drawerHashes.length > 0) || drawerSource === 'server') && (
+      {active && (drawerLoading || (drawerHashes && drawerHashes.length > 0) || drawerSource === 'server') && (
         <ExceptionDrawer
           key={selectedIssueId || selectedHash}
           hashes={drawerHashes ?? []}
