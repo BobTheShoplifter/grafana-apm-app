@@ -50,6 +50,11 @@ function svcKey(s: ServiceSummary): string {
   return `${s.namespace}/${s.name}/${s.environment ?? ''}`;
 }
 
+/** Whether a service passes the environment filter (none selected = every environment). */
+function inEnvironments(s: ServiceSummary, envFilters: string[]): boolean {
+  return envFilters.length === 0 || (s.environment != null && envFilters.includes(s.environment));
+}
+
 /** Calculate how many cards fit in a given area. */
 function calcGrid(
   containerWidth: number,
@@ -179,12 +184,7 @@ function StatusBoard() {
   const envOptions = useMemo(() => extractEnvironmentOptions(allServices), [allServices]);
 
   // Apply env multi-select filter
-  const services = useMemo(() => {
-    if (envFilters.length === 0) {
-      return allServices;
-    }
-    return allServices.filter((s) => s.environment != null && envFilters.includes(s.environment));
-  }, [allServices, envFilters]);
+  const services = useMemo(() => allServices.filter((s) => inEnvironments(s, envFilters)), [allServices, envFilters]);
 
   // Previous-period map
   const previousMap = useMemo(() => {
@@ -206,7 +206,8 @@ function StatusBoard() {
     return new Map(sparklineResult.map((s) => [svcKey(s), s]));
   }, [sparklineResult]);
 
-  // "Last seen" tracking for disappeared services
+  // "Last seen" tracking for disappeared services. Tracks every environment, not only the
+  // filtered ones: a service the filter hides has not disappeared.
   const lastSeenRef = useRef<Map<string, LastSeenEntry>>(new Map());
   const [lastSeenSnapshot, setLastSeenSnapshot] = useState<Map<string, LastSeenEntry>>(new Map());
 
@@ -216,10 +217,10 @@ function StatusBoard() {
     }
 
     const now = Date.now();
-    const currentKeys = new Set(services.map(svcKey));
+    const currentKeys = new Set(allServices.map(svcKey));
     const map = lastSeenRef.current;
 
-    for (const svc of services) {
+    for (const svc of allServices) {
       map.set(svcKey(svc), { service: svc, lastSeen: now });
     }
 
@@ -230,11 +231,12 @@ function StatusBoard() {
     }
 
     setLastSeenSnapshot(new Map(map));
-  }, [fetchResult, services]);
+  }, [fetchResult, allServices]);
 
-  // Build the card list: current services + disappeared services (stable sort)
+  // Build the card list: current services + disappeared services in the selected environments
+  // (stable sort)
   const cardItems = useMemo(() => {
-    const currentKeys = new Set(services.map(svcKey));
+    const currentKeys = new Set(allServices.map(svcKey));
     const items: Array<{
       service: ServiceSummary;
       status: CardStatus;
@@ -255,7 +257,7 @@ function StatusBoard() {
     }
 
     for (const [key, entry] of lastSeenSnapshot) {
-      if (!currentKeys.has(key)) {
+      if (!currentKeys.has(key) && inEnvironments(entry.service, envFilters)) {
         items.push({
           service: entry.service,
           status: 'noData',
@@ -275,7 +277,7 @@ function StatusBoard() {
     });
 
     return items;
-  }, [services, previousMap, sparklineMap, lastSeenSnapshot]);
+  }, [allServices, services, envFilters, previousMap, sparklineMap, lastSeenSnapshot]);
 
   // Pagination (skip pagination until grid is measured)
   const isMeasured = gridDims.width > 0 && gridDims.height > 0;

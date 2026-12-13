@@ -1,31 +1,46 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, NavigateFunction, Route, Routes, useNavigate } from 'react-router-dom';
 import StatusBoard from './StatusBoard';
-import { getServices } from '../api/client';
+import { getServices, ServiceSummary } from '../api/client';
 
 jest.mock('../api/client', () => ({
-  getServices: jest.fn().mockResolvedValue([
-    {
-      name: 'api-gw',
-      namespace: 'myteam',
-      environment: 'prod',
-      rate: 42.5,
-      errorRate: 0.3,
-      p95Duration: 120,
-      durationUnit: 'ms',
-    },
-    {
-      name: 'payment',
-      namespace: 'myteam',
-      environment: 'prod',
-      rate: 8,
-      errorRate: 7.3,
-      p95Duration: 3200,
-      durationUnit: 'ms',
-    },
-  ]),
+  getServices: jest.fn(),
 }));
+
+const SERVICES: ServiceSummary[] = [
+  {
+    name: 'api-gw',
+    namespace: 'myteam',
+    environment: 'prod',
+    rate: 42.5,
+    errorRate: 0.3,
+    p95Duration: 120,
+    durationUnit: 'ms',
+  },
+  {
+    name: 'payment',
+    namespace: 'myteam',
+    environment: 'prod',
+    rate: 8,
+    errorRate: 7.3,
+    p95Duration: 3200,
+    durationUnit: 'ms',
+  },
+];
+
+const mockGetServices = getServices as jest.Mock;
+
+beforeEach(() => {
+  mockGetServices.mockReset();
+  mockGetServices.mockResolvedValue(SERVICES);
+});
+
+let navigate: NavigateFunction;
+function GrabNavigate() {
+  navigate = useNavigate();
+  return null;
+}
 
 function renderBoard(namespace = 'myteam', search = '') {
   return render(
@@ -33,6 +48,7 @@ function renderBoard(namespace = 'myteam', search = '') {
       initialEntries={[`/a/nais-apm-app/namespaces/${namespace}/status${search}`]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
     >
+      <GrabNavigate />
       <Routes>
         <Route path="/a/nais-apm-app/namespaces/:namespace/status" element={<StatusBoard />} />
       </Routes>
@@ -73,5 +89,19 @@ describe('StatusBoard', () => {
         { namespace: 'myteam' }
       )
     );
+  });
+
+  it('hides the services of an environment the filter leaves out, instead of showing them as NO DATA', async () => {
+    mockGetServices.mockResolvedValue([
+      SERVICES[0],
+      { ...SERVICES[0], name: 'worker', environment: 'dev', errorRate: 0, rate: 1, p95Duration: 80 },
+    ]);
+    renderBoard('myteam', '?size=md&rotation=0');
+    expect(await screen.findByText('worker')).toBeInTheDocument();
+
+    await act(async () => navigate('/a/nais-apm-app/namespaces/myteam/status?size=md&rotation=0&environment=prod'));
+    await waitFor(() => expect(screen.queryByText('worker')).not.toBeInTheDocument());
+    expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
+    expect(screen.getByText('api-gw')).toBeInTheDocument();
   });
 });
