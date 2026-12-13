@@ -66,12 +66,18 @@ export function NamespaceStats({ services, previousMap, sparklineMap }: Namespac
       }
     }
 
+    // The previous period of the same services: the map holds every environment and the sidecars,
+    // which the page's filter has taken out of `services`.
     let pErrors: number | undefined;
     let pHealthy: number | undefined;
     if (previousMap) {
       let pe = 0;
       let ph = 0;
-      for (const s of previousMap.values()) {
+      for (const cur of services) {
+        const s = previousMap.get(`${cur.namespace}/${cur.name}/${cur.environment ?? ''}`);
+        if (!s) {
+          continue;
+        }
         const h = getServiceHealth(s.errorRate, s.p95Duration, s.durationUnit);
         if (s.errorRate > 0) {
           pe++;

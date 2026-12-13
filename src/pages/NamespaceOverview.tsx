@@ -33,8 +33,8 @@ import { NamespaceChanges } from './namespace/NamespaceChanges';
 import { reportHref } from './report/reportModel';
 
 function NamespaceOverview() {
-  const { namespace = '' } = useParams<{ namespace: string }>();
-  const decodedNs = decodeURIComponent(namespace);
+  // react-router hands params over decoded; decoding again threw on a name with a "%".
+  const { namespace: decodedNs = '' } = useParams<{ namespace: string }>();
   const appNavigate = useAppNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const styles = useStyles2(getStyles);
@@ -62,11 +62,14 @@ function NamespaceOverview() {
   const rangeDuration = toMs - fromMs;
   const prevFromMs = fromMs - rangeDuration;
   const prevToMs = fromMs;
-  const { data: prevServices } = useFetch<ServiceSummary[]>(
+  const prev = useFetch<ServiceSummary[]>(
     () => getServices(prevFromMs, prevToMs, 60, false, { namespace: decodedNs }),
     [prevFromMs, prevToMs, decodedNs],
     { skip: !isRelativeRange }
   );
+  // useFetch keeps its last answer when it is skipped or a refetch fails; that answer is for
+  // another range, so it must not feed the deltas.
+  const prevServices = !isRelativeRange || prev.error ? null : prev.data;
 
   // Lazy-load sparklines after initial data is on screen
   const { data: sparklineResult, refetch: refetchSparklines } = useFetch<ServiceSummary[]>(

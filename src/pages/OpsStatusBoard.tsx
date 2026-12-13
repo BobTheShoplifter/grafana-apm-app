@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { PluginPage } from '@grafana/runtime';
+import { config, PluginPage } from '@grafana/runtime';
 import {
   Alert,
   Button,
@@ -49,6 +49,11 @@ const VALID_CARD_SIZES = new Set<string>(['sm', 'md', 'lg']);
 /** Build a unique key for a service. */
 function svcKey(s: ServiceSummary): string {
   return `${s.namespace}/${s.name}/${s.environment ?? ''}`;
+}
+
+/** Whether a service passes the environment filter (none selected = every environment). */
+function inEnvironments(environment: string | undefined, envFilters: string[]): boolean {
+  return envFilters.length === 0 || (environment != null && envFilters.includes(environment));
 }
 
 /** Calculate how many cards fit in a given area. */
@@ -146,11 +151,16 @@ function OpsStatusBoard() {
   const rangeDuration = toMs - fromMs;
   const prevFromMs = fromMs - rangeDuration;
   const prevToMs = fromMs;
-  const { data: prevServices, refetch: refetchPrev } = useFetch<ServiceSummary[]>(
+  const skipPrev = !isRelativeRange || cardSize === 'sm' || watchlist.length === 0;
+  const prev = useFetch<ServiceSummary[]>(
     () => getServices(prevFromMs, prevToMs, 60, false, { services: watchlistParam }),
     [prevFromMs, prevToMs, watchlistParam],
-    { skip: !isRelativeRange || cardSize === 'sm' || watchlist.length === 0 }
+    { skip: skipPrev }
   );
+  const refetchPrev = prev.refetch;
+  // useFetch keeps its last answer when it is skipped or a refetch fails; that answer is for
+  // another range, so it must not feed the deltas.
+  const prevServices = skipPrev || prev.error ? null : prev.data;
 
   // Sparklines only for lg
   const { data: sparklineResult, refetch: refetchSparklines } = useFetch<ServiceSummary[]>(
@@ -197,12 +207,40 @@ function OpsStatusBoard() {
   const envOptions = useMemo(() => extractEnvironmentOptions(allServices), [allServices]);
 
   // Apply env multi-select filter
-  const services = useMemo(() => {
-    if (envFilters.length === 0) {
-      return allServices;
+  const services = useMemo(
+    () => allServices.filter((s) => inEnvironments(s.environment, envFilters)),
+    [allServices, envFilters]
+  );
+
+  // Watched services with no data in the window. They stay on the board as NO DATA cards: a
+  // service that stops sending is the one the board must not lose. An entry without an
+  // environment (saved before entries had one) counts as sending if any environment is.
+  const silentServices = useMemo(() => {
+    if (!fetchResult) {
+      return [];
     }
-    return allServices.filter((s) => s.environment != null && envFilters.includes(s.environment));
-  }, [allServices, envFilters]);
+    const sending = new Set<string>();
+    for (const s of fetchResult) {
+      sending.add(watchlistKey(s.namespace, s.name, s.environment));
+      sending.add(watchlistKey(s.namespace, s.name));
+    }
+    const silent = new Map<string, ServiceSummary>();
+    for (const e of watchlist) {
+      const key = watchlistKey(e.namespace, e.service, e.environment || undefined);
+      if (!sending.has(key) && inEnvironments(e.environment || undefined, envFilters)) {
+        silent.set(key, {
+          name: e.service,
+          namespace: e.namespace,
+          environment: e.environment || undefined,
+          rate: 0,
+          errorRate: 0,
+          p95Duration: 0,
+          durationUnit: 'ms',
+        });
+      }
+    }
+    return [...silent.values()];
+  }, [fetchResult, watchlist, envFilters]);
 
   // Previous-period map
   const previousMap = useMemo(() => {
@@ -249,11 +287,14 @@ function OpsStatusBoard() {
         sparkline: sparklineMap.get(key),
       });
     }
+    for (const svc of silentServices) {
+      items.push({ service: svc, status: 'noData' });
+    }
 
-    // Sort: critical > warning > healthy, then by name
+    // Sort: critical > warning > noData > healthy, then by name
     items.sort((a, b) => {
-      const severityA = healthSeverity(a.status as any);
-      const severityB = healthSeverity(b.status as any);
+      const severityA = a.status === 'noData' ? 0.5 : healthSeverity(a.status);
+      const severityB = b.status === 'noData' ? 0.5 : healthSeverity(b.status);
       if (severityB !== severityA) {
         return severityB - severityA;
       }
@@ -261,7 +302,7 @@ function OpsStatusBoard() {
     });
 
     return items;
-  }, [services, previousMap, sparklineMap]);
+  }, [services, silentServices, previousMap, sparklineMap]);
 
   // Pagination
   const isMeasured = gridDims.width > 0 && gridDims.height > 0;
@@ -411,7 +452,7 @@ function OpsStatusBoard() {
                   <h3>No services configured</h3>
                   <p>
                     Add services directly from this dashboard, or use the{' '}
-                    <a href={`/plugins/nais-apm-app`}>plugin configuration</a> as a fallback.
+                    <a href={`${config.appSubUrl ?? ''}/plugins/nais-apm-app`}>plugin configuration</a> as a fallback.
                   </p>
                   <Button variant="secondary" onClick={openPicker}>
                     Add services

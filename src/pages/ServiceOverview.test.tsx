@@ -229,6 +229,16 @@ describe('ServiceOverview alert action', () => {
     expect(action.closest('[role="menuitem"]')).not.toBeDisabled();
   });
 
+  it("opens traces and logs in Explore on the page's window", () => {
+    renderPage(['/services/team-a/my-svc?from=now-7d&to=now-1d']);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+
+    for (const label of ['Open traces in Explore', 'Open logs in Explore']) {
+      const href = screen.getByText(label).closest('a')!.getAttribute('href')!;
+      expect(decodeURIComponent(href)).toContain('"range":{"from":"now-7d","to":"now-1d"}');
+    }
+  });
+
   it('links the weekly report from the header', () => {
     renderPage(['/services/team-a/my-svc?environment=prod']);
 

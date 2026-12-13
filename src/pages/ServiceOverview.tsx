@@ -389,7 +389,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                       <Menu.Item
                         label="Open traces in Explore"
                         icon="compass"
-                        url={buildTempoExploreUrl(ds.tracesUid, service, { namespace })}
+                        url={buildTempoExploreUrl(ds.tracesUid, service, { namespace, from, to })}
                       />
                     )}
                     {caps?.loki?.available !== false && (
@@ -400,6 +400,8 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                           namespace,
                           serviceNameLabel: labelOverrides.serviceNameLabel,
                           serviceNamespaceLabel: labelOverrides.serviceNamespaceLabel,
+                          from,
+                          to,
                         })}
                       />
                     )}

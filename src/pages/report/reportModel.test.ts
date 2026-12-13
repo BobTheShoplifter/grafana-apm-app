@@ -98,6 +98,11 @@ describe('report numbers', () => {
     expect(flagChip(flag({ kind: 'traffic', current: 3000, previous: 1000 }))).toBe('requests ×3.0');
     expect(flagChip(flag({ kind: 'new_error' }))).toBe('new error');
   });
+
+  it('turns improvements into chips that read as improvements', () => {
+    expect(flagChip(flag({ kind: 'errors', severity: 'info', current: 0.4, previous: 6.2 }))).toBe('errors −5.8 pts');
+    expect(flagChip(flag({ kind: 'latency', severity: 'info', current: 100, previous: 320 }))).toBe('p95 3.2× faster');
+  });
 });
 
 describe('report links', () => {

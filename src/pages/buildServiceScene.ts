@@ -175,11 +175,14 @@ export function buildServiceScene(params: BuildServiceSceneParams): EmbeddedScen
     ],
   });
 
-  const tempoUrl = buildTempoExploreUrl(tracesUid, service, { namespace });
+  // The panel links open Explore on the page's window, not on its default last hour.
+  const tempoUrl = buildTempoExploreUrl(tracesUid, service, { namespace, from, to });
   const lokiUrl = buildLokiExploreUrl(logsUid, service, {
     namespace,
     serviceNameLabel,
     serviceNamespaceLabel,
+    from,
+    to,
   });
   let mimirFilter = `${serviceNameLabel}="${sanitizeLabelValue(service)}"`;
   if (namespace) {
@@ -188,7 +191,10 @@ export function buildServiceScene(params: BuildServiceSceneParams): EmbeddedScen
   if (envFilter) {
     mimirFilter += `, ${deploymentEnvLabel}="${sanitizeLabelValue(envFilter)}"`;
   }
-  const mimirUrl = buildMimirExploreUrl(metricsUid, `sum(rate(${callsMetric}{${mimirFilter}${spanKindFilter}}[5m]))`);
+  const mimirUrl = buildMimirExploreUrl(metricsUid, `sum(rate(${callsMetric}{${mimirFilter}${spanKindFilter}}[5m]))`, {
+    from,
+    to,
+  });
 
   const heatmapQuery = new SceneQueryRunner({
     datasource: { uid: metricsUid, type: 'prometheus' },
