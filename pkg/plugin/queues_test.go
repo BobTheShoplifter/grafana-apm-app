@@ -825,6 +825,29 @@ func TestQueueStatesDeadLetterAndRetry(t *testing.T) {
 	}
 }
 
+// A broker scraped without its consumers gauge (only the queue's message counts): the
+// consumer count is unknown, not 0, and a queue with messages is not flagged as having none.
+func TestQueueWithoutConsumersGauge(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	in := &brokerInstance{queue: "claims", broker: "eu/main", scoped: true, ready: f(40), unacked: f(0),
+		readySeries: []*float64{f(40), f(40)}, unackedSeries: []*float64{f(0), f(0)}, consumersSeries: []*float64{nil, nil}}
+	b := brokerRow([]*brokerInstance{in}, 2)
+	if !b.ConsumersUnknown || !b.Instances[0].ConsumersUnknown || b.Backlog != 40 {
+		t.Fatalf("broker row: %+v", b)
+	}
+	row := QueueRow{Kind: queueKindQueue, Name: "claims", Processed: 100, Broker: b}
+	if got := queueStates(row); len(got) != 0 {
+		t.Errorf("no consumers gauge, yet states %+v", got)
+	}
+	// With the gauge reporting 0, the queue has no consumer.
+	in.consumers = f(0)
+	in.consumersSeries = []*float64{f(2), f(0)}
+	row.Broker = brokerRow([]*brokerInstance{in}, 2)
+	if got := queueStates(row); len(got) != 1 || got[0].Kind != queueStateNoConsumers || got[0].Severity != "critical" || row.Broker.ConsumersUnknown {
+		t.Errorf("consumers gone: %+v", got)
+	}
+}
+
 func TestRelatedQueues(t *testing.T) {
 	backlog := func(v float64) *QueueBroker { return &QueueBroker{Backlog: v} }
 	rows := []QueueRow{

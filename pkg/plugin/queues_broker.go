@@ -379,8 +379,13 @@ func brokerRow(ins []*brokerInstance, buckets int) *QueueBroker {
 		}
 		qi.Backlog = qi.Ready + qi.Unacked
 		qi.ConsumersSeen = qi.Consumers
+		qi.ConsumersUnknown = in.consumers == nil
 		for _, c := range in.consumersSeries {
-			if c != nil && *c > qi.ConsumersSeen {
+			if c == nil {
+				continue
+			}
+			qi.ConsumersUnknown = false
+			if *c > qi.ConsumersSeen {
 				qi.ConsumersSeen = *c
 			}
 		}
@@ -398,6 +403,7 @@ func brokerRow(ins []*brokerInstance, buckets int) *QueueBroker {
 		b.Backlog += qi.Backlog
 		b.Consumers += qi.Consumers
 		b.ConsumersSeen += qi.ConsumersSeen
+		b.ConsumersUnknown = b.ConsumersUnknown || qi.ConsumersUnknown
 		b.Growing = b.Growing || qi.Growing
 		if qi.OldestAgeSec != nil && (b.OldestAgeSec == nil || *qi.OldestAgeSec > *b.OldestAgeSec) {
 			b.OldestAgeSec = floatPtr(*qi.OldestAgeSec)

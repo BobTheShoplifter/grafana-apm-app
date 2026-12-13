@@ -61,6 +61,9 @@ type QueueBrokerInstance struct {
 	// Consumers is the count at the window's end, ConsumersSeen the most at any step of it.
 	Consumers     float64 `json:"consumers"`
 	ConsumersSeen float64 `json:"consumersSeen"`
+	// ConsumersUnknown: the broker reported no consumer count for the queue in the window (its
+	// consumers gauge is not scraped), so Consumers is 0 for want of one, not a count.
+	ConsumersUnknown bool `json:"consumersUnknown,omitempty"`
 	// OldestAgeSec is how long the oldest message has waited, when publishers set a timestamp.
 	OldestAgeSec *float64 `json:"oldestAgeSec,omitempty"`
 	Growing      bool     `json:"growing"`
@@ -70,13 +73,16 @@ type QueueBrokerInstance struct {
 
 // QueueBroker sums a queue's broker instances.
 type QueueBroker struct {
-	Ready         float64  `json:"ready"`
-	Unacked       float64  `json:"unacked"`
-	Backlog       float64  `json:"backlog"`
-	Consumers     float64  `json:"consumers"`
-	ConsumersSeen float64  `json:"consumersSeen"`
-	OldestAgeSec  *float64 `json:"oldestAgeSec,omitempty"`
-	Growing       bool     `json:"growing"`
+	Ready         float64 `json:"ready"`
+	Unacked       float64 `json:"unacked"`
+	Backlog       float64 `json:"backlog"`
+	Consumers     float64 `json:"consumers"`
+	ConsumersSeen float64 `json:"consumersSeen"`
+	// ConsumersUnknown: an instance's consumer count is unknown (QueueBrokerInstance), so
+	// Consumers counts the others only.
+	ConsumersUnknown bool     `json:"consumersUnknown,omitempty"`
+	OldestAgeSec     *float64 `json:"oldestAgeSec,omitempty"`
+	Growing          bool     `json:"growing"`
 	// BacklogSeries is ready + unacked at the end of each bucket (null where unknown).
 	BacklogSeries []*float64            `json:"backlogSeries"`
 	Instances     []QueueBrokerInstance `json:"instances"`
@@ -611,7 +617,8 @@ func queueStates(r QueueRow) []QueueState {
 			if in.ConsumersSeen > 0 {
 				expected = true
 			}
-			if in.Backlog > 0 && in.Consumers == 0 {
+			// Without a consumers gauge the count reads 0: that says nothing about consumers.
+			if in.Backlog > 0 && in.Consumers == 0 && !in.ConsumersUnknown {
 				waiting += in.Backlog
 				if in.Broker != "" {
 					where = append(where, in.Broker)
