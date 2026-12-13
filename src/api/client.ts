@@ -711,6 +711,11 @@ export interface IssuesResponse {
   facets?: IssueFacets;
   /** 'browser' when a facet is active: the list is scoped to browser telemetry. */
   facetedSource?: IssueSource;
+  /**
+   * The server-log shapes whose query got no answer, e.g. "server exceptions (OTLP logs)": their
+   * issues are missing from the list, not absent.
+   */
+  incomplete?: string[];
 }
 
 export async function getIssues(
