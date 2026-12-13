@@ -102,7 +102,7 @@ func (a *App) formatRuntimeTimeline(service, namespace, environment string, tl R
 		start.UTC().Format("2006-01-02 15:04"), end.UTC().Format("2006-01-02 15:04"), step)
 	svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += fmt.Sprintf(`, %s=%s`, a.otelCfg.Labels.DeploymentEnv, promStr(environment))
 	}
 	fmt.Fprintf(&b, "Selectors: app metrics {%s}; containers {%s}.\n", svcFilter, a.otelCfg.ContainerFilter(service, namespace))
 	switch tl.Runtime {
