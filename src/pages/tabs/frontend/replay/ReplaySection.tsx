@@ -51,18 +51,33 @@ export function ReplaySection({ mode, exceptionTsMs, autoLoad, ...query }: Repla
   const load = () => {
     setStatus('loading');
     setError(null);
-    fetchReplay(query).then(settle, fail);
   };
 
-  // Callers that pass autoLoad key this component by session, so a mount means a new
-  // session and exactly one fetch. It starts out loading (above), so the effect only fetches;
-  // state changes happen in the promise callbacks, after the fetch settles.
+  // Entering "loading" (the button, or the mount of an auto-loading section) reads the replay.
+  // Callers key this component by session, so a mount means a new session and exactly one read.
+  // A read is up to REPLAY_MAX_LINES / 1000 Loki requests in a row: leaving the section (the
+  // drawer closes, or the list moves to another session) aborts it. State changes happen in the
+  // promise callbacks, after the read settles.
   useEffect(() => {
-    if (autoLoad) {
-      fetchReplay(query).then(settle, fail);
+    if (status !== 'loading') {
+      return;
     }
+    const controller = new AbortController();
+    fetchReplay(query, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted) {
+          settle(result);
+        }
+      },
+      (err) => {
+        if (!controller.signal.aborted) {
+          fail(err);
+        }
+      }
+    );
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoLoad]);
+  }, [status]);
 
   if (status === 'idle') {
     const snapshot = mode === 'snapshot';

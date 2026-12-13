@@ -123,7 +123,7 @@ it('fetches chunks on click and mounts the lazy player', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /Play replay/ }));
 
   expect(await screen.findByTestId('replay-player')).toHaveTextContent('mode:recording');
-  expect(fetchReplay).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }));
+  expect(fetchReplay).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), expect.any(AbortSignal));
 });
 
 it('says when a replay is cut short', async () => {

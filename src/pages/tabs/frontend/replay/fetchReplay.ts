@@ -100,24 +100,38 @@ function nsAfter(ns: string): string {
   return `1${digits.join('')}`;
 }
 
+/** Reject with an AbortError once the signal is aborted. */
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('The replay read was cancelled.', 'AbortError');
+  }
+}
+
 /**
  * Every line of the session in the window, oldest first, page by page: Loki returns at most a
  * page per request. Each page starts at the newest line the last one read, so lines on that
  * nanosecond come twice; the callers drop duplicates anyway (Loki retries make them too).
+ * Aborting `signal` cancels the request in flight and reads no further page.
  */
-async function fetchReplayLines(opts: ReplayQueryOptions): Promise<{ lines: string[]; truncated: boolean }> {
+async function fetchReplayLines(
+  opts: ReplayQueryOptions,
+  signal?: AbortSignal
+): Promise<{ lines: string[]; truncated: boolean }> {
   const query = buildReplayPipeline(opts);
   const end = msToNs(opts.toMs);
   let start = msToNs(opts.fromMs);
   const lines: string[] = [];
   for (let read = 0; read < REPLAY_MAX_LINES; read += REPLAY_PAGE_LINES) {
+    throwIfAborted(signal);
     const res = await lastValueFrom(
       getBackendSrv().fetch<any>({
         url: `/api/datasources/proxy/uid/${encodeURIComponent(opts.logsUid)}/loki/api/v1/query_range`,
         params: { query, limit: String(REPLAY_PAGE_LINES), direction: 'forward', start, end },
         method: 'GET',
+        abortSignal: signal,
       })
     );
+    throwIfAborted(signal);
     let count = 0;
     let newest = start;
     for (const stream of res.data?.data?.result ?? []) {
@@ -218,10 +232,11 @@ function assembleSingles(events: ReplayEventWithTime[]): ReplayData {
 /**
  * Fetch and reassemble a session's replay: query Loki via the datasource proxy, then either
  * order chunks by chunk_seq and gunzip them (format A) or order single events by their rrweb
- * timestamp (format B). Returns null when the session has neither in the range.
+ * timestamp (format B). Returns null when the session has neither in the range. Aborting
+ * `signal` stops the page-by-page reading and rejects with an AbortError.
  */
-export async function fetchReplay(opts: ReplayQueryOptions): Promise<ReplayData | null> {
-  const { lines, truncated } = await fetchReplayLines(opts);
+export async function fetchReplay(opts: ReplayQueryOptions, signal?: AbortSignal): Promise<ReplayData | null> {
+  const { lines, truncated } = await fetchReplayLines(opts, signal);
 
   const fl = otel.faroLoki;
   const chunks: Array<{ seq: number; mode?: string; enc?: string; data: string }> = [];

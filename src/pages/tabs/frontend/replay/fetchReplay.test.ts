@@ -240,6 +240,42 @@ describe('fetchReplay', () => {
     expect(data?.truncated).toBe(true);
   });
 
+  it('stops paging once its signal is aborted', async () => {
+    const controller = new AbortController();
+    let next = 1751500000000;
+    mockFetch.mockImplementation(() => {
+      const first = next;
+      next += 1000;
+      // The viewer leaves while the first page is on its way.
+      controller.abort();
+      return of({
+        data: {
+          data: {
+            result: [
+              {
+                stream: {},
+                values: Array.from({ length: 1000 }, (_, i) => [`${first + i}000000`, eventLine(ev(first + i))]),
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    await expect(fetchReplay(baseOpts, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+
+    // A full page would have asked for the next one.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0].abortSignal).toBe(controller.signal);
+  });
+
+  it('sends nothing for an already aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(fetchReplay(baseOpts, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('moves past a full page that sits on one nanosecond', async () => {
     const same = of({
       data: {
