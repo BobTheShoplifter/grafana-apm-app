@@ -22,6 +22,7 @@ import { DatabaseServersSection } from './database/DatabaseServersSection';
 import { useInView } from '../../utils/useInView';
 import { databaseServerHref } from '../databases/dbModel';
 import { TracesEnvNote } from './TracesEnvNote';
+import { MissingNote } from '../endpoint/Section';
 
 interface DatabaseTabProps {
   service: string;
@@ -114,6 +115,9 @@ export function DatabaseTab({
 
   const loading = endpointsLoading || runtimeLoading;
   const hasDbSpans = dbOperations.length > 0;
+  // Some of the database operations' queries got no answer: their numbers may read 0, and
+  // operations may be missing (all of them, when none came back).
+  const dbIncomplete = !!endpointData?.incomplete?.includes('database');
   const hasDbPool = !!dbPool && dbPool.pools.length > 0;
   const hasDbData = hasDbSpans || hasDbPool;
   const tracesUid = ds.tracesUid ?? '';
@@ -221,7 +225,7 @@ export function DatabaseTab({
     <DataState
       loading={loading}
       error={endpointsError ?? null}
-      empty={!loading && !endpointsError && !hasDbData}
+      empty={!loading && !endpointsError && !hasDbData && !dbIncomplete}
       loadingText="Checking for database instrumentation..."
       emptyTitle="No database activity detected"
       emptyMessage={<EmptyStateBody />}
@@ -260,7 +264,7 @@ export function DatabaseTab({
           )}
         </div>
 
-        {hasDbPool && !hasDbSpans && <MissingSpansNote />}
+        {hasDbPool && !hasDbSpans && !dbIncomplete && <MissingSpansNote />}
 
         {/* Summary first: the stat strip and the rate, errors and P95 charts. */}
         {scene && hasDbSpans && (
@@ -297,18 +301,27 @@ export function DatabaseTab({
           </div>
         )}
 
-        {hasDbSpans && (
+        {(hasDbSpans || dbIncomplete) && (
           <div className={styles.section}>
             <h4 className={styles.sectionTitle}>Query operations</h4>
             <p className={styles.sectionSubtitle}>
               Rate, error rate and latency percentiles per database operation (span name), from span metrics. Top
               queries above lists the statements behind them.
             </p>
-            <QueryOperationsTable
-              operations={dbOperations}
-              durationUnit={endpointData?.durationUnit ?? 'ms'}
-              onViewTraces={onViewDbTraces}
-            />
+            {dbIncomplete && (
+              <MissingNote className={styles.missing}>
+                {hasDbSpans
+                  ? "Some of the database operations' queries got no answer: a 0 here may be unknown, and operations may be missing. Reload to try again."
+                  : "The database operations' queries got no answer, so they are unknown here, not absent. Reload to try again."}
+              </MissingNote>
+            )}
+            {hasDbSpans && (
+              <QueryOperationsTable
+                operations={dbOperations}
+                durationUnit={endpointData?.durationUnit ?? 'ms'}
+                onViewTraces={onViewDbTraces}
+              />
+            )}
           </div>
         )}
 
@@ -489,6 +502,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
     font-size: ${theme.typography.bodySmall.fontSize};
     color: ${theme.colors.text.secondary};
     margin: 0 0 ${theme.spacing(1)} 0;
+  `,
+  missing: css`
+    margin-bottom: ${theme.spacing(1)};
   `,
   emptyBody: css`
     display: flex;

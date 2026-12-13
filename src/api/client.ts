@@ -1023,6 +1023,12 @@ export interface EndpointGroups {
   internal: EndpointSummary[];
   client: EndpointSummary[];
   durationUnit: string;
+  /**
+   * The groups ("http", "grpc", "database", "messaging", "internal", "client") some of whose
+   * queries the metrics store did not answer: their numbers may read 0 but are unknown, and
+   * endpoints may be missing. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export async function getEndpoints(
