@@ -169,7 +169,7 @@ func jvmFrame(function string) StackFrame {
 }
 
 func goFrame(function, file string) StackFrame {
-	return StackFrame{Function: function, File: file, InApp: isInAppPath(file) && !goLibraryPath(file)}
+	return StackFrame{Function: function, File: file, InApp: isInAppPath(file) && !goLibraryFrame(function, file)}
 }
 
 var jvmLibraryPrefixes = []string{
@@ -185,7 +185,7 @@ var dotNetLibraryPrefixes = []string{"System.", "Microsoft.", "Npgsql.", "Grpc."
 
 // libraryPathMarkers mark a frame's file as a dependency, the runtime or generated code.
 var libraryPathMarkers = []string{
-	"node:", "internal/", "/site-packages/", "/dist-packages/", "/lib/python", "<frozen ", "/usr/local/go/src/",
+	"node:", "/site-packages/", "/dist-packages/", "/lib/python", "<frozen ", "/usr/local/go/src/",
 	"/go/pkg/mod/", "/vendor/", "/gems/", "/rubygems/", "<internal:",
 }
 
@@ -199,6 +199,12 @@ func isInAppPath(file string) bool {
 	if p == "native" || strings.HasPrefix(p, "native ") {
 		return false
 	}
+	// Node's own modules: "node:internal/..." (a marker), or a bare "internal/..." before Node
+	// 16, as is a -trimpath Go standard-library file. Further in, internal/ is an app directory
+	// (Go's /app/internal/ layout, a Node app's dist/internal/).
+	if strings.HasPrefix(p, "internal/") {
+		return false
+	}
 	for _, m := range libraryPathMarkers {
 		if strings.Contains(p, m) {
 			return false
@@ -207,9 +213,47 @@ func isInAppPath(file string) bool {
 	return true
 }
 
-// goLibraryPath is a Go standard-library or module-cache file outside the usual paths.
-func goLibraryPath(file string) bool {
-	return strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/http/")
+// goStdRoots are the first path elements of Go's standard-library packages.
+var goStdRoots = map[string]bool{
+	"archive": true, "bufio": true, "builtin": true, "bytes": true, "cmp": true, "compress": true,
+	"container": true, "context": true, "crypto": true, "database": true, "debug": true, "embed": true,
+	"encoding": true, "errors": true, "expvar": true, "flag": true, "fmt": true, "go": true, "hash": true,
+	"html": true, "image": true, "index": true, "internal": true, "io": true, "iter": true, "log": true,
+	"maps": true, "math": true, "mime": true, "net": true, "os": true, "path": true, "plugin": true,
+	"reflect": true, "regexp": true, "runtime": true, "slices": true, "sort": true, "strconv": true,
+	"strings": true, "structs": true, "sync": true, "syscall": true, "testing": true, "text": true,
+	"time": true, "unicode": true, "unique": true, "unsafe": true, "vendor": true, "weak": true,
+}
+
+// reGoModuleVersion is the version in a module's directory ("github.com/x/y@v1.2.3/z.go").
+var reGoModuleVersion = regexp.MustCompile(`@v\d+\.\d+\.\d+`)
+
+// goLibraryFrame is a Go standard-library or module frame the path markers miss: a function in
+// a standard-library package (wherever GOROOT is), a -trimpath standard-library file
+// ("runtime/proc.go", "net/http/server.go"), a module file outside /go/pkg/mod/ (with
+// -trimpath, "github.com/x/y@v1.2.3/z.go"), or a file in a GOROOT's runtime or net/http.
+// The app's own files carry no version, and its functions its module path, so an app laid
+// out as /src/internal/... stays in-app.
+func goLibraryFrame(function, file string) bool {
+	return goStdRoots[firstPathElement(goPackage(function))] || goStdRoots[firstPathElement(file)] ||
+		reGoModuleVersion.MatchString(file) ||
+		strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/http/")
+}
+
+// goPackage is the import path of a function as Go prints it in a stack:
+// "net/http.(*conn).serve" is in "net/http", "main.run" in "main".
+func goPackage(function string) string {
+	slash := strings.LastIndex(function, "/") + 1
+	if dot := strings.Index(function[slash:], "."); dot >= 0 {
+		return function[:slash+dot]
+	}
+	return function
+}
+
+// firstPathElement is p up to its first slash ("" for an absolute path).
+func firstPathElement(p string) string {
+	first, _, _ := strings.Cut(p, "/")
+	return first
 }
 
 func hasAnyPrefix(s string, prefixes []string) bool {
