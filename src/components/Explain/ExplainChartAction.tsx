@@ -10,6 +10,7 @@ import {
   VizPanel,
   sceneGraph,
 } from '@grafana/scenes';
+import { canRunInvestigation } from '../../api/investigate';
 import { InvestigateDrawer } from '../Investigate/InvestigateDrawer';
 import { ChartQuery, summarizeChart } from './chartSummary';
 import { useInvestigateStatus } from './useInvestigateStatus';
@@ -95,7 +96,8 @@ function ExplainChartActionRenderer({ model }: SceneComponentProps<ExplainChartA
   const { context } = model.useState();
   const status = useInvestigateStatus();
   const [open, setOpen] = useState<OpenExplain | null>(null);
-  if (!status?.available) {
+  // Hidden while the AI debugger is not configured, and for users the backend refuses (below Editor).
+  if (!status?.available || !canRunInvestigation()) {
     return null;
   }
   const panel = model.parent instanceof VizPanel ? model.parent : undefined;
@@ -151,7 +153,7 @@ export function addHeaderAction(panel: VizPanel, action: SceneObject): void {
 
 /**
  * Gives every chart of a scene an "Explain this" button (hidden while the AI debugger is not
- * configured). Returns the scene, so a page wraps its builder call: withExplain(build(...), ctx).
+ * configured, and for users below Editor). Returns the scene, so a page wraps its builder call: withExplain(build(...), ctx).
  */
 export function withExplain<T extends SceneObject>(scene: T, context: ExplainContext): T {
   for (const obj of sceneGraph.findAllObjects(scene, (o) => o instanceof VizPanel)) {

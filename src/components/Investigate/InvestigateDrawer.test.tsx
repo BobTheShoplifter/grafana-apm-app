@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   describeTool,
   emptyView,
@@ -12,8 +12,10 @@ import { InvestigationEvent } from '../../api/investigate';
 
 const getStatusMock = jest.fn();
 const runMock = jest.fn();
+let mockCanRun = true;
 
 jest.mock('../../api/investigate', () => ({
+  canRunInvestigation: () => mockCanRun,
   getInvestigateStatus: () => getStatusMock(),
   runInvestigation: (...args: unknown[]) => runMock(...args),
 }));
@@ -62,6 +64,7 @@ describe('InvestigateButton', () => {
   beforeEach(() => {
     getStatusMock.mockReset();
     runMock.mockReset();
+    mockCanRun = true;
   });
 
   it('renders nothing when the feature is not configured', async () => {
@@ -77,6 +80,15 @@ describe('InvestigateButton', () => {
     fireEvent.click(await screen.findByRole('button', { name: /investigate/i }));
     expect(await screen.findByText('What should Claude look into?')).toBeInTheDocument();
     expect(screen.getByText(/sent to Anthropic/)).toBeInTheDocument();
+  });
+
+  it('renders nothing for a user the backend would refuse (below Editor)', async () => {
+    mockCanRun = false;
+    getStatusMock.mockResolvedValue({ available: true, model: 'claude-opus-5-5' });
+    const { container } = render(<InvestigateButton {...props} />);
+    await act(async () => {});
+    expect(container).toBeEmptyDOMElement();
+    expect(getStatusMock).not.toHaveBeenCalled();
   });
 });
 

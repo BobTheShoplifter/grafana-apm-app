@@ -4,6 +4,7 @@ import { Alert, Button, Drawer, Icon, Spinner, TextArea, useStyles2 } from '@gra
 import { css, cx } from '@emotion/css';
 import { scrollWideTables } from '../ScrollWideTables';
 import {
+  canRunInvestigation,
   getInvestigateStatus,
   InvestigateStatus,
   InvestigationEvent,
@@ -113,20 +114,27 @@ export function describeTool(step: ToolStep): string {
 const DEFAULT_QUESTION =
   'Is anything wrong with this service in the selected time range? If so, what is happening and why?';
 
-/** The "Investigate" header button and its drawer. Renders nothing when the feature is off. */
+/**
+ * The "Investigate" header button and its drawer. Renders nothing when the feature is off, or for
+ * a user the backend would refuse (below Editor).
+ */
 export function InvestigateButton(props: InvestigateProps) {
+  const allowed = canRunInvestigation();
   const [status, setStatus] = useState<InvestigateStatus | null>(null);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    if (!allowed) {
+      return;
+    }
     let live = true;
     getInvestigateStatus().then((s) => live && setStatus(s));
     return () => {
       live = false;
     };
-  }, []);
+  }, [allowed]);
 
-  if (!status?.available) {
+  if (!allowed || !status?.available) {
     return null;
   }
   return (

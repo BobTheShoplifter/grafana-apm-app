@@ -1,4 +1,25 @@
-import { parseSSE } from './investigate';
+import { OrgRole } from '@grafana/data';
+import { config } from '@grafana/runtime';
+import { canRunInvestigation, parseSSE } from './investigate';
+
+describe('canRunInvestigation', () => {
+  const user = config.bootData.user;
+  const before = user.orgRole;
+  afterEach(() => {
+    user.orgRole = before;
+  });
+
+  it.each([
+    [OrgRole.Admin, true],
+    [OrgRole.Editor, true],
+    [OrgRole.Viewer, false],
+    [OrgRole.None, false],
+    ['' as const, false],
+  ])('org role %p may run: %p', (role, want) => {
+    user.orgRole = role;
+    expect(canRunInvestigation()).toBe(want);
+  });
+});
 
 describe('parseSSE', () => {
   it('returns complete events and keeps the unfinished tail', () => {

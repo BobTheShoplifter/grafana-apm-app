@@ -1,8 +1,18 @@
+import { OrgRole } from '@grafana/data';
 import { config, getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
+
+/**
+ * Whether the signed-in user may start a run. The backend refuses anyone below Editor in the
+ * current org (requireEditor), so Investigate and "Explain this" are not offered to them.
+ */
+export function canRunInvestigation(): boolean {
+  const role = config.bootData?.user?.orgRole;
+  return role === OrgRole.Editor || role === OrgRole.Admin;
+}
 
 export interface InvestigateStatus {
   available: boolean;
