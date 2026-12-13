@@ -122,4 +122,14 @@ describe('StatusBoard', () => {
     expect(await screen.findByText(/50\.00 req\/s/)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/[↑↓→]/);
   });
+
+  it('reads a namespace with a % in its name', async () => {
+    renderBoard(encodeURIComponent('50%off'));
+    expect(await screen.findByText(/50%off — Status Board/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(getServices).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 60, false, {
+        namespace: '50%off',
+      })
+    );
+  });
 });

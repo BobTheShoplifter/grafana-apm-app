@@ -37,10 +37,10 @@ function GrabNavigate() {
   return null;
 }
 
-function renderPage(search: string) {
+function renderPage(search: string, namespace = 'shop') {
   return render(
     <MemoryRouter
-      initialEntries={[`/namespaces/shop${search}`]}
+      initialEntries={[`/namespaces/${namespace}${search}`]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
     >
       <GrabNavigate />
@@ -75,5 +75,15 @@ describe('NamespaceOverview', () => {
 
     await act(async () => navigate('/namespaces/shop?from=2026-12-11T03:00:00.000Z&to=2026-12-11T04:00:00.000Z'));
     await waitFor(() => expect(screen.queryByText(/^was \d+$/)).not.toBeInTheDocument());
+  });
+
+  it('reads a namespace with a % in its name', async () => {
+    renderPage('', encodeURIComponent('50%off'));
+    expect(await screen.findByRole('heading', { name: '50%off' })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(getServices).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 60, false, {
+        namespace: '50%off',
+      })
+    );
   });
 });

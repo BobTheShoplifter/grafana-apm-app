@@ -68,8 +68,8 @@ function calcGrid(
 }
 
 function StatusBoard() {
-  const { namespace = '' } = useParams<{ namespace: string }>();
-  const decodedNs = decodeURIComponent(namespace);
+  // react-router hands params over decoded; decoding again threw on a name with a "%".
+  const { namespace: decodedNs = '' } = useParams<{ namespace: string }>();
   const appNavigate = useAppNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const styles = useStyles2(getStyles);
