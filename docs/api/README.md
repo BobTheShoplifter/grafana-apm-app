@@ -84,8 +84,8 @@ datasources from wallboard-style polling.
 
 - **Default TTL: 30 seconds.** (`/capabilities` and `/scorecard` use a longer
   **5 minute** TTL; `/capabilities` additionally drops to a 30 s negative TTL
-  when no span metrics are detected, and keeps nothing when a metrics-store
-  probe failed.)
+  when no span metrics are detected or a metrics-store probe failed, and keeps
+  nothing from a detection that ran out of time.)
 - Cache keys incorporate the Grafana org id (`X-Grafana-Org-Id` header), the
   sanitized path/query parameters, and the time range **rounded down to a 30 s
   bucket**, so near-simultaneous requests with slightly different `from`/`to`
