@@ -51,6 +51,11 @@ function svcKey(s: ServiceSummary): string {
   return `${s.namespace}/${s.name}/${s.environment ?? ''}`;
 }
 
+/** Whether a service passes the environment filter (none selected = every environment). */
+function inEnvironments(environment: string | undefined, envFilters: string[]): boolean {
+  return envFilters.length === 0 || (environment != null && envFilters.includes(environment));
+}
+
 /** Calculate how many cards fit in a given area. */
 function calcGrid(
   containerWidth: number,
@@ -202,12 +207,40 @@ function OpsStatusBoard() {
   const envOptions = useMemo(() => extractEnvironmentOptions(allServices), [allServices]);
 
   // Apply env multi-select filter
-  const services = useMemo(() => {
-    if (envFilters.length === 0) {
-      return allServices;
+  const services = useMemo(
+    () => allServices.filter((s) => inEnvironments(s.environment, envFilters)),
+    [allServices, envFilters]
+  );
+
+  // Watched services with no data in the window. They stay on the board as NO DATA cards: a
+  // service that stops sending is the one the board must not lose. An entry without an
+  // environment (saved before entries had one) counts as sending if any environment is.
+  const silentServices = useMemo(() => {
+    if (!fetchResult) {
+      return [];
     }
-    return allServices.filter((s) => s.environment != null && envFilters.includes(s.environment));
-  }, [allServices, envFilters]);
+    const sending = new Set<string>();
+    for (const s of fetchResult) {
+      sending.add(watchlistKey(s.namespace, s.name, s.environment));
+      sending.add(watchlistKey(s.namespace, s.name));
+    }
+    const silent = new Map<string, ServiceSummary>();
+    for (const e of watchlist) {
+      const key = watchlistKey(e.namespace, e.service, e.environment || undefined);
+      if (!sending.has(key) && inEnvironments(e.environment || undefined, envFilters)) {
+        silent.set(key, {
+          name: e.service,
+          namespace: e.namespace,
+          environment: e.environment || undefined,
+          rate: 0,
+          errorRate: 0,
+          p95Duration: 0,
+          durationUnit: 'ms',
+        });
+      }
+    }
+    return [...silent.values()];
+  }, [fetchResult, watchlist, envFilters]);
 
   // Previous-period map
   const previousMap = useMemo(() => {
@@ -254,11 +287,14 @@ function OpsStatusBoard() {
         sparkline: sparklineMap.get(key),
       });
     }
+    for (const svc of silentServices) {
+      items.push({ service: svc, status: 'noData' });
+    }
 
-    // Sort: critical > warning > healthy, then by name
+    // Sort: critical > warning > noData > healthy, then by name
     items.sort((a, b) => {
-      const severityA = healthSeverity(a.status as any);
-      const severityB = healthSeverity(b.status as any);
+      const severityA = a.status === 'noData' ? 0.5 : healthSeverity(a.status);
+      const severityB = b.status === 'noData' ? 0.5 : healthSeverity(b.status);
       if (severityB !== severityA) {
         return severityB - severityA;
       }
@@ -266,7 +302,7 @@ function OpsStatusBoard() {
     });
 
     return items;
-  }, [services, previousMap, sparklineMap]);
+  }, [services, silentServices, previousMap, sparklineMap]);
 
   // Pagination
   const isMeasured = gridDims.width > 0 && gridDims.height > 0;

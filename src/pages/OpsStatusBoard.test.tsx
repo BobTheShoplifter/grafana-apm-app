@@ -22,8 +22,9 @@ jest.mock('../api/client', () => ({
 
 // One stable answer, as the hook's state is: a new watchlist array on every render would make
 // the board refetch forever.
+const WATCHLIST = [{ namespace: 'shop', service: 'checkout', environment: 'prod' }];
 const mockWatchlist = {
-  watchlist: [{ namespace: 'shop', service: 'checkout', environment: 'prod' }],
+  watchlist: WATCHLIST as Array<{ namespace: string; service: string; environment?: string }>,
   loading: false,
   error: null,
   add: jest.fn(),
@@ -36,6 +37,10 @@ jest.mock('../utils/useOpsWatchlist', () => ({
   ...jest.requireActual('../utils/useOpsWatchlist'),
   useOpsWatchlist: () => mockWatchlist,
 }));
+
+afterEach(() => {
+  mockWatchlist.watchlist = WATCHLIST;
+});
 
 function renderBoard(route: string) {
   return render(
@@ -62,5 +67,25 @@ describe('OpsStatusBoard', () => {
         { services: ['shop/checkout'] }
       )
     );
+  });
+
+  it('keeps a watched service that sends nothing as a NO DATA card', async () => {
+    mockWatchlist.watchlist = [
+      ...WATCHLIST,
+      { namespace: 'shop', service: 'payments', environment: 'prod' },
+      // Saved before entries had an environment: checkout sends in prod, so it is not silent.
+      { namespace: 'shop', service: 'checkout' },
+    ];
+    renderBoard('/ops?rotation=0');
+    expect(await screen.findByRole('button', { name: 'payments: No Data' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^checkout: / })).not.toHaveAccessibleName('checkout: No Data');
+    expect(screen.getAllByText('NO DATA')).toHaveLength(1);
+  });
+
+  it('leaves a silent service out when the environment filter excludes it', async () => {
+    mockWatchlist.watchlist = [...WATCHLIST, { namespace: 'shop', service: 'payments', environment: 'dev' }];
+    renderBoard('/ops?rotation=0&environment=prod');
+    expect(await screen.findByText('checkout')).toBeInTheDocument();
+    expect(screen.queryByText('payments')).not.toBeInTheDocument();
   });
 });

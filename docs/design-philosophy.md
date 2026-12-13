@@ -630,10 +630,12 @@ in URL parameters across all navigations.
 
 **Problem:** A crashed service stops emitting metrics and disappears
 from the service list — the worst state looks like "no problem."
-**Our approach:** Documented as a known limitation
-([#29 comment](https://github.com/nais/grafana-apm-app/issues/29)).
-Future mitigation includes client-side "last seen" tracking and longer
-lookback windows.
+**Our approach:** The status boards keep it. The ops board shows every
+watched service, with a NO DATA card when it sends nothing in the window;
+the namespace status board keeps a service that disappears as a NO DATA
+card for 30 minutes (client-side "last seen" tracking). The service list
+still drops it ([#29 comment](https://github.com/nais/grafana-apm-app/issues/29));
+longer lookback windows are future work.
 
 ---
 
