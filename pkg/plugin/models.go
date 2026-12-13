@@ -21,7 +21,12 @@ type DependencySummary struct {
 // DependenciesResponse wraps a list of dependencies.
 type DependenciesResponse struct {
 	Dependencies []DependencySummary `json:"dependencies"`
+	// Incomplete names the queries that failed ("rate", "error", "p95", "sm_rate", "sm_error").
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps an answer with failed queries out of the response cache.
+func (r DependenciesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // NamespaceDependency represents an external dependency seen from a namespace,
 // with the number of services within the namespace that call it.

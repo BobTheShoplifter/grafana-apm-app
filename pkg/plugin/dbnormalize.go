@@ -35,9 +35,16 @@ var (
 	// A single-quoted string literal (with the '' escape), a block comment or a line comment, in
 	// ONE pass so the leftmost wins: a "--" or "/*" inside a string is part of the string, and a
 	// quote inside a comment is part of the comment. Separate passes cut 'Hello -- world' at
-	// the dashes, leaving half a literal and dropping the rest of the statement.
-	reSQLStringOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*`)
-	reHex                = regexp.MustCompile(`\b0[xX][0-9a-fA-F]+\b`)
+	// the dashes, leaving half a literal and dropping the rest of the statement. A Postgres
+	// escape string (E'...') takes backslash escapes. A literal or block comment that never
+	// closes (a statement cut at maxStmtInput, or one the grammar misreads) runs to the end of
+	// the statement, so its text is dropped too.
+	reSQLStringOrComment = regexp.MustCompile(`(?s)\b[Ee]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*|'.*|/\*.*`)
+	// The same for MySQL and MariaDB, where a backslash escapes the next character in every
+	// literal ('I\'m'): read with the standard grammar, that literal ends at \' and the rest of
+	// it stays in the statement.
+	reMySQLStringOrComment = regexp.MustCompile(`(?s)'(?:[^'\\]|\\.|'')*'|/\*.*?\*/|--[^\n]*|'.*|/\*.*`)
+	reHex                  = regexp.MustCompile(`\b0[xX][0-9a-fA-F]+\b`)
 	// Standalone numeric literals. Word boundaries keep digits that are part of
 	// an identifier (Hibernate aliases like `fd1_0`) untouched.
 	reNumber = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
@@ -94,21 +101,41 @@ func normalizeStatement(system, stmt string) string {
 	case familyDocument:
 		return normalizeDocument(stmt)
 	default:
-		return normalizeSQL(stmt)
+		return normalizeSQL(stmt, backslashEscapes(system))
 	}
+}
+
+// backslashEscapes says whether a system's string literals take backslash escapes: MySQL's
+// and MariaDB's do (unless NO_BACKSLASH_ESCAPES is set).
+func backslashEscapes(system string) bool {
+	switch strings.ToLower(strings.TrimSpace(system)) {
+	case "mysql", "mariadb":
+		return true
+	}
+	return false
+}
+
+// stripLiteralsAndComments turns every string literal into `?` and every comment into a space
+// (re is reSQLStringOrComment or reMySQLStringOrComment).
+func stripLiteralsAndComments(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasPrefix(m, "'") || strings.HasPrefix(m, "E'") || strings.HasPrefix(m, "e'") {
+			return "?"
+		}
+		return " "
+	})
 }
 
 // normalizeSQL strips comments and every literal (string, number, hex, bind)
 // to `?`, then collapses IN/VALUES-list arity and whitespace. Single-quoted
 // string literals are removed outright, so raw SQL PII cannot survive even when
-// the agent failed to parameterize it.
-func normalizeSQL(stmt string) string {
-	s := reSQLStringOrComment.ReplaceAllStringFunc(stmt, func(m string) string {
-		if strings.HasPrefix(m, "'") {
-			return "?"
-		}
-		return " "
-	})
+// the agent failed to parameterize it. backslash reads the literals with MySQL's escapes.
+func normalizeSQL(stmt string, backslash bool) string {
+	re := reSQLStringOrComment
+	if backslash {
+		re = reMySQLStringOrComment
+	}
+	s := stripLiteralsAndComments(re, stmt)
 	// Positional binds before the numeric pass, so `$1` collapses to `?` rather
 	// than the number regex eating the digit and leaving `$?`.
 	s = rePgBind.ReplaceAllString(s, "?")

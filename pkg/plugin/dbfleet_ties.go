@@ -240,18 +240,20 @@ func (a *App) dbCallQueries(caps queries.Capabilities, env string) []smQuery {
 		{key: "dbCalls", batch: "dbcalls", metric: caps.SpanMetrics.CallsMetric, filter: filter,
 			by: []string{l.ServiceName, l.ServiceNamespace, l.DeploymentEnv, l.ServerAddress, l.DBSystem, l.StatusCode}},
 		{key: "dbLatency", batch: "dbcalls", metric: caps.SpanMetrics.DurationMetric, filter: filter,
-			by: []string{l.ServiceName, l.ServiceNamespace, l.ServerAddress, l.DBSystem, l.Le}},
+			by: []string{l.ServiceName, l.ServiceNamespace, l.DeploymentEnv, l.ServerAddress, l.DBSystem, l.Le}},
 	}
 }
 
-// buildCallPairs joins the call and latency series into pairs. secs is the window's length.
-// Pure.
+// buildCallPairs joins the call and latency series into pairs: one per service, environment
+// and host (the same service in two clusters runs in two places, which reach different
+// servers). secs is the window's length. Pure.
 func (a *App) buildCallPairs(data spanMetricsData, secs float64, unit string) []*dbCallPair {
 	l := a.otelCfg.Labels
 	byKey := map[string]*dbCallPair{}
 	var order []string
 	key := func(m map[string]string) string {
-		return m[l.ServiceName] + "\x00" + m[l.ServiceNamespace] + "\x00" + strings.ToLower(m[l.ServerAddress]) + "\x00" + strings.ToLower(m[l.DBSystem])
+		return m[l.ServiceName] + "\x00" + m[l.ServiceNamespace] + "\x00" + m[l.DeploymentEnv] + "\x00" +
+			strings.ToLower(m[l.ServerAddress]) + "\x00" + strings.ToLower(m[l.DBSystem])
 	}
 	for _, s := range data["dbCalls"] {
 		m := s.labels
@@ -271,9 +273,6 @@ func (a *App) buildCallPairs(data spanMetricsData, secs float64, unit string) []
 		p.call.Calls += v
 		if m[l.StatusCode] == a.otelCfg.StatusCodes.Error {
 			p.call.Errors += v
-		}
-		if p.call.Environment == "" {
-			p.call.Environment = m[l.DeploymentEnv]
 		}
 	}
 	for _, s := range data["dbLatency"] {
@@ -340,14 +339,15 @@ func (a *App) tracePairs(ctx context.Context, api *tempoAPI, from, to time.Time)
 	return out, nil
 }
 
-// runtimeTopologyQuery lists where each service's processes run.
+// runtimeTopologyQuery lists where each service's processes run, by environment.
 func (a *App) runtimeTopologyQuery(env string) string {
 	rl := a.otelCfg.Runtime.Labels
+	envLabel := a.otelCfg.Labels.DeploymentEnv
 	sel := fmt.Sprintf(`__name__=~"%s", %s!=""`, runtimeMetricNames, rl.App)
-	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, env); m != "" {
+	if m := envMatcher(envLabel, env); m != "" {
 		sel += ", " + m
 	}
-	return fmt.Sprintf(`count by (%s, %s, %s) ({%s})`, rl.App, rl.Namespace, strings.Join(dbTopologyLabels, ", "), sel)
+	return fmt.Sprintf(`count by (%s, %s, %s, %s) ({%s})`, rl.App, rl.Namespace, envLabel, strings.Join(dbTopologyLabels, ", "), sel)
 }
 
 // runtimePlaces maps a service (app and namespace) to where its processes run.
@@ -362,9 +362,11 @@ func (a *App) runtimePlaces(res []queries.PromResult) map[string][]queries.PromR
 }
 
 // resolvePlace sets where a pair's caller runs: its runtime metrics' topology (and the
-// namespace its pods run in), else where its environment runs when that is one place. Pure.
-func resolvePlace(p *dbCallPair, places map[string][]queries.PromResult, envs envTopology) {
-	if res, ok := places[p.call.Service+"\x00"+p.call.Namespace]; ok && len(res) > 0 {
+// namespace its pods run in), else where its environment runs when that is one place. A
+// service that runs in several places is read where the pair's environment runs. envLabel is
+// the environment label. Pure.
+func resolvePlace(p *dbCallPair, places map[string][]queries.PromResult, envs envTopology, envLabel string) {
+	if res := placesOfEnv(places[p.call.Service+"\x00"+p.call.Namespace], p.call.Environment, envs, envLabel); len(res) > 0 {
 		p.topology = topologyOf(res)
 		p.k8sNs = p.call.Namespace
 		p.topologyResolved = true
@@ -374,6 +376,38 @@ func resolvePlace(p *dbCallPair, places map[string][]queries.PromResult, envs en
 		p.topology = envs.topologyOfEnv(p.call.Environment)
 		p.topologyResolved = len(p.topology) > 0
 	}
+}
+
+// placesOfEnv narrows a service's runtime places to an environment's: those its runtime
+// metrics label with it, else those in the topology the environment runs in. All of them when
+// neither narrows them (no environment, or nothing matches). Pure.
+func placesOfEnv(res []queries.PromResult, env string, envs envTopology, envLabel string) []queries.PromResult {
+	if env == "" || len(res) < 2 {
+		return res
+	}
+	var labelled, inTopo []queries.PromResult
+	topo := envs.topologyOfEnv(env)
+	for _, r := range res {
+		if r.Metric[envLabel] == env {
+			labelled = append(labelled, r)
+		}
+		fits := len(topo) > 0
+		for l, v := range topo {
+			if r.Metric[l] != "" && r.Metric[l] != v {
+				fits = false
+			}
+		}
+		if fits {
+			inTopo = append(inTopo, r)
+		}
+	}
+	switch {
+	case len(labelled) > 0:
+		return labelled
+	case len(inTopo) > 0:
+		return inTopo
+	}
+	return res
 }
 
 // isShortHost: a host name without a domain, which resolves in the caller's namespace.
@@ -581,7 +615,7 @@ func (a *App) queryDBTies(ctx context.Context, prom promQuerier, api *tempoAPI, 
 	places := a.runtimePlaces(placesRes)
 	envs := a.parseEnvTopology(envRes)
 	for _, p := range pairs {
-		resolvePlace(p, places, envs)
+		resolvePlace(p, places, envs, a.otelCfg.Labels.DeploymentEnv)
 	}
 	units := tieUnits(pairs)
 

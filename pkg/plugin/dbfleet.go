@@ -166,6 +166,8 @@ type dbServer struct {
 	// discriminator tells the server from another with the same id (pod workload or address).
 	discriminator string
 	ambiguous     bool
+	// current: one of its targets reports at the window's end.
+	current bool
 }
 
 type dbServerMember struct {
@@ -374,6 +376,7 @@ func discoverServers(targets []dbTarget) dbFleet {
 			return &dbServer{kind: t.kind, name: name, fallbackTitle: title, namespace: t.labels["namespace"], scopeLabel: sl, scope: sv,
 				discriminator: disc, target: dbTarget{kind: t.kind, labels: base, name: name}}
 		})
+		s.current = s.current || t.current
 		m := s.member(memberName)
 		if !containsString(m.instances, instance) {
 			m.instances = append(m.instances, instance)
@@ -457,19 +460,38 @@ func idSegment(s string) string {
 }
 
 // serverIDs names each server kind~scope~namespace~name, with its pod workload or address
-// appended when two servers would share a name. Pure.
+// appended when two servers would share a name. Of servers sharing a name, the one that still
+// reports at the window's end keeps the name alone, so its id is the one a window without the
+// others gives it (an exporter whose Deployment was renamed keeps its id over a longer window).
+// Pure.
 func serverIDs(servers []*dbServer) {
-	count := map[string]int{}
+	count, current := map[string]int{}, map[string]int{}
 	base := func(s *dbServer) string {
 		return dbEngine(s.kind) + "~" + idSegment(s.scope) + "~" + idSegment(s.namespace) + "~" + idSegment(s.name)
 	}
 	for _, s := range servers {
 		count[base(s)]++
+		if s.current {
+			current[base(s)]++
+		}
 	}
 	used := map[string]bool{}
+	keepsName := func(s *dbServer) bool {
+		b := base(s)
+		return count[b] == 1 || (s.current && current[b] == 1)
+	}
 	for _, s := range servers {
+		if keepsName(s) {
+			s.id = base(s)
+			used[s.id] = true
+		}
+	}
+	for _, s := range servers {
+		if keepsName(s) {
+			continue
+		}
 		id := base(s)
-		if count[id] > 1 && s.discriminator != "" {
+		if s.discriminator != "" {
 			id += "~" + idSegment(s.discriminator)
 		}
 		for n := 2; used[id]; n++ {
@@ -999,6 +1021,15 @@ func dbWindowQuery(ctx context.Context, prom promQuerier, legs func(w string) st
 	return reduceWindow(res, plan.buckets(), reduce, plan.to), nil
 }
 
+// dbWindowSeconds is how many seconds of [from, to] dbWindowQuery's counts cover: the range
+// selector's length, or for a long window its steps and the partial ends it keeps.
+func dbWindowSeconds(caps queries.Capabilities, from, to time.Time) float64 {
+	if plan, stepped := dbWindowPlan(caps, from, to); stepped {
+		return plan.coveredSeconds()
+	}
+	return float64(promWindowSeconds(from, to))
+}
+
 // reduceWindow turns each series' points over the buckets into one value at `at`: the sum
 // (counts), min, max, avg (weighted by the buckets' lengths) or last, as reduce says. A series
 // answered by the range query and by a partial end's instant query is one series. Pure.
@@ -1115,12 +1146,16 @@ func sharedRange(ctx context.Context, prom promQuerier, expr string, p smPlan) (
 
 // dbFleetSnapshot is what the list's queries returned.
 type dbFleetSnapshot struct {
-	fleet      dbFleet
-	plan       smPlan
-	buckets    []smBucket
-	envs       envTopology
-	window     map[string][]queries.PromResult // kind → the window query's series
-	upNow      []queries.PromResult            // up_now_<kind> at the window's end
+	fleet   dbFleet
+	plan    smPlan
+	buckets []smBucket
+	envs    envTopology
+	window  map[string][]queries.PromResult // kind → the window query's series
+	// windowSec is how many seconds the window query's counts cover (dbWindowSeconds), which
+	// can differ from the steps' (the plan drops a short head or tail): a count over it is per
+	// second by it. 0 reads it from the plan's from and to.
+	windowSec  float64
+	upNow      []queries.PromResult // up_now_<kind> at the window's end
 	series     []queries.PromResult
 	incomplete []string
 }
@@ -1140,7 +1175,7 @@ func (a *App) fleetSnapshot(ctx context.Context, prom promQuerier, caps queries.
 	if now := time.Now(); to.After(now) {
 		to = now
 	}
-	snap := dbFleetSnapshot{plan: dbFleetPlan(caps, from, to), window: map[string][]queries.PromResult{}}
+	snap := dbFleetSnapshot{plan: dbFleetPlan(caps, from, to), window: map[string][]queries.PromResult{}, windowSec: dbWindowSeconds(caps, from, to)}
 	snap.buckets = snap.plan.buckets()
 	anchored := caps.SpanMetrics.Anchored
 	sub := dbPeakResolution(from, to)
@@ -1224,14 +1259,16 @@ type serverAcc struct {
 	vals map[string]map[string]float64
 	// version per member; role per member and step.
 	version map[string]string
-	// per member: throughput, up (min) and role per step.
-	tp, up map[string][]*float64
-	role   map[string][]string
+	// per member: throughput, up (min) and role per step; primary marks the steps it was the
+	// primary in at any time (a failover inside a step leaves both members a role each).
+	tp, up  map[string][]*float64
+	role    map[string][]string
+	primary map[string][]bool
 }
 
 func newServerAcc(s *dbServer) *serverAcc {
 	return &serverAcc{s: s, vals: map[string]map[string]float64{}, version: map[string]string{},
-		tp: map[string][]*float64{}, up: map[string][]*float64{}, role: map[string][]string{}}
+		tp: map[string][]*float64{}, up: map[string][]*float64{}, role: map[string][]string{}, primary: map[string][]bool{}}
 }
 
 // dbAggregate is how a window number of two instances of one member (or two members) combine.
@@ -1334,10 +1371,10 @@ func (snap dbFleetSnapshot) accumulate() map[*dbServer]*serverAcc {
 			case strings.HasSuffix(key, "_up"):
 				addStep(a.up, member, i, len(snap.buckets), v, true)
 				if role := r.Metric["role"]; role != "" {
-					setRole(a.role, member, i, len(snap.buckets), role)
+					a.setRole(member, i, len(snap.buckets), role)
 				}
 			case key == "redis_role" && v >= 1:
-				setRole(a.role, member, i, len(snap.buckets), r.Metric["role"])
+				a.setRole(member, i, len(snap.buckets), r.Metric["role"])
 			}
 		}
 	}
@@ -1362,11 +1399,19 @@ func addStep(m map[string][]*float64, member string, i, n int, v float64, isMin 
 	}
 }
 
-func setRole(m map[string][]string, member string, i, n int, role string) {
-	if m[member] == nil {
-		m[member] = make([]string, n)
+// setRole records a member's role in step i, and marks the step when it was the primary.
+func (a *serverAcc) setRole(member string, i, n int, role string) {
+	if a.role[member] == nil {
+		a.role[member] = make([]string, n)
 	}
-	m[member][i] = normalizeRole(role)
+	role = normalizeRole(role)
+	a.role[member][i] = role
+	if role == "primary" {
+		if a.primary[member] == nil {
+			a.primary[member] = make([]bool, n)
+		}
+		a.primary[member][i] = true
+	}
 }
 
 func normalizeRole(role string) string {
@@ -1394,10 +1439,14 @@ func buildFleetRows(snap dbFleetSnapshot, env string) ([]DBServerRow, int) {
 	if windowSec <= 0 {
 		windowSec = math.Max(1, snap.plan.to.Sub(snap.plan.from).Seconds())
 	}
+	countSec := snap.windowSec
+	if countSec <= 0 {
+		countSec = float64(promWindowSeconds(snap.plan.from, snap.plan.to))
+	}
 	rows := make([]DBServerRow, 0, len(snap.fleet.servers))
 	unknownEnv := 0
 	for _, s := range snap.fleet.servers {
-		row := fleetRow(s, accs[s], snap, windowSec)
+		row := fleetRow(s, accs[s], snap, windowSec, countSec)
 		if env != "" {
 			switch {
 			case row.Environment == "":
@@ -1412,8 +1461,9 @@ func buildFleetRows(snap dbFleetSnapshot, env string) ([]DBServerRow, int) {
 	return rows, unknownEnv
 }
 
-// fleetRow is one server's row.
-func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64) DBServerRow {
+// fleetRow is one server's row. windowSec is the steps' seconds (the series' counts are over
+// them), countSec the window query's (its counts are over them).
+func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec, countSec float64) DBServerRow {
 	engine := dbEngine(s.kind)
 	row := DBServerRow{ID: s.id, Kind: engine, Source: dbSources[s.kind], Name: firstNonEmpty(s.title, s.name), Namespace: s.namespace, Scope: s.scope,
 		Environment: snap.envs.envOf(s.scopeLabel, s.scope), Members: []DBMember{}, States: []DBState{}, Stats: []ServerStat{},
@@ -1474,7 +1524,7 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 	switch engine {
 	case "mysql":
 		if q, ok := vals["queries"]; ok {
-			vals["qps"] = q / windowSec
+			vals["qps"] = q / countSec
 			row.Throughput = ptr(roundTo(vals["qps"], 3))
 		}
 		if c := vals["stmt_calls"]; c > 0 {
@@ -1496,7 +1546,7 @@ func fleetRow(s *dbServer, a *serverAcc, snap dbFleetSnapshot, windowSec float64
 		if tpSeen {
 			row.Throughput = ptr(roundTo(tpTotal/windowSec, 3))
 		} else if c, ok := vals["commits"]; ok {
-			row.Throughput = ptr(roundTo((c+vals["rollbacks"])/windowSec, 3))
+			row.Throughput = ptr(roundTo((c+vals["rollbacks"])/countSec, 3))
 		}
 		if v, ok := vals["max_tx_s"]; ok {
 			row.LatencyMs = ptr(roundTo(v*1000, 1))
@@ -1550,10 +1600,8 @@ func throughputSteps(kind string, a *serverAcc, members []*dbServerMember, n int
 	primaryKnown := false
 	if kind == "redis" {
 		for _, m := range members {
-			for _, r := range a.role[m.name] {
-				if r == "primary" {
-					primaryKnown = true
-				}
+			for _, p := range a.primary[m.name] {
+				primaryKnown = primaryKnown || p
 			}
 		}
 	}
@@ -1563,9 +1611,10 @@ func throughputSteps(kind string, a *serverAcc, members []*dbServerMember, n int
 			if series[i] == nil {
 				continue
 			}
+			// A step with a failover counts both members: each was the primary for part of it.
 			if primaryKnown {
-				roles := a.role[m.name]
-				if i >= len(roles) || roles[i] != "primary" {
+				primary := a.primary[m.name]
+				if i >= len(primary) || !primary[i] {
 					continue
 				}
 			}

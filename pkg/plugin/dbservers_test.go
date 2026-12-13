@@ -315,3 +315,51 @@ func TestHandleDatabaseServers_UnconfiguredDatasource(t *testing.T) {
 		t.Errorf("response: %+v", resp)
 	}
 }
+
+// Two tied MySQL servers that both ran a digest (a schema on a primary and its replica, or on
+// two shards): the statement is matched against and numbered by both servers together, not by
+// the last one read.
+func TestStatementStatsSumsServersSharingADigest(t *testing.T) {
+	ta := &dbTarget{kind: "mysql", selector: `instance="10.0.0.1:9104"`}
+	tb := &dbTarget{kind: "mysql", selector: `instance="10.0.0.2:9104"`}
+	digests := map[string][]mysqlDigest{
+		ta.selector: {{schema: "shop", digest: "d0", text: tieDigestTexts[0], calls: 60}},
+		tb.selector: {{schema: "shop", digest: "d0", text: tieDigestTexts[0], calls: 50}},
+	}
+	stat := func(key, v string) queries.PromResult {
+		return promRes(v, labelsOf("schema", "shop", "digest", "d0", "stat", key))
+	}
+	srv := mockPromServer(t, map[string][]queries.PromResult{
+		`instance="10.0.0.1:9104"`: {stat("calls", "60"), stat("seconds", "2")},
+		`instance="10.0.0.2:9104"`: {stat("calls", "50"), stat("seconds", "0.2")},
+	})
+	defer srv.Close()
+	a := &App{otelCfg: otelconfig.Default()}
+	// The service sent it 200 times: more than twice what either server ran, not what both did.
+	stmts := []TopQuery{{Statement: tieStatements[0], DBSystem: "mysql", Count: 200}}
+	st, amb, un, _, err := a.statementStats(context.Background(), queries.NewPrometheusClient(srv.URL, ""), []*dbTarget{ta, tb, ta}, stmts, digests, "3600s", time.Now())
+	if err != nil || amb != 0 || un != 0 || len(st) != 1 {
+		t.Fatalf("stats %+v, ambiguous %d, unmatched %d, error %v", st, amb, un, err)
+	}
+	if st[0].Calls != 110 || st[0].AvgLatencyMs != 20 {
+		t.Errorf("calls %v, avg %vms: want both servers' 110 and 20ms", st[0].Calls, st[0].AvgLatencyMs)
+	}
+}
+
+// The database_queries tool passes the model's service and namespace on: they are quoted into
+// the PromQL, so a quote or brace in them cannot end the matcher.
+func TestServiceTopologyQuotesTheService(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.FormValue("query"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer srv.Close()
+	a := &App{otelCfg: otelconfig.Default()}
+	a.serviceTopology(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `shop"} or vector(1) #`, `checkout"}`, "", time.Now())
+	rl := a.otelCfg.Runtime.Labels
+	if len(got) != 1 || !strings.Contains(got[0], rl.App+`="checkout\"}"`) || !strings.Contains(got[0], rl.Namespace+`="shop\"} or vector(1) #"`) {
+		t.Errorf("queries: %q", got)
+	}
+}

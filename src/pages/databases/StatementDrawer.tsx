@@ -29,6 +29,7 @@ import { flagColor, formatShare } from './dbModel';
 export function StatementDrawer({
   kind,
   serverId,
+  environment,
   schema,
   digest,
   listed,
@@ -45,6 +46,8 @@ export function StatementDrawer({
   /** The server's database: mysql or postgres. */
   kind?: string;
   serverId: string;
+  /** The page's environment: it picks the metrics datasource the statement is read from. */
+  environment?: string;
   schema: string;
   digest: string;
   /** The row from the Top statements table, shown until the drawer's own answer comes. */
@@ -63,8 +66,8 @@ export function StatementDrawer({
 }) {
   const styles = useStyles2(getStyles);
   const detail = useFetch<DBStatementDetailResponse>(
-    () => getDatabaseStatement(serverId, schema, digest, fromMs, toMs),
-    [serverId, schema, digest, fromMs, toMs]
+    () => getDatabaseStatement(serverId, schema, digest, fromMs, toMs, environment),
+    [serverId, schema, digest, fromMs, toMs, environment]
   );
   const d = detail.data;
   const s = d?.statement ?? listed;

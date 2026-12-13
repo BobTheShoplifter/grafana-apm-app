@@ -98,6 +98,31 @@ func (c *SeverityCounts) add(severity string, n int) {
 	}
 }
 
+// digestVulnCounts are each image digest's CVE counts by severity. Trivy reports a digest once
+// per reference it was scanned under (another tag, another registry), each series with the
+// image's full counts: the largest is kept, never their sum. Pure.
+func digestVulnCounts(vulns []queries.PromResult) map[string]SeverityCounts {
+	most := map[string]map[string]int{}
+	for _, r := range vulns {
+		d, sev := r.Metric["image_digest"], r.Metric["severity"]
+		if most[d] == nil {
+			most[d] = map[string]int{}
+		}
+		if n := int(safeFloat(r.Value.Float())); n > most[d][sev] {
+			most[d][sev] = n
+		}
+	}
+	out := make(map[string]SeverityCounts, len(most))
+	for d, bySev := range most {
+		var c SeverityCounts
+		for sev, n := range bySev {
+			c.add(sev, n)
+		}
+		out[d] = c
+	}
+	return out
+}
+
 // Total is every severity together.
 func (c SeverityCounts) Total() int { return c.Critical + c.High + c.Medium + c.Low + c.Unknown }
 
@@ -431,6 +456,7 @@ func securityImages(seen, running, vulns, secrets []queries.PromResult) []Securi
 		img.Running = true
 		img.Pods += int(safeFloat(r.Value.Float()))
 	}
+	counts := digestVulnCounts(vulns)
 	for _, r := range vulns {
 		img, ok := byDigest[r.Metric["image_digest"]]
 		if !ok {
@@ -438,11 +464,11 @@ func securityImages(seen, running, vulns, secrets []queries.PromResult) []Securi
 		}
 		if !img.Scanned {
 			img.Scanned = true
+			img.Counts = counts[img.Digest]
 			if ref := imageRef(r.Metric); ref != "" {
 				img.Image = displayImage(ref, img.Digest)
 			}
 		}
-		img.Counts.add(r.Metric["severity"], int(safeFloat(r.Value.Float())))
 	}
 	for _, r := range secrets {
 		if img, ok := byDigest[r.Metric["image_digest"]]; ok {

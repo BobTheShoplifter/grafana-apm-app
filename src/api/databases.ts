@@ -315,8 +315,16 @@ export function getDatabaseServer(
   return fetchResource<DBServerDetailResponse>(serverPath(id), withEnv(timeParams(from, to), environment));
 }
 
-export function getDatabaseStatements(id: string, from: number, to: number): Promise<DBStatementsResponse> {
-  return fetchResource<DBStatementsResponse>(`${serverPath(id)}/statements`, timeParams(from, to));
+export function getDatabaseStatements(
+  id: string,
+  from: number,
+  to: number,
+  environment?: string
+): Promise<DBStatementsResponse> {
+  return fetchResource<DBStatementsResponse>(
+    `${serverPath(id)}/statements`,
+    withEnv(timeParams(from, to), environment)
+  );
 }
 
 export function getDatabaseStatementServices(
@@ -337,15 +345,20 @@ export function getDatabaseStatement(
   schema: string,
   digest: string,
   from: number,
-  to: number
+  to: number,
+  environment?: string
 ): Promise<DBStatementDetailResponse> {
-  return fetchResource<DBStatementDetailResponse>(`${serverPath(id)}/statement`, {
-    ...timeParams(from, to),
-    schema,
-    digest,
-  });
+  return fetchResource<DBStatementDetailResponse>(
+    `${serverPath(id)}/statement`,
+    withEnv({ ...timeParams(from, to), schema, digest }, environment)
+  );
 }
 
-export function getDatabaseTables(id: string, from: number, to: number): Promise<DBTablesResponse> {
-  return fetchResource<DBTablesResponse>(`${serverPath(id)}/tables`, timeParams(from, to));
+export function getDatabaseTables(
+  id: string,
+  from: number,
+  to: number,
+  environment?: string
+): Promise<DBTablesResponse> {
+  return fetchResource<DBTablesResponse>(`${serverPath(id)}/tables`, withEnv(timeParams(from, to), environment));
 }

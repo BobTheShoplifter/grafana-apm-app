@@ -138,13 +138,33 @@ func streamKey(labels map[string]string) string {
 	return b.String()
 }
 
-// markLoaded says for each CVE whether its package at the installed version is loaded. Pure
-// apart from writing cves[i].Loaded.
+// runtimePackageTypes are Trivy's package types of an application's own dependencies, which a
+// process's loaded-packages report (name@version) names. An OS package's type is the image's
+// distribution (debian, alpine, ubuntu, ...): no runtime reports those.
+var runtimePackageTypes = map[string]bool{
+	"node-pkg": true, "npm": true, "yarn": true, "pnpm": true, "bun": true,
+	"python-pkg": true, "pip": true, "pipenv": true, "poetry": true, "uv": true, "conda-pkg": true,
+	"jar": true, "pom": true, "gradle": true, "sbt": true,
+	"gobinary": true, "gomod": true,
+	"gemspec": true, "bundler": true,
+	"cargo": true, "rustbinary": true, "rust-binary": true,
+	"composer": true, "composer-vendor": true,
+	"nuget": true, "dotnet-core": true, "packages-props": true,
+	"conan": true, "cocoapods": true, "swift": true, "pub": true, "hex": true, "julia": true,
+}
+
+// markLoaded says for each CVE whether its package at the installed version is loaded. Only a
+// CVE in a package a report can name is marked (an application dependency, or a package of no
+// known type): an OS package is never in a report, so its CVEs stay unmarked rather than read
+// "not loaded". Pure apart from writing cves[i].Loaded.
 func markLoaded(cves []SecurityCVE, loaded map[string]bool) {
 	if loaded == nil {
 		return
 	}
 	for i := range cves {
+		if t := strings.ToLower(cves[i].PackageType); t != "" && !runtimePackageTypes[t] {
+			continue
+		}
 		v := loaded[cves[i].Package+"@"+cves[i].Installed]
 		cves[i].Loaded = &v
 	}

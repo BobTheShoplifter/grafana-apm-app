@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -289,8 +290,45 @@ func TestCodeFactsFailureIsNotCached(t *testing.T) {
 	if _, err := codeFactsFor(context.Background(), l, "v1"); err == nil {
 		t.Fatal("both down should fail")
 	}
-	key := cacheKey("codefacts", l.scope, l.namespace, l.service, "v1")
-	if _, ok := codeFactsMisses.get(key); ok {
+	if _, ok := codeFactsMisses.get(codeFactsMissKey(l, "v1")); ok {
 		t.Error("a failed lookup was remembered as 'nothing'")
+	}
+}
+
+// A version that ran before the window's last day is not found in a long window: that answer
+// of "nothing" holds for that window only, and a window over the day it ran finds it.
+func TestCodeFactsMissIsKeptForItsWindowOnly(t *testing.T) {
+	ranAt := time.Now().Add(-3 * 24 * time.Hour)
+	var mu sync.Mutex
+	var searched [][2]int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		mu.Lock()
+		searched = append(searched, [2]int64{start, end})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if start > ranAt.Unix() || end < ranAt.Unix() {
+			_, _ = w.Write([]byte(`{"traces":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"traces":[{"traceID":"abc","spanSets":[{"spans":[{"spanID":"01","attributes":[` +
+			`{"key":"vcs.ref.head.revision","value":{"stringValue":"` + testSHA + `"}}]}]}]}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	lookup := func(from, to time.Time) codeLookup {
+		return codeLookup{scope: "window|" + t.Name(), svcSel: `resource.service.name="x"`, service: "x",
+			tempo: &tempoAPI{base: srv.URL, client: srv.Client()}, from: from, to: to}
+	}
+	week := lookup(time.Now().Add(-7*24*time.Hour), time.Now())
+	if f, err := codeFactsFor(context.Background(), week, "v1"); err != nil || !f.empty() {
+		t.Fatalf("the week's last day: %+v, %v", f, err)
+	}
+	if f, _ := codeFactsFor(context.Background(), week, "v1"); !f.empty() || len(searched) != 1 {
+		t.Errorf("the miss is kept for the same window: %d searches", len(searched))
+	}
+	day := lookup(ranAt.Add(-time.Hour), ranAt.Add(time.Hour))
+	if f, err := codeFactsFor(context.Background(), day, "v1"); err != nil || f.VCSRevision != testSHA {
+		t.Errorf("the window over the day it ran: %+v, %v (searched %v)", f, err, searched)
 	}
 }

@@ -123,14 +123,69 @@ func TestResolvePlace(t *testing.T) {
 	places := a.runtimePlaces([]queries.PromResult{promRes("3", labelsOf("app", "checkout", "namespace", "shop", "cluster", "east"))})
 	envs := a.parseEnvTopology([]queries.PromResult{promRes("1", labelsOf("cluster", "west", "deployment_environment", "prod-west"))})
 	p := &dbCallPair{call: DBServiceCall{Service: "checkout", Namespace: "shop"}}
-	resolvePlace(p, places, envs)
+	resolvePlace(p, places, envs, "deployment_environment")
 	if p.topology["cluster"] != "east" || p.k8sNs != "shop" {
 		t.Errorf("runtime place: %+v", p)
 	}
 	q := &dbCallPair{call: DBServiceCall{Service: "worker", Namespace: "jobs", Environment: "prod-west"}}
-	resolvePlace(q, places, envs)
+	resolvePlace(q, places, envs, "deployment_environment")
 	if q.topology["cluster"] != "west" || q.k8sNs != "" {
 		t.Errorf("environment place: %+v", q)
+	}
+}
+
+// The same service in two clusters calling a short host name: each cluster's calls are tied
+// where they run, never summed into one tie in one place.
+func TestTiesKeepAServiceInTwoClustersApart(t *testing.T) {
+	a := &App{otelCfg: otelconfig.Default()}
+	a.otelCfg.Labels.DeploymentEnv = "deployment_environment"
+	l, rl := a.otelCfg.Labels, a.otelCfg.Runtime.Labels
+	pairsOf := func() []*dbCallPair {
+		calls := func(env string) smSeries {
+			return smSeries{labels: map[string]string{l.ServiceName: "checkout", l.ServiceNamespace: "shop", l.DeploymentEnv: env,
+				l.ServerAddress: "cache-redis-ha-haproxy", l.DBSystem: "redis", l.StatusCode: "STATUS_CODE_UNSET"}, points: []smPoint{{0, 60000, 100}}}
+		}
+		latency := func(env, le string) smSeries {
+			return smSeries{labels: map[string]string{l.ServiceName: "checkout", l.ServiceNamespace: "shop", l.DeploymentEnv: env,
+				l.ServerAddress: "cache-redis-ha-haproxy", l.DBSystem: "redis", l.Le: le}, points: []smPoint{{0, 60000, 100}}}
+		}
+		return a.buildCallPairs(spanMetricsData{"dbCalls": {calls("east"), calls("west")},
+			"dbLatency": {latency("east", "0.01"), latency("east", "+Inf")}}, 60, "s")
+	}
+	if pairs := pairsOf(); len(pairs) != 2 || pairs[0].call.Calls != 100 || pairs[0].call.P95Ms == 0 || pairs[1].call.P95Ms != 0 {
+		t.Fatalf("one pair per environment, each with its own latency: %+v", pairs)
+	}
+	runtime := func(env, cluster string) queries.PromResult {
+		m := labelsOf(rl.App, "checkout", rl.Namespace, "shop", "cluster", cluster)
+		if env != "" {
+			m[l.DeploymentEnv] = env
+		}
+		return promRes("3", m)
+	}
+	f := discoverServers(parseExporterTargets(fleetTargetsFixture()))
+	for _, c := range []struct {
+		name   string
+		places []queries.PromResult
+		envs   envTopology
+	}{
+		{"runtime metrics carry the environment", []queries.PromResult{runtime("east", "east"), runtime("west", "west")}, envTopology{}},
+		{"where the environments run", []queries.PromResult{runtime("", "east"), runtime("", "west")}, a.parseEnvTopology([]queries.PromResult{
+			promRes("5", labelsOf("cluster", "east", l.DeploymentEnv, "east")), promRes("5", labelsOf("cluster", "west", l.DeploymentEnv, "west"))})},
+	} {
+		pairs := pairsOf()
+		places := a.runtimePlaces(c.places)
+		for _, p := range pairs {
+			resolvePlace(p, places, c.envs, l.DeploymentEnv)
+		}
+		byScope := map[string]DBHostTie{}
+		for _, ti := range tieFleet(tieUnits(pairs), f, nil, nil) {
+			byScope[ti.Scope] = ti
+		}
+		east, west := byScope["east, namespace shop"], byScope["west, namespace shop"]
+		if len(byScope) != 2 || east.ServerID != "redis~east~shop~cache-redis" || len(east.Services) != 1 || east.Services[0].Environment != "east" ||
+			west.ServerID != "" || len(west.Services) != 1 || west.Services[0].Environment != "west" {
+			t.Errorf("%s: ties %+v", c.name, byScope)
+		}
 	}
 }
 

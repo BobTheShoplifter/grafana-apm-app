@@ -833,6 +833,10 @@ paths:
                   dependencies:
                     type: array
                     items: { $ref: "#/components/schemas/DependencySummary" }
+                  incomplete:
+                    type: array
+                    items: { type: string }
+                    description: The queries that failed; such an answer is not cached.
 
   /services/{namespace}/{service}/queues:
     get:
@@ -1531,8 +1535,9 @@ paths:
         service_git_ref, service_repository and service_root_path labels on its profiles, or
         service.version itself when it is a full commit sha (bare or sha-<sha>). The repository
         is the data's, else the plugin setting (jsonData.sourceCode). Without a commit there is
-        no repository either, and missing says why. What the telemetry says is cached for a day
-        per version (a found nothing for 15 minutes).
+        no repository either, and missing says why. The telemetry is read over the window's last
+        day; what it says is cached for a day per version (a found nothing for 15 minutes, for
+        that part of the window only).
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }
@@ -1688,17 +1693,24 @@ paths:
                   dependencies:
                     type: array
                     items: { $ref: "#/components/schemas/DependencySummary" }
+                  incomplete:
+                    type: array
+                    items: { type: string }
+                    description: The queries that failed; such an answer is not cached.
 
   /dependencies/{name}:
     get:
       tags: [experimental]
-      summary: One external dependency and its callers. Not cached.
+      summary: >
+        One external dependency and its callers over the window (its last day at most), with the
+        dependency's own p95 over every caller. Not cached.
       parameters:
         - name: name
           in: path
           required: true
           schema: { type: string }
         - { $ref: "#/components/parameters/environment" }
+        - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
         "200":
@@ -1906,6 +1918,7 @@ paths:
         time, errors and flags. Up to 200, by time.
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
@@ -1978,6 +1991,7 @@ paths:
       summary: One MySQL statement digest over the window and its charts (calls, time per call, rows per call).
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
         - name: schema
@@ -2010,6 +2024,7 @@ paths:
         of the window (never the primary key).
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
@@ -2108,7 +2123,9 @@ paths:
       summary: >
         What sampled traces add to the queue list: producer/consumer span pairs (a consumer span
         that is the child of a producer span) give each queue its time in queue, a RabbitMQ
-        queue its producers (exact rate times the sampled share of their messages), and fold an
+        queue its producers (exact rate times the sampled share of their messages that reached
+        it: a message a fanout or topic exchange routes to several queues counts in each; a quiet
+        queue the sample missed takes its consumers' processed count instead), and fold an
         exchange whose every producer was seen reaching a queue. Covers the last 24 hours of a
         longer window.
       parameters:

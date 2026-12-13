@@ -204,6 +204,8 @@ type dbTarget struct {
 	// name appears in more than one Kubernetes cluster.
 	role      string
 	ambiguous bool
+	// current: the target reports at the window's end (MySQL, Redis and postgres_exporter).
+	current bool
 	// upSelector selects a CloudNativePG cluster's cnpg_collector_* series (by address).
 	upSelector string
 	// serverAddrs are the addresses postgres_exporter reads its database at (pg_static's server
@@ -363,8 +365,12 @@ func (a *App) databaseServers(ctx context.Context, api *tempoAPI, prom *queries.
 
 // promWindow is the range of a window for a PromQL range selector, in whole seconds.
 func promWindow(from, to time.Time) string {
-	s := int(math.Max(60, math.Round(to.Sub(from).Seconds())))
-	return strconv.Itoa(s) + "s"
+	return strconv.Itoa(promWindowSeconds(from, to)) + "s"
+}
+
+// promWindowSeconds is promWindow's length: the window in whole seconds, at least a minute.
+func promWindowSeconds(from, to time.Time) int {
+	return int(math.Max(60, math.Round(to.Sub(from).Seconds())))
 }
 
 // promStr quotes a label value for a PromQL matcher.
@@ -456,8 +462,15 @@ func buildDBHosts(counts, p95s []tmSeries) []DatabaseHost {
 // and the Kubernetes namespace its pods run in ("" when not one). Without runtime metrics, the
 // topology is where its environment runs when that is one place (the services that do export
 // runtime metrics say where); empty when unknown.
+//
+// service and namespace may come from the Investigate model (the database_queries tool): they
+// are quoted as PromQL strings, never pasted in.
 func (a *App) serviceTopology(ctx context.Context, prom *queries.PrometheusClient, namespace, service, env string, at time.Time) (map[string]string, string) {
-	filter := a.otelCfg.RuntimeFilter(service, namespace)
+	rl := a.otelCfg.Runtime.Labels
+	filter := rl.App + "=" + promStr(service)
+	if namespace != "" {
+		filter += ", " + rl.Namespace + "=" + promStr(namespace)
+	}
 	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, env); m != "" {
 		filter += ", " + m
 	}
@@ -533,14 +546,55 @@ func sqlStatementsOf(top TopQueriesResponse, systems ...string) []TopQuery {
 // exporterTargetsQuery lists every exporter target seen in the window, tagged by family.
 // CloudNativePG pods are found by cnpg_collector_collections_total: cnpg_collector_up carries
 // CloudNativePG's own `cluster` label (the Postgres cluster's name), which hides the Kubernetes
-// cluster the other series carry.
+// cluster the other series carry. The legs tagged <family>_now are what reports at the window's
+// end (an instant selector): which targets are current, each Redis instance's role now, and
+// which CloudNativePG pods run on which address now.
 func exporterTargetsQuery(window string) string {
 	return fmt.Sprintf(`label_replace(last_over_time(mysql_up[%[1]s]), "apm_db", "mysql", "", "")`+
 		` or label_replace(last_over_time(redis_up[%[1]s]), "apm_db", "redis", "", "")`+
 		` or label_replace(last_over_time(redis_instance_info[%[1]s]), "apm_db", "redis_info", "", "")`+
 		` or label_replace(last_over_time(cnpg_collector_collections_total[%[1]s]), "apm_db", "postgres", "", "")`+
 		` or label_replace(last_over_time(pg_up[%[1]s]), "apm_db", "`+kindPGExporter+`", "", "")`+
-		` or label_replace(last_over_time(pg_static[%[1]s]), "apm_db", "pg_info", "", "")`, window)
+		` or label_replace(last_over_time(pg_static[%[1]s]), "apm_db", "pg_info", "", "")`+
+		` or label_replace(mysql_up, "apm_db", "mysql`+nowSuffix+`", "", "")`+
+		` or label_replace(redis_up, "apm_db", "redis`+nowSuffix+`", "", "")`+
+		` or label_replace(pg_up, "apm_db", "`+kindPGExporter+nowSuffix+`", "", "")`+
+		` or label_replace(redis_instance_info, "apm_db", "redis_info`+nowSuffix+`", "", "")`+
+		` or label_replace(cnpg_collector_collections_total, "apm_db", "postgres`+nowSuffix+`", "", "")`, window)
+}
+
+// nowSuffix tags the exporter targets query's legs read at the window's end.
+const nowSuffix = "_now"
+
+// pgTargetKey is the CloudNativePG target a series belongs to: its namespace, cluster name and
+// topology. ok is false for a series that names no cluster.
+func pgTargetKey(m map[string]string) (key, ns, name, scopeLabel, scope string, ok bool) {
+	ns, name = m["namespace"], m["cluster_name"]
+	if name == "" {
+		if mm := rePodOrdinal.FindStringSubmatch(m["pod"]); mm != nil {
+			name = mm[1]
+		}
+	}
+	if ns == "" || name == "" {
+		return "", "", "", "", "", false
+	}
+	scopeLabel, scope = pgScope(m)
+	return "postgres\x00" + ns + "\x00" + name + "\x00" + scopeLabel + "=" + scope, ns, name, scopeLabel, scope, true
+}
+
+// addDistinct appends v to the list at m[k] unless it is empty or there already.
+func addDistinct(m map[string][]string, k, v string) {
+	if v != "" && !containsString(m[k], v) {
+		m[k] = append(m[k], v)
+	}
+}
+
+// oneOf is the single value of a list, "" for none or several.
+func oneOf(vals []string) string {
+	if len(vals) == 1 {
+		return vals[0]
+	}
+	return ""
 }
 
 var (
@@ -554,16 +608,34 @@ var (
 func parseExporterTargets(res []queries.PromResult) []dbTarget {
 	byKey := map[string]*dbTarget{}
 	var order []string
-	roles := map[string]string{}
+	// A Redis instance's roles in the window and at its end (a failover leaves two).
+	roles, rolesNow := map[string][]string{}, map[string][]string{}
+	current := map[string]bool{}
 	pgServers := map[string][]string{}
 	type pgPod struct{ pod, instance string }
 	pgPods := map[string][]pgPod{}
+	// The instances each CloudNativePG pod reports on at the window's end, by target.
+	pgNow := map[string]map[string][]string{}
 	for _, r := range res {
 		m := r.Metric
 		kind := m["apm_db"]
 		switch kind {
 		case "redis_info":
-			roles[m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = m["role"]
+			addDistinct(roles, m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m), m["role"])
+			continue
+		case "redis_info" + nowSuffix:
+			addDistinct(rolesNow, m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m), m["role"])
+			continue
+		case "mysql" + nowSuffix, "redis" + nowSuffix, kindPGExporter + nowSuffix:
+			current[strings.TrimSuffix(kind, nowSuffix)+"\x00"+m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = true
+			continue
+		case "postgres" + nowSuffix:
+			if k, _, _, _, _, ok := pgTargetKey(m); ok && m["pod"] != "" {
+				if pgNow[k] == nil {
+					pgNow[k] = map[string][]string{}
+				}
+				addDistinct(pgNow[k], m["pod"], m["instance"])
+			}
 			continue
 		case "pg_info":
 			k := m["job"] + "\x00" + m["instance"] + "\x00" + topoKey(m)
@@ -590,18 +662,10 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 			}
 			t.raw = append(t.raw, stripMeta(m))
 		case "postgres":
-			ns := m["namespace"]
-			name := m["cluster_name"]
-			if name == "" {
-				if mm := rePodOrdinal.FindStringSubmatch(m["pod"]); mm != nil {
-					name = mm[1]
-				}
-			}
-			if ns == "" || name == "" {
+			k, ns, name, scopeLabel, scope, ok := pgTargetKey(m)
+			if !ok {
 				continue
 			}
-			scopeLabel, scope := pgScope(m)
-			k := kind + "\x00" + ns + "\x00" + name + "\x00" + scopeLabel + "=" + scope
 			t, ok := byKey[k]
 			if !ok {
 				labels := map[string]string{"namespace": ns, "cluster_name": name}
@@ -623,24 +687,38 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 	out := make([]dbTarget, 0, len(order))
 	for _, k := range order {
 		t := byKey[k]
+		tk := t.labels["job"] + "\x00" + t.labels["instance"] + "\x00" + topoKey(t.labels)
+		t.current = current[t.kind+"\x00"+tk]
 		if t.kind == "redis" {
-			t.role = roles[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+			// The role now; the window's only role when the instance does not report now. After a
+			// failover in the window an instance has had both: unknown without the role now.
+			t.role = oneOf(rolesNow[tk])
+			if t.role == "" && len(rolesNow[tk]) == 0 {
+				t.role = oneOf(roles[tk])
+			}
 		}
 		if t.kind == kindPGExporter {
-			t.serverAddrs = pgServers[t.labels["job"]+"\x00"+t.labels["instance"]+"\x00"+topoKey(t.labels)]
+			t.serverAddrs = pgServers[tk]
 		}
 		if t.kind == "postgres" {
 			// Without a topology label, the same pod name on two instances may be same-named
-			// clusters in several Kubernetes clusters, which the labels cannot tell apart.
-			seen := map[string]string{}
+			// clusters in several Kubernetes clusters, which the labels cannot tell apart, or one
+			// pod that restarted on a new address. Same-named clusters run at once: the pod reports
+			// on both addresses at the window's end. When the cluster does not report then, it
+			// cannot be told.
+			byPod := map[string][]string{}
 			var insts []string
 			for _, p := range pgPods[k] {
-				if inst, ok := seen[p.pod]; ok && inst != p.instance && topoKey(t.labels) == topoKey(nil) {
-					t.ambiguous = true
-				}
-				seen[p.pod] = p.instance
+				addDistinct(byPod, p.pod, p.instance)
 				if p.instance != "" && !containsString(insts, regexp.QuoteMeta(p.instance)) {
 					insts = append(insts, regexp.QuoteMeta(p.instance))
+				}
+			}
+			if topoKey(t.labels) == topoKey(nil) {
+				for pod, in := range byPod {
+					if len(in) > 1 && (len(pgNow[k]) == 0 || len(pgNow[k][pod]) > 1) {
+						t.ambiguous = true
+					}
 				}
 			}
 			// cnpg_collector_* may carry CloudNativePG's own `cluster` label: read them by address.
@@ -991,19 +1069,13 @@ func labelsMatch(want, got map[string]string) bool {
 }
 
 // statementStats matches the service's MySQL statements to the tied servers' digests and reads
-// the matched digests' counters.
-func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient, tied []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, window string, at time.Time) ([]MySQLStatementStats, int, int, int, error) {
+// the matched digests' counters. A digest two tied servers both ran (a schema on a primary and
+// its replica, or on two shards) is one statement: its calls and counters are the servers' sum.
+func (a *App) statementStats(ctx context.Context, prom promQuerier, tied []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, window string, at time.Time) ([]MySQLStatementStats, int, int, int, error) {
 	if len(tied) == 0 || len(stmts) == 0 {
 		return []MySQLStatementStats{}, 0, 0, 0, nil
 	}
-	var all []mysqlDigest
-	owner := map[string]*dbTarget{}
-	for _, t := range tied {
-		for _, d := range digests[t.selector] {
-			all = append(all, d)
-			owner[d.schema+"\x00"+d.digest] = t
-		}
-	}
+	all, owners := tiedDigests(tied, digests)
 	texts := make([]string, len(stmts))
 	for i, s := range stmts {
 		texts[i] = s.Statement
@@ -1033,24 +1105,29 @@ func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient
 	if len(hits) == 0 {
 		return out, amb, un, limit, nil
 	}
-	// One query per server for the matched digests' counters.
+	// One query per server for the matched digests' counters, summed over the servers.
 	byOwner := map[*dbTarget][]string{}
+	var order []*dbTarget
 	for _, h := range hits {
-		t := owner[h.d.schema+"\x00"+h.d.digest]
-		if !containsString(byOwner[t], h.d.schema) {
-			byOwner[t] = append(byOwner[t], h.d.schema)
+		for _, t := range owners[h.d.schema+"\x00"+h.d.digest] {
+			if _, ok := byOwner[t]; !ok {
+				order = append(order, t)
+			}
+			if !containsString(byOwner[t], h.d.schema) {
+				byOwner[t] = append(byOwner[t], h.d.schema)
+			}
 		}
 	}
 	stats := map[string]digestStats{}
 	var firstErr error
-	for t, schemas := range byOwner {
-		res, err := prom.InstantQuery(ctx, digestDetailQuery(t.selector, schemas, window), at)
+	for _, t := range order {
+		res, err := prom.InstantQuery(ctx, digestDetailQuery(t.selector, byOwner[t], window), at)
 		if err != nil {
 			firstErr = err
 			continue
 		}
 		for k, v := range parseDigestDetails(res) {
-			stats[k] = v
+			stats[k] = stats[k].plus(v)
 		}
 	}
 	for _, h := range hits {
@@ -1061,6 +1138,32 @@ func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient
 		out = append(out, mysqlStatementStats(h.stmt.Statement, h.stmt.DBSystem, h.d, s))
 	}
 	return out, amb, un, limit, firstErr
+}
+
+// tiedDigests are the tied servers' digests, one per schema and digest with the servers' calls
+// summed, and the servers that ran each. Pure.
+func tiedDigests(tied []*dbTarget, digests map[string][]mysqlDigest) ([]mysqlDigest, map[string][]*dbTarget) {
+	var all []mysqlDigest
+	at := map[string]int{}
+	owners := map[string][]*dbTarget{}
+	seen := map[string]bool{}
+	for _, t := range tied {
+		if seen[t.selector] {
+			continue
+		}
+		seen[t.selector] = true
+		for _, d := range digests[t.selector] {
+			k := d.schema + "\x00" + d.digest
+			if i, ok := at[k]; ok {
+				all[i].calls += d.calls
+			} else {
+				at[k] = len(all)
+				all = append(all, d)
+			}
+			owners[k] = append(owners[k], t)
+		}
+	}
+	return all, owners
 }
 
 var digestDetailMetrics = []struct{ key, metric string }{
@@ -1101,6 +1204,13 @@ func digestLegs(matchers, w string, anchored bool) []string {
 		legs = append(legs, tagSeries(fmt.Sprintf(`sum by (schema, digest) (%s) > 0`, windowFn("increase", m.metric, "{"+matchers+"}", w, anchored)), "stat", m.key))
 	}
 	return legs
+}
+
+// plus is two servers' numbers for one digest together.
+func (s digestStats) plus(o digestStats) digestStats {
+	return digestStats{calls: s.calls + o.calls, seconds: s.seconds + o.seconds, errors: s.errors + o.errors, examined: s.examined + o.examined,
+		sent: s.sent + o.sent, affected: s.affected + o.affected, noIndex: s.noIndex + o.noIndex, tmpDisk: s.tmpDisk + o.tmpDisk,
+		tmp: s.tmp + o.tmp, sortMerge: s.sortMerge + o.sortMerge, lock: s.lock + o.lock, cpu: s.cpu + o.cpu}
 }
 
 func parseDigestDetails(res []queries.PromResult) map[string]digestStats {

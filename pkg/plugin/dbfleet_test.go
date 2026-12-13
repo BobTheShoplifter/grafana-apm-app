@@ -173,6 +173,92 @@ func TestServerIDsCollide(t *testing.T) {
 	if a.id != "redis~east~shop~cache~cache-a" || b.id != "redis~east~shop~cache~cache-b" {
 		t.Errorf("ids: %s %s", a.id, b.id)
 	}
+	// The one that reports at the window's end keeps the name alone, wherever it comes.
+	a.current = false
+	b.current = true
+	serverIDs([]*dbServer{a, b})
+	if a.id != "redis~east~shop~cache~cache-a" || b.id != "redis~east~shop~cache" {
+		t.Errorf("ids with a current server: %s %s", a.id, b.id)
+	}
+}
+
+// A renamed exporter Deployment under the same job: the server that reports at the window's
+// end keeps the id a short window gives it, the old one gets its workload appended.
+func TestServerIDStableAcrossWindows(t *testing.T) {
+	cur := labelsOf("job", "mysql-exporter", "namespace", "monitoring", "pod", "mysql-exporter-v2-6f7d8c9b5-xyzab", "instance", "10.0.0.7:9104")
+	old := labelsOf("job", "mysql-exporter", "namespace", "monitoring", "pod", "mysql-exporter-5d8f7c9b4-abcde", "instance", "10.0.0.1:9104")
+	id := "mysql~_~monitoring~mysql-exporter"
+	short := fleetOf(tagged("mysql", cur), tagged("mysql"+nowSuffix, cur))
+	long := fleetOf(tagged("mysql", old), tagged("mysql", cur), tagged("mysql"+nowSuffix, cur))
+	if short[id] == nil || long[id] == nil || long[id].discriminator != "mysql-exporter-v2" {
+		t.Fatalf("the current server's id: 1h %v, 7d %v", keysOf(short), keysOf(long))
+	}
+	if s := long[id+"~mysql-exporter"]; s == nil || s.current {
+		t.Errorf("the old server: %v", keysOf(long))
+	}
+	// Neither reports at the window's end: both get their workload.
+	gone := fleetOf(tagged("mysql", old), tagged("mysql", cur))
+	if gone[id+"~mysql-exporter"] == nil || gone[id+"~mysql-exporter-v2"] == nil {
+		t.Errorf("no current server: %v", keysOf(gone))
+	}
+}
+
+// A CloudNativePG pod that restarted on a new address, in a store without topology labels, is
+// one cluster: only same-named clusters in two Kubernetes clusters report on both addresses at
+// the window's end.
+func TestCNPGPodRestartIsNotAmbiguous(t *testing.T) {
+	pod := func(kind, name, instance string) queries.PromResult {
+		return tagged(kind, labelsOf("namespace", "shop", "cluster_name", "orders-pg", "pod", name, "instance", instance))
+	}
+	if q := exporterTargetsQuery("3600s"); !strings.Contains(q, `label_replace(cnpg_collector_collections_total, "apm_db", "postgres_now"`) {
+		t.Errorf("the targets query does not read the pods at the window's end: %s", q)
+	}
+	window := []queries.PromResult{
+		pod("postgres", "orders-pg-1", "10.0.1.1:9187"), pod("postgres", "orders-pg-1", "10.0.1.9:9187"), pod("postgres", "orders-pg-2", "10.0.1.2:9187"),
+	}
+	for _, c := range []struct {
+		name      string
+		now       []queries.PromResult
+		ambiguous bool
+	}{
+		{"restarted", []queries.PromResult{pod("postgres_now", "orders-pg-1", "10.0.1.9:9187"), pod("postgres_now", "orders-pg-2", "10.0.1.2:9187")}, false},
+		{"restarted pod gone", []queries.PromResult{pod("postgres_now", "orders-pg-2", "10.0.1.2:9187")}, false},
+		{"two clusters", []queries.PromResult{pod("postgres_now", "orders-pg-1", "10.0.1.1:9187"), pod("postgres_now", "orders-pg-1", "10.0.1.9:9187")}, true},
+		{"nothing reports now", nil, true},
+	} {
+		f := discoverServers(parseExporterTargets(append(append([]queries.PromResult{}, window...), c.now...)))
+		if len(f.servers) != 1 || f.servers[0].ambiguous != c.ambiguous {
+			t.Errorf("%s: servers %d, ambiguous %v, want %v", c.name, len(f.servers), len(f.servers) > 0 && f.servers[0].ambiguous, c.ambiguous)
+		}
+	}
+}
+
+// After a Redis failover in the window each instance has had both roles: the role at the
+// window's end says which is the primary (the one a service's in-cluster name ties to).
+func TestRedisRoleAtTheWindowsEnd(t *testing.T) {
+	r0 := labelsOf("job", "cache", "namespace", "shop", "cluster", "east", "pod", "cache-0", "instance", "10.0.0.2:9121")
+	r1 := labelsOf("job", "cache", "namespace", "shop", "cluster", "east", "pod", "cache-1", "instance", "10.0.0.3:9121")
+	res := []queries.PromResult{tagged("redis", r0), tagged("redis", r1),
+		tagged("redis_info", r0, "role", "master"), tagged("redis_info", r0, "role", "slave"),
+		tagged("redis_info", r1, "role", "master"), tagged("redis_info", r1, "role", "slave"),
+		tagged("redis_info_now", r0, "role", "slave"), tagged("redis_info_now", r1, "role", "master")}
+	roles := func(res []queries.PromResult) map[string]string {
+		out := map[string]string{}
+		for _, t := range parseExporterTargets(res) {
+			out[t.labels["instance"]] = t.role
+		}
+		return out
+	}
+	if got := roles(res); got["10.0.0.2:9121"] != "slave" || got["10.0.0.3:9121"] != "master" {
+		t.Errorf("roles now: %v", got)
+	}
+	// Without the role now, two roles in the window name no primary.
+	if got := roles(res[:6]); got["10.0.0.2:9121"] != "" || got["10.0.0.3:9121"] != "" {
+		t.Errorf("roles in the window: %v", got)
+	}
+	if got := roles(res[:3]); got["10.0.0.2:9121"] != "master" {
+		t.Errorf("one role in the window: %v", got)
+	}
 }
 
 // Exporters outside Kubernetes (Docker Compose, a VM): no pod label, the instance is the
@@ -547,6 +633,93 @@ func TestBuildFleetRows(t *testing.T) { //nolint:gocyclo // one fixture, many in
 	}
 }
 
+// A window off the steps' boundaries: the plan drops its short head, while the window query
+// counts over the whole window. The MySQL throughput divides that count by the seconds it
+// covers, not by the steps'.
+func TestFleetRowsMySQLThroughputOverTheWindowQuery(t *testing.T) {
+	from := time.Date(2026, 1, 5, 10, 0, 40, 0, time.UTC)
+	to := from.Add(5 * time.Minute)
+	caps := queries.Capabilities{}
+	caps.SpanMetrics.Anchored = true
+	plan := dbFleetPlan(caps, from, to)
+	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan,
+		window: map[string][]queries.PromResult{}, windowSec: dbWindowSeconds(caps, from, to)}
+	snap.buckets = plan.buckets()
+	if secs := plan.coveredSeconds(); secs >= 300 {
+		t.Fatalf("the plan covers %vs: the fixture needs a dropped head", secs)
+	}
+	// 1 query/s over the 300 s the window query reads.
+	snap.window["mysql"] = []queries.PromResult{promRes("300", withLabels(fxMySQLEastNew, dbStatLabel, "queries"))}
+	rows, _ := buildFleetRows(snap, "")
+	r := rowByID(t, rows, "mysql~east~monitoring~mysql-exporter")
+	if r.Throughput == nil || *r.Throughput != 1 {
+		t.Errorf("throughput %v, want 1/s", r.Throughput)
+	}
+	for _, st := range r.Stats {
+		if st.Key == "qps" && st.Value != 1 {
+			t.Errorf("Queries stat %v, want 1/s", st.Value)
+		}
+	}
+	// Without the window query's seconds, they are read from the plan's window.
+	snap.windowSec = 0
+	if rows, _ := buildFleetRows(snap, ""); *rowByID(t, rows, "mysql~east~monitoring~mysql-exporter").Throughput != 1 {
+		t.Error("throughput from the plan's window")
+	}
+	// A long window is read in steps: its counts cover the steps and the partial ends kept (a
+	// 30 s head is not).
+	dayEnd := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
+	if long := dbWindowSeconds(caps, dayEnd.Add(-3*24*time.Hour-30*time.Second), dayEnd); long != 3*24*3600 {
+		t.Errorf("stepped window seconds %v", long)
+	}
+}
+
+// A Redis failover inside one step: both members report both roles in it. The step keeps its
+// throughput (each member was the primary for part of it) instead of counting neither.
+func TestFleetRowsRedisFailoverStep(t *testing.T) {
+	from := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	plan := planSpanMetrics(from, from.Add(10*time.Minute), true)
+	snap := dbFleetSnapshot{fleet: discoverServers(parseExporterTargets(fleetTargetsFixture())), plan: plan, window: map[string][]queries.PromResult{}}
+	snap.buckets = plan.buckets()
+	n := len(snap.buckets)
+	const failover = 5
+	pts := func(v string, keep func(i int) bool) []queries.PromValue {
+		var out []queries.PromValue
+		for i := 0; i < n; i++ {
+			if keep(i) {
+				out = append(out, queries.NewPromValue(float64(snap.buckets[i].endMs/1000), v))
+			}
+		}
+		return out
+	}
+	all := func(int) bool { return true }
+	r := func(m map[string]string, key string, vals []queries.PromValue) queries.PromResult {
+		return queries.PromResult{Metric: withLabels(m, dbStatLabel, key), Values: vals}
+	}
+	// Range results come sorted by labels: role="master" before role="slave".
+	snap.series = []queries.PromResult{
+		r(fxRedis0, "redis_tp", pts("600", all)),
+		r(fxRedis1, "redis_tp", pts("600", all)),
+		r(withLabels(fxRedis0, "role", "master"), "redis_role", pts("1", func(i int) bool { return i <= failover })),
+		r(withLabels(fxRedis0, "role", "slave"), "redis_role", pts("1", func(i int) bool { return i >= failover })),
+		r(withLabels(fxRedis1, "role", "master"), "redis_role", pts("1", func(i int) bool { return i >= failover })),
+		r(withLabels(fxRedis1, "role", "slave"), "redis_role", pts("1", func(i int) bool { return i <= failover })),
+	}
+	rows, _ := buildFleetRows(snap, "")
+	row := rowByID(t, rows, "redis~east~shop~cache-redis")
+	for i, v := range row.ThroughputSeries {
+		want := 10.0
+		if i == failover {
+			want = 20
+		}
+		if v == nil || *v != want {
+			t.Errorf("step %d: throughput %v, want %v", i, v, want)
+		}
+	}
+	if row.Members[0].Role != "replica" || row.Members[1].Role != "primary" {
+		t.Errorf("roles after the failover: %+v", row.Members)
+	}
+}
+
 func TestMySQLReplicationStates(t *testing.T) {
 	kinds := func(v map[string]float64) string {
 		var out []string
@@ -690,6 +863,50 @@ func TestHandleDatabases(t *testing.T) {
 	get("/databases/mysql~nowhere~x~y", &missing)
 	if missing.Found || missing.Note == "" || missing.Timeline.Panels == nil {
 		t.Errorf("missing: %+v", missing)
+	}
+}
+
+// A server's statements, one statement and its tables are read from the environment's metrics
+// datasource, and an answer for one environment is never served for another.
+func TestDatabaseServerPartsReadTheEnvironmentsDatasource(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/datasources/proxy/uid/"), "/")
+		mu.Lock()
+		hits[uid]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL,
+		settings: queries.PluginSettings{MetricsDataSource: queries.EnvAwareDataSource{UID: "dev",
+			ByEnvironment: map[string]queries.DataSourceRef{"prod": {UID: "prod"}}}}}
+	app.capCache = &cachedCapabilities{caps: defaultCaps(), fetchedAt: time.Now()}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+	for i, path := range []string{"/databases/mysql~east~shop~orders/statements?", "/databases/mysql~east~shop~orders/tables?",
+		"/databases/mysql~east~shop~orders/statement?schema=shop&digest=abcdef0123&"} {
+		// A window of its own: the page-load memo shares one datasource's answers between parts.
+		from := 1767607200 + int64(i)*7200
+		for _, env := range []string{"prod", "dev"} {
+			mu.Lock()
+			before := hits[env]
+			mu.Unlock()
+			q := fmt.Sprintf("from=%d&to=%d", from, from+3600)
+			if env == "prod" {
+				q += "&environment=prod"
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+q, nil))
+			mu.Lock()
+			after := hits[env]
+			mu.Unlock()
+			if w.Code != http.StatusOK || after == before {
+				t.Errorf("%s (%s): status %d, the %s datasource was not asked", path, env, w.Code, env)
+			}
+		}
 	}
 }
 

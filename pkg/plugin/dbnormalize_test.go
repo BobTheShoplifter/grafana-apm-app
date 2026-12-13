@@ -193,3 +193,31 @@ func TestNormalizeStatement_Truncates(t *testing.T) {
 		t.Errorf("normalized statement not truncated: len=%d", len([]rune(got)))
 	}
 }
+
+// MySQL's backslash escape keeps a literal going past \'; a statement cut at maxStmtInput, or a
+// literal the grammar cannot close, drops the rest of the statement instead of leaving it raw.
+func TestNormalizeStatement_LiteralsThatLeaked(t *testing.T) {
+	long := "INSERT INTO notes (body) VALUES ('John Smith " + strings.Repeat("x", maxStmtInput) + "')"
+	tests := []struct {
+		system, in, want string
+	}{
+		{"mysql", `UPDATE users SET bio = 'I\'m John Smith, secret' WHERE id = 5`, "UPDATE users SET bio = ? WHERE id = ?"},
+		{"mariadb", `SELECT id FROM t WHERE path = 'C:\\' AND owner = 'John Smith'`, "SELECT id FROM t WHERE path = ? AND owner = ?"},
+		{"mysql", long, "INSERT INTO notes (body) VALUES (?"},
+		{"postgresql", long, "INSERT INTO notes (body) VALUES (?"},
+		// Postgres reads a backslash as itself in a standard literal, and as an escape in E'...'.
+		{"postgresql", `SELECT id FROM t WHERE path = 'C:\' AND owner = 'John Smith'`, "SELECT id FROM t WHERE path = ? AND owner = ?"},
+		{"postgresql", `UPDATE users SET bio = E'I\'m John Smith' WHERE id = 5`, "UPDATE users SET bio = ? WHERE id = ?"},
+		{"postgresql", `SELECT a FROM t WHERE b = 'x' /* John Smith`, "SELECT a FROM t WHERE b = ?"},
+		{"postgresql", `SELECT a FROM t WHERE b = 'John Smith`, "SELECT a FROM t WHERE b = ?"},
+	}
+	for _, tt := range tests {
+		got := normalizeStatement(tt.system, tt.in)
+		if got != tt.want {
+			t.Errorf("%s: normalizeStatement(%.60q)\n got  %q\n want %q", tt.system, tt.in, got, tt.want)
+		}
+		if strings.Contains(got, "John") || strings.Contains(got, "xxx") {
+			t.Errorf("%s: a literal leaked into %q", tt.system, got)
+		}
+	}
+}

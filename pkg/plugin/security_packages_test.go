@@ -61,6 +61,13 @@ func TestFoldPackageReports(t *testing.T) {
 	if unknown[0].Loaded != nil {
 		t.Error("without reports a CVE's state stays unknown")
 	}
+	// The report names npm packages: an OS package's CVE is neither loaded nor "not loaded".
+	typed := []SecurityCVE{{Package: "undici", PackageType: "node-pkg", Installed: "6.28.0"}, {Package: "libc6", PackageType: "debian", Installed: "2.36-9"},
+		{Package: "musl", PackageType: "alpine", Installed: "1.2.5-r0"}}
+	markLoaded(typed, set)
+	if typed[0].Loaded == nil || !*typed[0].Loaded || typed[1].Loaded != nil || typed[2].Loaded != nil {
+		t.Errorf("typed marks = %v %v %v", typed[0].Loaded, typed[1].Loaded, typed[2].Loaded)
+	}
 }
 
 func i64s(v int64) string { return strconv.FormatInt(v, 10) }

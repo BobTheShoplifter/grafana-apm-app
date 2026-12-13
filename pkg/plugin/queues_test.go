@@ -445,7 +445,7 @@ func TestQueuePairsAndPatches(t *testing.T) { //nolint:gocyclo // one scenario, 
 	for _, p := range pairs {
 		mixed = append(mixed, p)
 		o := other
-		o.consSpanID = "o" + p.consSpanID
+		o.traceID, o.consSpanID = "o"+p.traceID, "o"+p.consSpanID
 		mixed = append(mixed, o)
 	}
 	for _, p := range queueLinkPatches(as.rows, mixed) {
@@ -457,6 +457,69 @@ func TestQueuePairsAndPatches(t *testing.T) { //nolint:gocyclo // one scenario, 
 		if p.Kind == queueKindExchange && len(p.RoutesTo) != 2 {
 			t.Errorf("exchange routes = %v", p.RoutesTo)
 		}
+	}
+}
+
+// A fanout (or topic) exchange delivers every message to each bound queue: each producer span
+// has a consumer child in both queues, and each queue gets the producer's whole rate.
+func TestQueueLinkPatchesFanout(t *testing.T) {
+	ex := queueKey{system: systemRabbitMQ, name: "events", kind: queueKindExchange}
+	rows := []QueueRow{
+		{System: systemRabbitMQ, Name: "events", Kind: queueKindExchange, Published: 6000, PublishRate: 10,
+			Producers: []QueueService{{Service: "pub", Operation: "events publish", Rate: 10, Count: 6000}}},
+		{System: systemRabbitMQ, Name: "q1", Kind: queueKindQueue, Processed: 6000},
+		{System: systemRabbitMQ, Name: "q2", Kind: queueKindQueue, Processed: 6000},
+	}
+	var pairs []queuePair
+	for i := 0; i < 40; i++ {
+		tid := fmt.Sprintf("t%d", i)
+		for _, q := range []string{"q1", "q2"} {
+			pairs = append(pairs, queuePair{traceID: tid, prodSpanID: "p" + tid, consSpanID: tid + q, prodSvc: "pub", prodOp: "events publish",
+				exchange: ex, consSvc: "c-" + q, consOp: q + " process", queue: queueKey{system: systemRabbitMQ, name: q, kind: queueKindQueue}, sliced: true})
+		}
+	}
+	n := 0
+	for _, p := range queueLinkPatches(rows, pairs) {
+		if p.Kind != queueKindQueue {
+			continue
+		}
+		n++
+		if p.PublishRate == nil || !qNear(*p.PublishRate, 10) || p.PublishEstimated || p.Producers[0].Share != 1 {
+			t.Errorf("%s: %+v (rate %v)", p.Name, p, p.PublishRate)
+		}
+	}
+	if n != 2 {
+		t.Errorf("queue patches: %d", n)
+	}
+}
+
+// A quiet queue met only by its own search: the sliced sample of the producer's messages has
+// none of it, and its publish rate comes from what its consumers processed, not 0.
+func TestQueueLinkPatchesQuietQueue(t *testing.T) {
+	ex := queueKey{system: systemRabbitMQ, name: "events", kind: queueKindExchange}
+	rows := []QueueRow{
+		{System: systemRabbitMQ, Name: "events", Kind: queueKindExchange, Published: 6000, PublishRate: 10,
+			Producers: []QueueService{{Service: "pub", Operation: "events publish", Rate: 10, Count: 6000}}},
+		{System: systemRabbitMQ, Name: "a", Kind: queueKindQueue, Processed: 5950},
+		{System: systemRabbitMQ, Name: "b", Kind: queueKindQueue, Processed: 50},
+	}
+	var pairs []queuePair
+	add := func(q string, n int, sliced bool) {
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("%s%d", q, i)
+			pairs = append(pairs, queuePair{traceID: id, prodSpanID: "p" + id, consSpanID: id, prodSvc: "pub", prodOp: "events publish", exchange: ex,
+				consSvc: "c-" + q, consOp: q + " process", queue: queueKey{system: systemRabbitMQ, name: q, kind: queueKindQueue}, sliced: sliced})
+		}
+	}
+	add("a", 40, true)
+	add("b", 3, false)
+	got := applyQueueLinks(rows, queueLinkPatches(rows, pairs))
+	b := rowByName(t, got, "b", queueKindQueue)
+	if !qNear(b.PublishRate, 50.0/600) || !b.PublishEstimated || len(b.Producers) != 1 || b.Producers[0].Service != "pub" {
+		t.Errorf("quiet queue: rate %v, estimated %v, producers %+v", b.PublishRate, b.PublishEstimated, b.Producers)
+	}
+	if a := rowByName(t, got, "a", queueKindQueue); !qNear(a.PublishRate, 10) {
+		t.Errorf("busy queue: rate %v", a.PublishRate)
 	}
 }
 
@@ -759,6 +822,29 @@ func TestQueueStatesDeadLetterAndRetry(t *testing.T) {
 	plain := QueueRow{Kind: queueKindQueue, Name: "claims", Broker: broker(4, 4, 4)}
 	if got := kinds(queueStates(plain)); !reflect.DeepEqual(got, []string{"no-consumers/info"}) {
 		t.Errorf("plain queue: %v", got)
+	}
+}
+
+// A broker scraped without its consumers gauge (only the queue's message counts): the
+// consumer count is unknown, not 0, and a queue with messages is not flagged as having none.
+func TestQueueWithoutConsumersGauge(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	in := &brokerInstance{queue: "claims", broker: "eu/main", scoped: true, ready: f(40), unacked: f(0),
+		readySeries: []*float64{f(40), f(40)}, unackedSeries: []*float64{f(0), f(0)}, consumersSeries: []*float64{nil, nil}}
+	b := brokerRow([]*brokerInstance{in}, 2)
+	if !b.ConsumersUnknown || !b.Instances[0].ConsumersUnknown || b.Backlog != 40 {
+		t.Fatalf("broker row: %+v", b)
+	}
+	row := QueueRow{Kind: queueKindQueue, Name: "claims", Processed: 100, Broker: b}
+	if got := queueStates(row); len(got) != 0 {
+		t.Errorf("no consumers gauge, yet states %+v", got)
+	}
+	// With the gauge reporting 0, the queue has no consumer.
+	in.consumers = f(0)
+	in.consumersSeries = []*float64{f(2), f(0)}
+	row.Broker = brokerRow([]*brokerInstance{in}, 2)
+	if got := queueStates(row); len(got) != 1 || got[0].Kind != queueStateNoConsumers || got[0].Severity != "critical" || row.Broker.ConsumersUnknown {
+		t.Errorf("consumers gone: %+v", got)
 	}
 }
 

@@ -258,12 +258,7 @@ func sortStatementRows(rows []DBStatementRow) {
 // pg_stat_statements writes a constant list as "($1 /*, ... */)", which becomes "(?)" as a
 // normalized list does.
 func pgMatchText(text string) string {
-	s := reSQLStringOrComment.ReplaceAllStringFunc(text, func(m string) string {
-		if strings.HasPrefix(m, "'") {
-			return "?"
-		}
-		return " "
-	})
+	s := stripLiteralsAndComments(reSQLStringOrComment, text)
 	s = rePgBind.ReplaceAllString(s, "?")
 	s = reHex.ReplaceAllString(s, "?")
 	s = reNumber.ReplaceAllString(s, "?")
