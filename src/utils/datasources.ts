@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { config } from '@grafana/runtime';
 import pluginJson from '../plugin.json';
 import { AppPluginSettings, EnvAwareDs, LabelOverrides } from '../types/plugin';
 
@@ -55,7 +56,8 @@ function notifyListeners() {
 
 async function fetchJsonData(): Promise<AppPluginSettings> {
   try {
-    const resp = await fetch(`/api/plugins/${pluginJson.id}/settings`);
+    // A raw fetch, unlike getBackendSrv, does not add Grafana's sub-path (root_url /grafana/).
+    const resp = await fetch(`${config.appSubUrl ?? ''}/api/plugins/${pluginJson.id}/settings`);
     if (resp.ok) {
       const data = await resp.json();
       return (data?.jsonData as AppPluginSettings) ?? {};

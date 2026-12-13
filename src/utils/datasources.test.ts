@@ -1,4 +1,5 @@
 import { renderHook, waitFor } from '@testing-library/react';
+import { config } from '@grafana/runtime';
 import {
   initDatasourceConfig,
   usePluginDatasources,
@@ -86,6 +87,19 @@ describe('initDatasourceConfig', () => {
     // Wait for fetch to resolve
     await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
     expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('/api/plugins/'));
+  });
+
+  it("fetches under Grafana's sub-path when it is served from one", async () => {
+    const before = config.appSubUrl;
+    config.appSubUrl = '/grafana';
+    try {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ jsonData: {} }) });
+      initDatasourceConfig();
+      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+      expect(mockFetch).toHaveBeenCalledWith('/grafana/api/plugins/nais-apm-app/settings');
+    } finally {
+      config.appSubUrl = before;
+    }
   });
 
   it('deduplicates concurrent init calls', async () => {
