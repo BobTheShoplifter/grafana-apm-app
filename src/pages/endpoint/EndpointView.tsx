@@ -17,6 +17,7 @@ import { formatErrorRate, formatRate } from '../../utils/format';
 import { useAppNavigate } from '../../utils/navigation';
 import { useFetch } from '../../utils/useFetch';
 import { useTimeRange } from '../../utils/timeRange';
+import { useSceneTimeSync } from '../../utils/useSceneTimeSync';
 import { DependencyMap } from './DependencyMap';
 import { Dimmed, LoadWarnings, PageNote, Section, SectionLoading, useFetchStatus } from './Section';
 import { DownstreamTable, ErrorGroups, SpanSummary, StatusErrors, VersionsTable } from './EndpointTables';
@@ -213,6 +214,10 @@ export function EndpointView({ namespace, service, name, kind, envFilter }: Endp
     () => (traceql ? withExplain(mark(buildVersionScene({ sel, tracesUid, service, from, to })), explain) : null),
     [sel, tracesUid, service, from, to, traceql, explain, mark]
   );
+  // The TraceQL charts run their own queries: they follow a refresh of a relative range. The
+  // span-metric ones take the new window with the detail's new answer.
+  useSceneTimeSync(shortSummary, fromMs, toMs);
+  useSceneTimeSync(shortVersions, fromMs, toMs);
   const summaryScene = longInput ? longSummary : shortSummary;
   const versionScene = longInput ? longVersions : shortVersions;
   const shapeStatus = useFetchStatus(shape);

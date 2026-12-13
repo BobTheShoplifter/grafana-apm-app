@@ -29,6 +29,7 @@ import {
 } from '../api/client';
 import { formatDuration, formatRate, formatErrorRate } from '../utils/format';
 import { useTimeRange } from '../utils/timeRange';
+import { useSceneTimeSync } from '../utils/useSceneTimeSync';
 import { useAppNavigate, sanitizeParam } from '../utils/navigation';
 import { DepTypeIcon } from '../components/DepTypeIcon';
 import { BackButton } from '../components/BackButton';
@@ -264,6 +265,10 @@ function DependencyDetail() {
     });
     return withExplain(scene, explain);
   }, [name, from, to, ds.metricsUid, ds.tracesUid, caps, envFilter, labelOverrides.deploymentEnvLabel, explain]);
+  // The charts follow a refresh of a relative range, like the numbers around them.
+  useSceneTimeSync(summaryScene, fromMs, toMs);
+  useSceneTimeSync(redScene, fromMs, toMs);
+  useSceneTimeSync(operationsScene, fromMs, toMs);
 
   return (
     <PluginPage layout={PageLayoutType.Canvas}>
