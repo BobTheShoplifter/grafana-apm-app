@@ -10,7 +10,7 @@ const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
  * current org (requireEditor), so Investigate and "Explain this" are not offered to them.
  */
 export function canRunInvestigation(): boolean {
-  const role = config.bootData?.user?.orgRole;
+  const role = config?.bootData?.user?.orgRole;
   return role === OrgRole.Editor || role === OrgRole.Admin;
 }
 
