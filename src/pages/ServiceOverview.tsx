@@ -479,6 +479,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                 opsError={opsError ?? null}
                 connected={connected ?? undefined}
                 dependencies={depsResp?.dependencies}
+                dependenciesIncomplete={depsResp?.incomplete}
                 health={health}
                 healthLoading={healthLoading}
                 service={service}
@@ -597,9 +598,11 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   service={service}
                   callers={connected?.inbound}
                   callersLoading={connectedLoading}
+                  callersIncomplete={connected?.incomplete}
                   dependencies={depsResp?.dependencies}
                   depsLoading={depsLoading}
                   depsError={depsError}
+                  depsIncomplete={depsResp?.incomplete}
                   onNavigateService={onNavigateService}
                   onNavigateDependency={(name: string) => {
                     appNavigate(`dependencies/${encodeURIComponent(name)}`);

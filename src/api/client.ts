@@ -274,6 +274,11 @@ export interface ConnectedService {
 export interface ConnectedServicesResponse {
   inbound: ConnectedService[];
   outbound: ConnectedService[];
+  /**
+   * The queries the metrics store did not answer ("inRate", "smInRate", "outErr", …): the
+   * connections they read are missing or their numbers unknown. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export async function getConnectedServices(
@@ -310,6 +315,11 @@ export interface DependencySummary {
 
 export interface DependenciesResponse {
   dependencies: DependencySummary[];
+  /**
+   * The queries that failed ("rate", "error", "p95", "sm_rate", "sm_error"): the dependencies
+   * they read are missing or their numbers 0. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export interface DependencyOperation {
@@ -711,6 +721,11 @@ export interface IssuesResponse {
   facets?: IssueFacets;
   /** 'browser' when a facet is active: the list is scoped to browser telemetry. */
   facetedSource?: IssueSource;
+  /**
+   * The server-log shapes whose query got no answer, e.g. "server exceptions (OTLP logs)": their
+   * issues are missing from the list, not absent.
+   */
+  incomplete?: string[];
 }
 
 export async function getIssues(
@@ -1008,6 +1023,12 @@ export interface EndpointGroups {
   internal: EndpointSummary[];
   client: EndpointSummary[];
   durationUnit: string;
+  /**
+   * The groups ("http", "grpc", "database", "messaging", "internal", "client") some of whose
+   * queries the metrics store did not answer: their numbers may read 0 but are unknown, and
+   * endpoints may be missing. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export async function getEndpoints(

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { css } from '@emotion/css';
+import { css, cx } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
 import { Alert, Icon, IconButton, LoadingPlaceholder, Spinner, useStyles2 } from '@grafana/ui';
 import { useDelayedFlag } from '../../utils/useSettled';
@@ -124,6 +124,20 @@ export function LoadWarnings({
   );
 }
 
+/**
+ * A short warning inside a section that part of its answer did not come (a query got no
+ * answer), so the rows or numbers left out do not read as none or 0. Say what is missing.
+ */
+export function MissingNote({ children, className }: { children: React.ReactNode; className?: string }) {
+  const styles = useStyles2(getStyles);
+  return (
+    <div className={cx(styles.missing, className)}>
+      <Icon name="exclamation-triangle" size="sm" className={styles.missingIcon} />
+      <span>{children}</span>
+    </div>
+  );
+}
+
 /** One quiet line under a page's warnings, e.g. where its numbers come from. */
 export function PageNote({ text }: { text: string | null }) {
   const styles = useStyles2(getStyles);
@@ -180,5 +194,16 @@ const getStyles = (theme: GrafanaTheme2) => ({
   note: css`
     color: ${theme.colors.text.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+  missing: css`
+    display: flex;
+    align-items: flex-start;
+    gap: ${theme.spacing(0.5)};
+    color: ${theme.colors.warning.text};
+    font-size: ${theme.typography.bodySmall.fontSize};
+  `,
+  missingIcon: css`
+    flex-shrink: 0;
+    margin-top: 2px;
   `,
 });

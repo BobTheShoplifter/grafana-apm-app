@@ -245,6 +245,50 @@ describe('DatabaseTab', () => {
     expect(screen.queryByText('No database activity detected')).not.toBeInTheDocument();
   });
 
+  it("says when the database operations' queries got no answer, inside Query operations", async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({
+      ...emptyEndpoints,
+      database: [dbOperation],
+      incomplete: ['database'],
+    });
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(emptyRuntime);
+
+    renderTab();
+
+    expect(await screen.findByText('SELECT users')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Some of the database operations' queries got no answer: a 0 here may be unknown/)
+    ).toBeInTheDocument();
+  });
+
+  it('does not call a service without database answers "no database activity"', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, incomplete: ['database'] });
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(hikariRuntime);
+
+    renderTab();
+
+    expect(
+      await screen.findByText(/The database operations' queries got no answer, so they are unknown here, not absent/)
+    ).toBeInTheDocument();
+    expect(screen.getByText('Query operations')).toBeInTheDocument();
+    expect(screen.queryByText('No database activity detected')).not.toBeInTheDocument();
+    expect(screen.queryByText('No database spans detected')).not.toBeInTheDocument();
+  });
+
+  it('says nothing about the database operations when another group got no answer', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({
+      ...emptyEndpoints,
+      database: [dbOperation],
+      incomplete: ['http', 'client'],
+    });
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(emptyRuntime);
+
+    renderTab();
+
+    expect(await screen.findByText('SELECT users')).toBeInTheDocument();
+    expect(screen.queryByText(/got no answer/)).not.toBeInTheDocument();
+  });
+
   it('forwards onViewTraces with CLIENT span kind when a query operation row is clicked', async () => {
     (getEndpoints as jest.Mock).mockResolvedValue({
       ...emptyEndpoints,

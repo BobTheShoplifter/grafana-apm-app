@@ -133,6 +133,67 @@ describe('DependenciesTab', () => {
     expect(screen.getByText('sidecar')).toBeInTheDocument();
   });
 
+  it('names the dependency and caller parts whose query got no answer, inside their sections', () => {
+    renderWithRouter(
+      <DependenciesTab
+        service="my-service"
+        callers={mockCallers}
+        callersIncomplete={['inErr', 'outRate']}
+        dependencies={mockDeps}
+        depsIncomplete={['p95']}
+        onNavigateService={noop}
+      />
+    );
+
+    expect(
+      screen.getByText(
+        'No answer for: caller error rates from the service graph. Those parts are missing here, not zero. Reload to try again.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No answer for: P95 latency and impact. Those parts are missing here, not zero. Reload to try again.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText('frontend')).toBeInTheDocument();
+  });
+
+  it('keeps a section whose list query got no answer instead of calling it empty', () => {
+    renderWithRouter(
+      <DependenciesTab
+        service="my-service"
+        callers={[]}
+        callersIncomplete={['inRate']}
+        dependencies={[]}
+        depsIncomplete={['rate', 'sm_rate']}
+        onNavigateService={noop}
+      />
+    );
+
+    expect(screen.queryByText('No callers or dependencies detected')).not.toBeInTheDocument();
+    expect(screen.getByText('Callers')).toBeInTheDocument();
+    expect(screen.getByText(/No answer for: callers from the service graph\./)).toBeInTheDocument();
+    expect(screen.getByText('Dependencies')).toBeInTheDocument();
+    expect(
+      screen.getByText(/No answer for: dependencies from the service graph, dependencies from span metrics\./)
+    ).toBeInTheDocument();
+  });
+
+  it('says nothing when only outbound connection queries failed (they feed nothing here)', () => {
+    renderWithRouter(
+      <DependenciesTab
+        service="my-service"
+        callers={mockCallers}
+        callersIncomplete={['outRate', 'smOutErr']}
+        dependencies={mockDeps}
+        onNavigateService={noop}
+      />
+    );
+
+    expect(screen.getByText(/Callers \(3\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+
   it('shows error state', () => {
     renderWithRouter(<DependenciesTab service="my-service" depsError="Network error" onNavigateService={noop} />);
 

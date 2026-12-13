@@ -14,6 +14,7 @@ import {
 import { formatDuration, formatErrorRate, formatRate } from '../../utils/format';
 import { useFetch } from '../../utils/useFetch';
 import { useUrlString, useUrlNumber, useUrlParams } from '../../utils/useUrlState';
+import { MissingNote } from '../endpoint/Section';
 
 interface ServerTabProps {
   service: string;
@@ -92,13 +93,15 @@ export function ServerTab({
 
   const { endpoints, graphql } = data;
   const inboundTitle = inboundEndpointsTitle(endpoints.http);
+  // Groups some of whose queries got no answer: shown even when empty, with a note in them.
+  const missing = new Set(endpoints.incomplete ?? []);
 
-  const hasHTTP = endpoints.http.length > 0;
-  const hasGRPC = endpoints.grpc.length > 0;
-  const hasDB = endpoints.database.length > 0;
-  const hasMessaging = endpoints.messaging?.length > 0;
-  const hasInternal = endpoints.internal.length > 0;
-  const hasClient = endpoints.client?.length > 0;
+  const hasHTTP = endpoints.http.length > 0 || missing.has('http');
+  const hasGRPC = endpoints.grpc.length > 0 || missing.has('grpc');
+  const hasDB = endpoints.database.length > 0 || missing.has('database');
+  const hasMessaging = endpoints.messaging?.length > 0 || missing.has('messaging');
+  const hasInternal = endpoints.internal.length > 0 || missing.has('internal');
+  const hasClient = endpoints.client?.length > 0 || missing.has('client');
   const hasGraphQL = graphql?.detected === true;
   const hasAny = hasHTTP || hasGRPC || hasDB || hasMessaging || hasInternal || hasClient || hasGraphQL;
 
@@ -136,6 +139,7 @@ export function ServerTab({
           icon={inboundTitle === GRPC_INBOUND_TITLE ? 'exchange-alt' : 'cloud'}
           color="blue"
           endpoints={endpoints.http}
+          incomplete={missing.has('http')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           onOpenEndpoint={onOpenEndpoint}
@@ -160,6 +164,7 @@ export function ServerTab({
           icon="arrow-right"
           color="blue"
           endpoints={endpoints.client}
+          incomplete={missing.has('client')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           renderName={(ep) => (
@@ -178,6 +183,7 @@ export function ServerTab({
           icon="exchange-alt"
           color="purple"
           endpoints={endpoints.grpc}
+          incomplete={missing.has('grpc')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           renderName={(ep) => (
@@ -197,6 +203,7 @@ export function ServerTab({
           icon="database"
           color="orange"
           endpoints={endpoints.database}
+          incomplete={missing.has('database')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           renderName={(ep) => (
@@ -215,6 +222,7 @@ export function ServerTab({
           icon="envelope"
           color="purple"
           endpoints={endpoints.messaging}
+          incomplete={missing.has('messaging')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           onOpenEndpoint={onOpenEndpoint}
@@ -235,6 +243,7 @@ export function ServerTab({
           icon="process"
           color="green"
           endpoints={endpoints.internal}
+          incomplete={missing.has('internal')}
           durationUnit={endpoints.durationUnit}
           onViewTraces={onViewTraces}
           renderName={(ep) => <span>{ep.spanName}</span>}
@@ -265,6 +274,7 @@ function EndpointSection({
   icon,
   color,
   endpoints,
+  incomplete,
   durationUnit,
   renderName,
   onViewTraces,
@@ -277,6 +287,8 @@ function EndpointSection({
   icon: string;
   color: string;
   endpoints: EndpointSummary[];
+  /** Some of the group's queries got no answer (EndpointGroups.incomplete names it). */
+  incomplete?: boolean;
   durationUnit: string;
   renderName: (ep: EndpointSummary) => React.ReactNode;
   onViewTraces?: (spanName: string, status?: string) => void;
@@ -380,12 +392,19 @@ function EndpointSection({
         <Icon name={icon as any} />
         <span>{title}</span>
         {subtitle && <span className={styles.sectionSubtitle}>({subtitle})</span>}
-        <span className={styles.countBadge}>{endpoints.length}</span>
+        <span className={styles.countBadge}>{incomplete && endpoints.length === 0 ? '?' : endpoints.length}</span>
         <span className={styles.helpIcon} title={PERCENTILE_HELP} onClick={(e) => e.stopPropagation()}>
           <Icon name="info-circle" size="sm" />
         </span>
       </h4>
-      {!collapsed && (
+      {!collapsed && incomplete && (
+        <MissingNote className={styles.missing}>
+          {endpoints.length === 0
+            ? "Some of this group's queries got no answer, so its endpoints are unknown here, not absent. Reload to try again."
+            : "Some of this group's queries got no answer: a 0 here may be unknown, and endpoints may be missing. Reload to try again."}
+        </MissingNote>
+      )}
+      {!collapsed && endpoints.length > 0 && (
         <>
           {/* Shown while a filter is set too, so a search from the URL can be seen and cleared. */}
           {(endpoints.length > PAGE_SIZE || !!search) && (
@@ -832,6 +851,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
     color: ${theme.colors.text.secondary};
     font-size: ${theme.typography.bodySmall.fontSize};
     font-weight: normal;
+  `,
+  missing: css`
+    margin-bottom: ${theme.spacing(1)};
   `,
   countBadge: css`
     display: inline-flex;

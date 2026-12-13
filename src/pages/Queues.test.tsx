@@ -239,6 +239,28 @@ describe('Queues', () => {
     expect(screen.getByText(/12 producer\/consumer pairs in 12 sampled traces/)).toBeInTheDocument();
   });
 
+  it('warns when Tempo did not answer part of the trace search', async () => {
+    renderQueues();
+    await screen.findByTestId('queues-table');
+    await waitFor(() => expect(mockGetQueueLinks).toHaveBeenCalled());
+    mockResolveLinks({ ...mockLinks, partial: true, note: 'Tempo did not answer part of the trace search' });
+    expect(await screen.findByText(/12 producer\/consumer pairs in 12 sampled traces/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /the sample is partial: a queue showing – under Time in queue may have pairs in the missing part/
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('does not warn about a whole trace sample', async () => {
+    renderQueues();
+    await screen.findByTestId('queues-table');
+    await waitFor(() => expect(mockGetQueueLinks).toHaveBeenCalled());
+    mockResolveLinks(mockLinks);
+    expect(await screen.findByText(/12 producer\/consumer pairs in 12 sampled traces/)).toBeInTheDocument();
+    expect(screen.queryByText(/the sample is partial/)).not.toBeInTheDocument();
+  });
+
   it('says why time in queue is empty instead of counting 0 pairs in 0 traces', async () => {
     mockGetQueues.mockImplementationOnce(() =>
       Promise.resolve({

@@ -4,11 +4,12 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import Dependencies from './Dependencies';
 import { getGlobalDependencies } from '../api/client';
 
+// Environment "partial": the error and P95 queries got no answer; "down": the list query did not.
 jest.mock('../api/client', () => ({
   getGlobalDependencies: jest.fn((_from: number, _to: number, env?: string) =>
     Promise.resolve({
       dependencies:
-        env === 'dev'
+        env === 'dev' || env === 'down'
           ? []
           : [
               {
@@ -21,6 +22,7 @@ jest.mock('../api/client', () => ({
                 impact: 0.5,
               },
             ],
+      incomplete: env === 'partial' ? ['p95', 'error'] : env === 'down' ? ['rate'] : undefined,
     })
   ),
 }));
@@ -79,6 +81,28 @@ describe('Dependencies', () => {
     renderPage('/dependencies?environment=dev');
     expect(await screen.findByText('No dependencies detected')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Environment')).toBeInTheDocument();
+  });
+
+  it('names the parts whose query got no answer, so they do not read as 0', async () => {
+    renderPage('/dependencies?environment=partial');
+    expect(await screen.findByText('orders-db')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'No answer for: error rates from the service graph, P95 latency and impact. Those parts are missing here, not zero. Reload to try again.'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('does not say "no dependencies detected" when the list query got no answer', async () => {
+    renderPage('/dependencies?environment=down');
+    expect(await screen.findByText(/No answer for: dependencies from the service graph\./)).toBeInTheDocument();
+    expect(screen.queryByText('No dependencies detected')).not.toBeInTheDocument();
+  });
+
+  it('says nothing is missing when every query answered', async () => {
+    renderPage('/dependencies?environment=prod');
+    expect(await screen.findByText('orders-db')).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
   });
 
   it('keeps a relative range relative', async () => {

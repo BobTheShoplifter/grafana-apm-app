@@ -435,3 +435,42 @@ describe('IssuesTable docs link', () => {
     expect(link).toHaveAttribute('href', 'https://doc.nais.io/observability/apm/reference/issues-model/');
   });
 });
+
+describe('IssuesTable server-log shapes without an answer', () => {
+  const getIssues = client.getIssues as jest.Mock;
+
+  it('names the shapes that got no answer, so their issues do not read as absent', async () => {
+    getIssues.mockResolvedValue({ ...mockIssues(2), incomplete: ['server log errors (JSON logs)'] });
+    renderTable();
+
+    expect(
+      await screen.findByText(/No answer for: server log errors \(JSON logs\)\. Their issues are missing/)
+    ).toBeInTheDocument();
+    expect(screen.getByText('Error: issue number 0')).toBeInTheDocument();
+  });
+
+  it('does not call an empty list "no exceptions logged" when a shape got no answer', async () => {
+    getIssues.mockResolvedValue({ ...mockIssues(0), incomplete: ['server exceptions (OTLP logs)'] });
+    renderTable();
+
+    expect(await screen.findByText(/No answer for: server exceptions \(OTLP logs\)/)).toBeInTheDocument();
+    expect(screen.getByText('No exceptions in the logs that answered')).toBeInTheDocument();
+    expect(screen.queryByText('No exceptions logged')).not.toBeInTheDocument();
+  });
+
+  it('says nothing when every shape answered', async () => {
+    getIssues.mockResolvedValue(mockIssues(2));
+    renderTable();
+
+    await waitFor(() => expect(screen.getByText('Error: issue number 0')).toBeInTheDocument());
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+
+  it('says nothing in compact mode, which shows browser issues only', async () => {
+    getIssues.mockResolvedValue({ ...mockIssues(2), incomplete: ['server log errors (JSON logs)'] });
+    renderTable({ compact: true });
+
+    await waitFor(() => expect(screen.getByText('Error: issue number 0')).toBeInTheDocument());
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+});

@@ -320,6 +320,24 @@ export function traceSampleNote(
 }
 
 /**
+ * The warning under the list when Tempo did not answer part of the trace search: a queue with
+ * no pair in the sample (–) may have pairs in the part that is missing, and a RabbitMQ queue its
+ * producers. Null for a whole sample, while it loads, and when there is no queue. Pure.
+ */
+export function traceSamplePartialNote(
+  links: QueueLinksResponse | null,
+  rows: Array<{ system: string }>
+): string | null {
+  if (!links?.partial || links.mode !== 'traces' || rows.length === 0) {
+    return null;
+  }
+  const rabbitmq = rows.some((r) => r.system === 'rabbitmq')
+    ? ', and RabbitMQ queues may miss producers and published rates'
+    : '';
+  return `Tempo did not answer part of the trace search, so the sample is partial: a queue showing – under Time in queue may have pairs in the missing part${rabbitmq}. Reload to try again.`;
+}
+
+/**
  * The line at the foot of a queue's page on its trace sample, from and to formatted by the
  * caller; null without a sample. A sample without a single pair says so. Pure.
  */

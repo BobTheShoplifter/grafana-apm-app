@@ -34,6 +34,7 @@ import { usePluginDatasources } from '../../../../utils/datasources';
 import { buildExceptionTracesExploreUrl } from '../../../../utils/explore';
 import { apmDocs } from '../../../../utils/docsLinks';
 import { DataState } from '../../../../components/DataState';
+import { MissingNote } from '../../../endpoint/Section';
 
 interface IssuesTableProps {
   namespace: string;
@@ -131,6 +132,9 @@ export function IssuesTable({ namespace, service, environment, compact = false }
 
   const groups = data?.issues ?? [];
   const totalCount = groups.reduce((sum, g) => sum + g.count, 0);
+  // The server-log shapes whose query got no answer: their issues are missing from the list.
+  // Not said while only browser issues are shown.
+  const missingShapes = effectiveSource === 'browser' ? [] : (data?.incomplete ?? []);
 
   // Latest deploy timestamp — the naive Phase 1 regression rule (#57/#64):
   // an issue resolved BEFORE the newest deploy that still occurs in the
@@ -288,13 +292,21 @@ export function IssuesTable({ namespace, service, environment, compact = false }
           )}
         </div>
       )}
+      {!loading && !error && missingShapes.length > 0 && (
+        <div className={styles.missing}>
+          <MissingNote>
+            No answer for: {missingShapes.join(', ')}. Their issues are missing from this list, not absent. Reload to
+            try again.
+          </MissingNote>
+        </div>
+      )}
       <DataState
         loading={loading}
         error={error ? 'Failed to load issues' : data?.unavailable ? 'Loki is not available' : null}
         empty={groups.length === 0}
         loadingText="Loading issues…"
-        emptyTitle="No exceptions logged"
-        emptyMessage={`No exception was logged in ${describeTimeRange(from, to)}. Issues come from logged exceptions; requests that failed without one show on the Backend tab.`}
+        emptyTitle={missingShapes.length > 0 ? 'No exceptions in the logs that answered' : 'No exceptions logged'}
+        emptyMessage={`No exception was logged in ${describeTimeRange(from, to)}${missingShapes.length > 0 ? ' in the logs that answered' : ''}. Issues come from logged exceptions; requests that failed without one show on the Backend tab.`}
       >
         <table className={styles.table}>
           <thead>
@@ -531,6 +543,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   headerSpacer: css`
     flex: 1;
+  `,
+  missing: css`
+    padding: ${theme.spacing(0.5, 1, 1)};
   `,
   lockedSource: css`
     display: inline-flex;

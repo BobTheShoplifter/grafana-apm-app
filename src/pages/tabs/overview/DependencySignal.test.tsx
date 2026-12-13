@@ -69,4 +69,39 @@ describe('DependencySignal', () => {
     screen.getByText('1 dependency · 2 callers →').click();
     expect(onViewDependencies).toHaveBeenCalledTimes(1);
   });
+
+  it('says some are missing when a list query got no answer, so the counts do not read as all', () => {
+    render(
+      <DependencySignal
+        connected={{ ...CONNECTED, incomplete: ['smInRate'] }}
+        dependencies={DEPENDENCIES}
+        health={null}
+      />
+    );
+    expect(screen.getByText('1 dependency · 2 callers · some missing →')).toBeInTheDocument();
+  });
+
+  it('still shows when every list came back empty because its query got no answer', () => {
+    render(
+      <DependencySignal
+        connected={{ inbound: [], outbound: [] }}
+        dependencies={[]}
+        dependenciesIncomplete={['rate']}
+        health={null}
+      />
+    );
+    expect(screen.getByText('0 dependencies · some missing →')).toBeInTheDocument();
+  });
+
+  it('keeps the plain counts when only numbers, not lists, are missing', () => {
+    render(
+      <DependencySignal
+        connected={{ ...CONNECTED, incomplete: ['inP95', 'outRate'] }}
+        dependencies={DEPENDENCIES}
+        dependenciesIncomplete={['error']}
+        health={null}
+      />
+    );
+    expect(screen.getByText('1 dependency · 2 callers →')).toBeInTheDocument();
+  });
 });

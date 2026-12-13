@@ -86,6 +86,11 @@ export interface TraceBreakdownResponse {
   dimensions: string[];
   rows: TraceBreakdownRow[];
   note?: string;
+  /**
+   * The columns whose queries did not answer ("rate", "errors", "p95", "p99"): they read 0 but
+   * are unknown. Absent when everything answered.
+   */
+  incomplete?: string[];
 }
 
 export async function getTraceBreakdown(

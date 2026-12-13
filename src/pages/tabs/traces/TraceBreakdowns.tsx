@@ -7,6 +7,8 @@ import { getTraceBreakdown } from '../../../api/analytics';
 import { useFetch } from '../../../utils/useFetch';
 import { DataState } from '../../../components/DataState';
 import { formatDuration, formatRate, formatErrorRate } from '../../../utils/format';
+import { missingParts } from '../../../utils/incomplete';
+import { MissingNote } from '../../endpoint/Section';
 
 /** Rows shown before the "show all" affordance reveals the rest (rule 5: keep the panel compact even expanded). */
 const TOP_N = 6;
@@ -38,6 +40,9 @@ const DIMENSION_LABELS: Record<string, string> = {
  * (TracesTab). A status code or a DB system typed there would search span names for it.
  */
 const SEARCHABLE_DIMENSIONS = new Set(['name', 'http.route']);
+
+/** The columns, by the names TraceBreakdownResponse.incomplete gives the queries behind them. */
+const COLUMN_QUERIES: Record<string, string | null> = { rate: 'Rate', errors: 'Error %', p95: 'P95', p99: 'P99' };
 
 const MODE_LABEL: Record<string, string> = {
   traceql: 'TraceQL metrics',
@@ -80,6 +85,8 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
   }
 
   const rows = data?.rows ?? [];
+  // Columns whose query got no answer: they read 0 but are unknown (and with Rate, rows may be missing).
+  const missing = missingParts(data?.incomplete, COLUMN_QUERIES);
   const visibleRows = showAll ? rows : rows.slice(0, TOP_N);
   const maxRate = rows.reduce((m, r) => Math.max(m, r.rate), 0) || 1;
   const maxP99 = rows.reduce((m, r) => Math.max(m, r.p99Ms), 0) || 1;
@@ -110,6 +117,17 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
           </Tooltip>
         )}
       </div>
+      {!loading && !error && missing.length > 0 && (
+        <MissingNote className={styles.missing}>
+          No answer for: {missing.join(', ')}.{' '}
+          {rows.length === 0
+            ? 'The rows are unknown here, not absent.'
+            : missing.length === 1
+              ? 'That column reads 0 here but is unknown.'
+              : 'Those columns read 0 here but are unknown.'}{' '}
+          Reload to try again.
+        </MissingNote>
+      )}
       <DataState
         loading={loading}
         error={
@@ -119,72 +137,74 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
               ? data.note || 'Breakdown unavailable'
               : null
         }
-        empty={rows.length === 0}
+        empty={rows.length === 0 && missing.length === 0}
         loadingText="Loading breakdown…"
         emptyTitle="No data"
         emptyMessage="No spans for this dimension in the selected time range."
       >
-        <table className={styles.table} aria-label="Span breakdown">
-          <thead>
-            <tr>
-              <th scope="col">{DIMENSION_LABELS[dimension] ?? dimension}</th>
-              <th scope="col" className={styles.num}>
-                Rate
-              </th>
-              <th scope="col" className={styles.num}>
-                Error %
-              </th>
-              <th scope="col" className={styles.num}>
-                P95
-              </th>
-              <th scope="col" className={styles.num}>
-                P99
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {visibleRows.map((r) => (
-              <tr
-                key={r.value}
-                {...(searchable
-                  ? {
-                      className: styles.row,
-                      role: 'button',
-                      tabIndex: 0,
-                      onClick: () => onSelectSpan(r.value),
-                      onKeyDown: (e: React.KeyboardEvent) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectSpan(r.value);
-                        }
-                      },
-                      title: `Search traces for "${r.value}"`,
-                    }
-                  : {})}
-              >
-                <td className={styles.valueCell} title={r.value}>
-                  {r.value}
-                </td>
-                <td className={styles.num}>
-                  <div className={styles.barCell}>
-                    <span>{formatRate(r.rate)}</span>
-                    <div className={styles.bar} style={{ width: `${(r.rate / maxRate) * 100}%` }} />
-                  </div>
-                </td>
-                <td className={`${styles.num} ${r.errorRate > 0 ? styles.errorText : ''}`}>
-                  {formatErrorRate(r.errorRate)}
-                </td>
-                <td className={styles.num}>{formatDuration(r.p95Ms, 'ms')}</td>
-                <td className={styles.num}>
-                  <div className={styles.barCell}>
-                    <span>{formatDuration(r.p99Ms, 'ms')}</span>
-                    <div className={styles.barLatency} style={{ width: `${(r.p99Ms / maxP99) * 100}%` }} />
-                  </div>
-                </td>
+        {rows.length > 0 && (
+          <table className={styles.table} aria-label="Span breakdown">
+            <thead>
+              <tr>
+                <th scope="col">{DIMENSION_LABELS[dimension] ?? dimension}</th>
+                <th scope="col" className={styles.num}>
+                  Rate
+                </th>
+                <th scope="col" className={styles.num}>
+                  Error %
+                </th>
+                <th scope="col" className={styles.num}>
+                  P95
+                </th>
+                <th scope="col" className={styles.num}>
+                  P99
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {visibleRows.map((r) => (
+                <tr
+                  key={r.value}
+                  {...(searchable
+                    ? {
+                        className: styles.row,
+                        role: 'button',
+                        tabIndex: 0,
+                        onClick: () => onSelectSpan(r.value),
+                        onKeyDown: (e: React.KeyboardEvent) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectSpan(r.value);
+                          }
+                        },
+                        title: `Search traces for "${r.value}"`,
+                      }
+                    : {})}
+                >
+                  <td className={styles.valueCell} title={r.value}>
+                    {r.value}
+                  </td>
+                  <td className={styles.num}>
+                    <div className={styles.barCell}>
+                      <span>{formatRate(r.rate)}</span>
+                      <div className={styles.bar} style={{ width: `${(r.rate / maxRate) * 100}%` }} />
+                    </div>
+                  </td>
+                  <td className={`${styles.num} ${r.errorRate > 0 ? styles.errorText : ''}`}>
+                    {formatErrorRate(r.errorRate)}
+                  </td>
+                  <td className={styles.num}>{formatDuration(r.p95Ms, 'ms')}</td>
+                  <td className={styles.num}>
+                    <div className={styles.barCell}>
+                      <span>{formatDuration(r.p99Ms, 'ms')}</span>
+                      <div className={styles.barLatency} style={{ width: `${(r.p99Ms / maxP99) * 100}%` }} />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {rows.length > TOP_N && (
           <Button
             size="sm"
@@ -213,6 +233,9 @@ const getStyles = (theme: GrafanaTheme2) => ({
   `,
   showAllButton: css`
     margin-top: ${theme.spacing(0.5)};
+  `,
+  missing: css`
+    padding: ${theme.spacing(0, 1, 1)};
   `,
   label: css`
     color: ${theme.colors.text.secondary};

@@ -83,3 +83,44 @@ describe('ServerTab view state from the URL', () => {
     expect(screen.getByText('/route0')).toBeInTheDocument();
   });
 });
+
+describe('ServerTab groups whose queries got no answer', () => {
+  beforeEach(() => {
+    (getGraphQLMetrics as jest.Mock).mockResolvedValue({ detected: false });
+  });
+
+  it('says so inside a group with rows: its 0s may be unknown', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...groups(3), incomplete: ['http'] });
+    renderTab('/x');
+
+    expect(await screen.findByText('/route0')).toBeInTheDocument();
+    expect(screen.getByText(/Some of this group's queries got no answer: a 0 here may be unknown/)).toBeInTheDocument();
+  });
+
+  it('keeps an empty group whose queries got no answer, with ? for its count', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...groups(3), incomplete: ['database'] });
+    renderTab('/x');
+
+    expect(await screen.findByText('Database Operations')).toBeInTheDocument();
+    expect(screen.getByText(/its endpoints are unknown here, not absent/)).toBeInTheDocument();
+    expect(screen.getByText('?')).toBeInTheDocument();
+    // The HTTP group answered: no note in it.
+    expect(screen.getAllByText(/got no answer/)).toHaveLength(1);
+  });
+
+  it('does not say "no endpoint data" when every group came back empty for want of an answer', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...groups(0), incomplete: ['http'] });
+    renderTab('/x');
+
+    expect(await screen.findByText(/its endpoints are unknown here, not absent/)).toBeInTheDocument();
+    expect(screen.queryByText('No endpoint data')).not.toBeInTheDocument();
+  });
+
+  it('says nothing when every group answered', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue(groups(3));
+    renderTab('/x');
+
+    expect(await screen.findByText('/route0')).toBeInTheDocument();
+    expect(screen.queryByText(/got no answer/)).not.toBeInTheDocument();
+  });
+});
