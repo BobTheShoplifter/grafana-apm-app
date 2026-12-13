@@ -469,7 +469,8 @@ paths:
                 properties:
                   mode: { type: string, enum: [traceql, unavailable] }
                   note: { type: string }
-                  errors: { type: number }
+                  errors: { type: number, description: Errors in the window, every group together. }
+                  groupCount: { type: integer, description: Groups in the window; groups lists the 50 largest. }
                   bucketMs: { type: integer }
                   lookbackFrom: { type: integer, description: Unix ms where first seen starts looking. }
                   incomplete: { type: array, items: { type: string } }

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -350,5 +351,25 @@ func TestErrorHistoryStartsWhereTempoWasAsked(t *testing.T) {
 	if !acc.g.FirstSeenBeyond || acc.g.FirstSeen != sent.UnixMilli() {
 		t.Errorf("chronic group: FirstSeenBeyond=%v FirstSeen=%v, want true at %v",
 			acc.g.FirstSeenBeyond, time.UnixMilli(acc.g.FirstSeen).UTC(), sent.UTC())
+	}
+}
+
+// "N errors in M groups" counts every group in the window, not only the errorGroupsMax listed;
+// a failed-request group explained by an exception's group counts neither.
+func TestErrorTotalsCountEveryGroup(t *testing.T) {
+	groups := map[string]*errorGroupAcc{}
+	for i := 0; i < errorGroupsMax+30; i++ {
+		fp := fmt.Sprintf("g%03d", i)
+		groups[fp] = &errorGroupAcc{g: ErrorTrackingGroup{Fingerprint: fp, Count: 2}, versions: map[string]int64{},
+			whereCount: map[string]float64{}, endpoints: map[string]int{}, codes: map[string]int{}}
+	}
+	groups["explained"] = &errorGroupAcc{g: ErrorTrackingGroup{Fingerprint: "explained", Count: 500}, explained: 3,
+		versions: map[string]int64{}, whereCount: map[string]float64{}, endpoints: map[string]int{}, codes: map[string]int{}}
+	if listed := finishErrorGroups(groups); len(listed) >= errorGroupsMax+30 {
+		t.Fatalf("listed %d groups: the list is capped", len(listed))
+	}
+	total, count := errorTotals(groups)
+	if total != 2*float64(errorGroupsMax+30) || count != errorGroupsMax+30 {
+		t.Errorf("totals = %v errors in %d groups, want %d in %d", total, count, 2*(errorGroupsMax+30), errorGroupsMax+30)
 	}
 }

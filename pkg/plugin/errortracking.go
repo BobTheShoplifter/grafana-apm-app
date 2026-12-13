@@ -116,6 +116,8 @@ type ErrorTrackingResponse struct {
 	Groups []ErrorTrackingGroup `json:"groups"`
 	// Errors is the number of errors in the window, all groups together.
 	Errors float64 `json:"errors"`
+	// GroupCount is the number of groups in the window; Groups lists the largest of them.
+	GroupCount int `json:"groupCount"`
 	// BucketMs is the width of a trend bucket.
 	BucketMs int64 `json:"bucketMs"`
 	// LookbackFrom is where first seen starts looking (unix ms).
@@ -288,9 +290,7 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 		a.searchMissingExamples(ctx, api, namespace, service, groups, from, to, logger)
 	}
 	resp.Groups = finishErrorGroups(groups)
-	for _, g := range resp.Groups {
-		resp.Errors += g.Count
-	}
+	resp.Errors, resp.GroupCount = errorTotals(groups)
 	if len(resp.Incomplete) > 0 {
 		resp.Note = "Tempo did not answer for: " + strings.Join(resp.Incomplete, ", ")
 	}
@@ -831,6 +831,23 @@ func (a *App) searchMissingExamples(ctx context.Context, api *tempoAPI, namespac
 // spanKinds are the values span:kind takes, safe to put in a query unquoted.
 var spanKinds = map[string]bool{"server": true, "client": true, "producer": true, "consumer": true, "internal": true}
 
+// explainedOnly is a failed-request group whose sampled requests all held an exception: those
+// errors are that exception's group, so it is not a group of its own.
+func (acc *errorGroupAcc) explainedOnly() bool { return acc.explained > 0 && acc.unexplained == 0 }
+
+// errorTotals counts the errors and groups in the window, every group and not only the
+// errorGroupsMax listed. Pure.
+func errorTotals(groups map[string]*errorGroupAcc) (total float64, count int) {
+	for _, acc := range groups {
+		if acc.explainedOnly() {
+			continue
+		}
+		total += acc.g.Count
+		count++
+	}
+	return total, count
+}
+
 func topErrorGroups(groups map[string]*errorGroupAcc, n int) []*errorGroupAcc {
 	out := make([]*errorGroupAcc, 0, len(groups))
 	for _, acc := range groups {
@@ -863,7 +880,7 @@ func finishErrorGroups(groups map[string]*errorGroupAcc) []ErrorTrackingGroup {
 	accs := topErrorGroups(groups, errorGroupsMax)
 	out := make([]ErrorTrackingGroup, 0, len(accs))
 	for _, acc := range accs {
-		if acc.explained > 0 && acc.unexplained == 0 {
+		if acc.explainedOnly() {
 			continue
 		}
 		g := acc.g
