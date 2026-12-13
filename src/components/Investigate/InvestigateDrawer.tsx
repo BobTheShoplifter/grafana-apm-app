@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GrafanaTheme2, renderMarkdown } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { Alert, Button, Drawer, Icon, Spinner, TextArea, useStyles2 } from '@grafana/ui';
 import { css, cx } from '@emotion/css';
 import { scrollWideTables } from '../ScrollWideTables';
@@ -11,6 +11,7 @@ import {
   runInvestigation,
 } from '../../api/investigate';
 import { errorText } from '../../utils/errorText';
+import { renderReportHtml } from './reportHtml';
 
 interface InvestigateProps {
   namespace: string;
@@ -197,7 +198,8 @@ export function InvestigateDrawer({
 
   const stop = () => abortRef.current?.abort();
   const report = reportText(view);
-  const reportHtml = useMemo(() => (report ? renderMarkdown(report) : ''), [report]);
+  // Never renderMarkdown alone: the report must not load remote images (see reportHtml.ts).
+  const reportHtml = useMemo(() => (report ? renderReportHtml(report) : ''), [report]);
   const latestProgress = useMemo(() => {
     const rounds = Object.keys(view.progress).map(Number);
     return rounds.length ? view.progress[Math.max(...rounds)].trim() : '';
