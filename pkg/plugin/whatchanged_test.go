@@ -529,7 +529,7 @@ func TestFinishChanges(t *testing.T) {
 		all = append(all, ChangeEvent{Time: int64(1000 + i), Kind: changeKindRestart})
 	}
 	all = append(all, ChangeEvent{Time: 10, Kind: changeKindDeploy})
-	got := finishChanges(all, time.Unix(500, 0), time.Unix(100_000, 0))
+	got := finishChanges(all, time.Unix(500, 0), time.Unix(100_000, 0), time.Unix(100_000, 0), time.Unix(100_000, 0))
 	if len(got) != changeMaxEvents || got[0].Time != 1010 || got[len(got)-1].Time != int64(1000+changeMaxEvents+9) {
 		t.Errorf("kept %d, first %d", len(got), got[0].Time)
 	}
@@ -557,12 +557,45 @@ func TestFinishChangesKeepsTheLastPartialStep(t *testing.T) {
 		t.Fatalf("changes = %+v", evs)
 	}
 	evs = append(evs, ChangeEvent{Time: to.Unix() + 60, Kind: changeKindEvent, Title: "after the window"})
-	got := finishChanges(evs, from, to)
+	got := finishChanges(evs, from, to, end, to.Add(time.Second)) // answered just after to
 	if len(got) != 1 || got[0].Kind != changeKindScaling {
 		t.Fatalf("kept = %+v, want the scale-up only", got)
 	}
 	if got[0].Time != to.Unix() || got[0].Approx != 7*60 {
 		t.Errorf("scale-up at %d within %ds, want at to (%d) within the window's last 420s", got[0].Time, got[0].Approx, to.Unix())
+	}
+}
+
+// A window that ended in the past: the query's last point, past to, also saw the data after
+// to, so a change seen there may be from after the window. A deploy at 12:08 must not show at
+// the 12:05 end of the window "within the 5m before": it is dropped. Same for the Investigate
+// change tool's 7-day windows with their 1-hour step.
+func TestFinishChangesDropsTheLastStepOfAPastWindow(t *testing.T) {
+	grid := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		from, to time.Time
+	}{
+		{"an absolute window ending 12:05", grid.Add(-24 * time.Hour).Add(5 * time.Minute), grid.Add(5 * time.Minute)},
+		{"a 7-day window", grid.Add(-7 * 24 * time.Hour).Add(5 * time.Minute), grid.Add(5 * time.Minute)},
+	} {
+		step := changeEventStep(tc.from, tc.to)
+		_, end := alignRange(tc.from, tc.to, step)
+		if !end.After(tc.to) {
+			t.Fatalf("%s: end %v is not past to %v", tc.name, end, tc.to)
+		}
+		seen := ChangeEvent{Time: end.Unix(), Approx: int64(step.Seconds()), Kind: changeKindRollout, Title: "rollout"}
+		inside := ChangeEvent{Time: end.Unix() - int64(step.Seconds()), Approx: int64(step.Seconds()), Kind: changeKindRestart}
+
+		got := finishChanges([]ChangeEvent{seen, inside}, tc.from, tc.to, end, end.Add(time.Hour))
+		if len(got) != 1 || got[0].Kind != changeKindRestart {
+			t.Errorf("%s, answered after its last point: kept %+v, want the change of the last whole step only", tc.name, got)
+		}
+		// While the last point is still ahead, nothing after to exists yet: the change is kept at to.
+		got = finishChanges([]ChangeEvent{seen, inside}, tc.from, tc.to, end, tc.to.Add(time.Second))
+		if len(got) != 2 || got[1].Time != tc.to.Unix() || got[1].Approx != 5*60 {
+			t.Errorf("%s, answered at to: kept %+v, want the rollout at to within the last 5m", tc.name, got)
+		}
 	}
 }
 

@@ -191,7 +191,9 @@ either source is found, and each part shows only with its source.
   container logs over the last 75 minutes. The Node instrumentation used here logs them a
   minute after start and then hourly; any runtime can log the same shape. Only CVEs in an
   application's dependencies (npm, Python, Java, Go, ... packages) are marked: the image's OS
-  packages are never in a report, so theirs are marked neither loaded nor not loaded.
+  packages are never in a report, so theirs are marked neither loaded nor not loaded. When the
+  Trivy metrics carry no `package_type` label (trivy-operator's default), a CVE is marked only
+  when the report names its package at some version; the others are left unmarked.
 - **Runtime threats** are [Falco](https://falco.org) events shipped to Loki by
   falcosidekick's Loki output, which labels each with `rule`, `priority`,
   `k8s_ns_name` and `k8s_pod_name`. An event is tied to a service by the

@@ -31,7 +31,8 @@ None.
 ### Caching
 
 Uses a dedicated capability cache (**5 min** positive TTL, **30 s** negative TTL
-when no span metrics are detected). This cache is process-global and **not**
+when no span metrics are detected or a metrics-store probe failed; a detection
+that ran out of time is not kept). This cache is process-global and **not**
 org-scoped, and it does **not** emit an `X-Cache` header.
 
 ### Response — `Capabilities`

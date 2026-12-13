@@ -154,18 +154,44 @@ var runtimePackageTypes = map[string]bool{
 }
 
 // markLoaded says for each CVE whether its package at the installed version is loaded. Only a
-// CVE in a package a report can name is marked (an application dependency, or a package of no
-// known type): an OS package is never in a report, so its CVEs stay unmarked rather than read
-// "not loaded". Pure apart from writing cves[i].Loaded.
+// CVE in a package a report can name is marked: an OS package is never in a report, so its
+// CVEs stay unmarked rather than read "not loaded". A CVE with a package type is marked when
+// the type is an application dependency's. Without one (trivy-operator exports no
+// package_type label by default) the type can't tell a Debian libxml2 from an npm package, so
+// such a CVE is marked only when the report names its package at some version: the report
+// then speaks for that package. Pure apart from writing cves[i].Loaded.
 func markLoaded(cves []SecurityCVE, loaded map[string]bool) {
 	if loaded == nil {
 		return
 	}
+	var names map[string]bool
 	for i := range cves {
-		if t := strings.ToLower(cves[i].PackageType); t != "" && !runtimePackageTypes[t] {
-			continue
+		if t := strings.ToLower(cves[i].PackageType); t != "" {
+			if !runtimePackageTypes[t] {
+				continue
+			}
+		} else {
+			if names == nil {
+				names = loadedNames(loaded)
+			}
+			if !names[cves[i].Package] {
+				continue
+			}
 		}
 		v := loaded[cves[i].Package+"@"+cves[i].Installed]
 		cves[i].Loaded = &v
 	}
+}
+
+// loadedNames is the package names of a loaded set's name@version entries. A scoped npm name
+// starts with "@", so the version follows the last "@" past the first character. Pure.
+func loadedNames(loaded map[string]bool) map[string]bool {
+	names := make(map[string]bool, len(loaded))
+	for p := range loaded {
+		if i := strings.LastIndex(p, "@"); i > 0 {
+			p = p[:i]
+		}
+		names[p] = true
+	}
+	return names
 }

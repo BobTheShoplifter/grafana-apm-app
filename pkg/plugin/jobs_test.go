@@ -294,38 +294,94 @@ func TestQueryJobsAgainstFakeDatasource(t *testing.T) {
 	}
 }
 
-// Failed pods do not fail a Job that still retries them (its backoff limit): it read "failed"
-// while the retry ran.
-func TestJobRetryingAfterAFailedPodIsRunning(t *testing.T) {
-	job := map[string]string{ksmLabelCluster: "dev", ksmLabelNamespace: "team-a", ksmLabelJobName: "migrate"}
-	base := func() map[string][]queries.PromResult {
-		return map[string][]queries.PromResult{
-			"jobOwner":  {pv(job, "1")},
-			"jobFailed": {pvReason(job, "BackoffLimitExceeded")},
-			"jobStart":  {pv(job, "1000")},
-		}
+// ksmJob is a Job's labels as kube-state-metrics exports them, with the cluster label the scrape
+// adds.
+func ksmJob(cluster, name string) map[string]string {
+	return map[string]string{ksmLabelCluster: cluster, ksmLabelNamespace: "team-a", ksmLabelJobName: name}
+}
+
+// withLabel clones labels and sets one more.
+func withLabel(labels map[string]string, k, v string) map[string]string {
+	m := make(map[string]string, len(labels)+1)
+	for lk, lv := range labels {
+		m[lk] = lv
 	}
+	m[k] = v
+	return m
+}
+
+// ksmFailedJob is the series KSM exports for a Job that failed: its Failed condition
+// (kube_job_failed, as queried with condition="true") and one kube_job_status_failed series
+// per known reason, 1 for the condition's.
+func ksmFailedJob(rm map[string][]queries.PromResult, job map[string]string) {
+	rm["jobOwner"] = append(rm["jobOwner"], pv(withLabel(withLabel(job, ksmLabelOwnerKind, "<none>"), ksmLabelOwnerName, "<none>"), "1"))
+	rm["jobStart"] = append(rm["jobStart"], pv(job, "1000"))
+	rm["jobActive"] = append(rm["jobActive"], pv(job, "0"))
+	rm["jobSucceeded"] = append(rm["jobSucceeded"], pv(job, "0"))
+	rm["jobFailedCondition"] = append(rm["jobFailedCondition"], pv(withLabel(job, "condition", "true"), "1"))
+	for _, reason := range []string{"BackoffLimitExceeded", "DeadlineExceeded", "Evicted"} {
+		v := "0"
+		if reason == "BackoffLimitExceeded" {
+			v = "1"
+		}
+		rm["jobFailed"] = append(rm["jobFailed"], pv(withLabel(job, ksmLabelReason, reason), v))
+	}
+}
+
+// ksmRetryingJob is the series of a Job with failed pods and no Failed condition yet: no
+// kube_job_failed series, no completion time.
+func ksmRetryingJob(rm map[string][]queries.PromResult, job map[string]string, active string) {
+	rm["jobOwner"] = append(rm["jobOwner"], pv(withLabel(withLabel(job, ksmLabelOwnerKind, "<none>"), ksmLabelOwnerName, "<none>"), "1"))
+	rm["jobStart"] = append(rm["jobStart"], pv(job, "1000"))
+	rm["jobActive"] = append(rm["jobActive"], pv(job, active))
+	rm["jobSucceeded"] = append(rm["jobSucceeded"], pv(job, "0"))
+	rm["jobFailed"] = append(rm["jobFailed"], pv(job, "2"))
+}
+
+// Failed pods do not fail a Job that still retries them (its backoff limit): it read "failed"
+// while the retry ran, and between two tries no pod is active.
+func TestJobRetryingAfterAFailedPodIsRunning(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		add  map[string][]queries.PromResult
-		want string
+		rm   func() map[string][]queries.PromResult
+		want map[string]string
 	}{
-		{"a retry pod is running", map[string][]queries.PromResult{"jobActive": {pv(job, "1")}}, "running"},
-		{"between retries, the Job not failed", map[string][]queries.PromResult{"jobFailedCondition": {pv(job, "0")}}, "running"},
-		{"the Job failed", map[string][]queries.PromResult{"jobFailedCondition": {pv(job, "1")}}, "failed"},
-		{"without the condition series", nil, "failed"},
+		{"a retry pod is running", func() map[string][]queries.PromResult {
+			rm := map[string][]queries.PromResult{}
+			ksmRetryingJob(rm, ksmJob("dev", "migrate"), "1")
+			return rm
+		}, map[string]string{"migrate": "running"}},
+		{"between tries, where the cluster exports kube_job_failed", func() map[string][]queries.PromResult {
+			rm := map[string][]queries.PromResult{}
+			ksmRetryingJob(rm, ksmJob("dev", "migrate"), "0")
+			ksmFailedJob(rm, ksmJob("dev", "seed"))
+			return rm
+		}, map[string]string{"migrate": "running", "seed": "failed"}},
+		{"between tries, kube_job_failed only in another cluster", func() map[string][]queries.PromResult {
+			rm := map[string][]queries.PromResult{}
+			ksmRetryingJob(rm, ksmJob("dev", "migrate"), "0")
+			ksmFailedJob(rm, ksmJob("prod", "seed"))
+			return rm
+		}, map[string]string{"migrate": "failed", "seed": "failed"}},
+		{"between tries, no kube_job_failed anywhere", func() map[string][]queries.PromResult {
+			rm := map[string][]queries.PromResult{}
+			ksmRetryingJob(rm, ksmJob("dev", "migrate"), "0")
+			return rm
+		}, map[string]string{"migrate": "failed"}},
 	} {
-		rm := base()
-		for k, v := range tc.add {
-			rm[k] = v
-		}
-		e := findJob(aggregateJobs(rm).Jobs, "migrate")
-		if e == nil || e.LastRun == nil || e.LastRun.Outcome != tc.want {
-			t.Errorf("%s: job = %+v, want outcome %s", tc.name, e, tc.want)
-			continue
-		}
-		if (e.Status == "failing") != (tc.want == "failed") {
-			t.Errorf("%s: status %s for outcome %s", tc.name, e.Status, tc.want)
+		resp := aggregateJobs(tc.rm())
+		for name, want := range tc.want {
+			e := findJob(resp.Jobs, name)
+			if e == nil || e.LastRun == nil || e.LastRun.Outcome != want {
+				t.Errorf("%s: %s = %+v, want outcome %s", tc.name, name, e, want)
+				continue
+			}
+			if (e.Status == "failing") != (want == "failed") {
+				t.Errorf("%s: %s status %s for outcome %s", tc.name, name, e.Status, want)
+			}
+			if want == "failed" && name == "seed" && e.LastRun.Reason != "BackoffLimitExceeded" {
+				t.Errorf("%s: seed reason %q", tc.name, e.LastRun.Reason)
+			}
 		}
 	}
 }

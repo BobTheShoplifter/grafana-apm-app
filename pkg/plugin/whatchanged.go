@@ -361,7 +361,7 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 		add(a.nodeChanges(nodes, nodesOf(workload, a.otelCfg.Runtime.Kube.NodeLabel), step, from, to, start.Unix()))
 	}
 
-	resp.Changes = finishChanges(all, from, to)
+	resp.Changes = finishChanges(all, from, to, end, time.Now())
 	if !t.wholeNamespace() && hasDeploy(resp.Changes) {
 		calls := a.cachedOrDetectCapabilities(ctx).SpanMetrics.CallsMetric
 		if found, err := a.faultyDeploys(ctx, src.prom, calls, environment, to); err == nil {
@@ -401,13 +401,16 @@ func lokiIdentity(l *lokiSource) string {
 }
 
 // finishChanges keeps the changes in [from, to], oldest first, at most changeMaxEvents (the
-// newest). A change seen at the query's last point, which alignRange puts on the step after to,
-// happened in the step up to that point; the part of it inside the window is kept, at to (for a
-// window ending now, that is all of it). Pure.
-func finishChanges(all []ChangeEvent, from, to time.Time) []ChangeEvent {
+// newest). alignRange puts the queries' last point (end) on the step after to. While that point
+// is at or after now (a window ending about now), it has seen no data past to yet, so a change
+// seen there happened before to: it is kept, at to, with Approx cut to the part of the step
+// inside the window. Once end has passed, the point also covers (to, end], and a change seen
+// there may be after the window: it is dropped. Pure.
+func finishChanges(all []ChangeEvent, from, to, end, now time.Time) []ChangeEvent {
+	snapLast := !end.Before(now)
 	out := make([]ChangeEvent, 0, len(all))
 	for _, e := range all {
-		if e.Approx > 0 && e.Time > to.Unix() && e.Time-e.Approx < to.Unix() {
+		if snapLast && e.Approx > 0 && e.Time > to.Unix() && e.Time-e.Approx < to.Unix() {
 			e.Approx = to.Unix() - (e.Time - e.Approx)
 			e.Time = to.Unix()
 		}

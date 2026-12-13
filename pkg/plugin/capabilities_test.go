@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,19 +192,46 @@ func TestCapabilitiesDetectionIgnoresACancelledCaller(t *testing.T) {
 	}
 }
 
-// A metrics-store probe that errors (a full queue) did not tell: its answer is served but not
-// kept, or the duration metric would be missing for five minutes.
-func TestCapabilitiesWithAFailedProbeAreNotKept(t *testing.T) {
-	srv := promProbeServer(t,
+// A metrics-store probe that errors (a full queue, a series limit) did not tell: its answer is
+// kept for the negative TTL only, or the duration metric would be missing for five minutes. It is
+// kept that long, though: a probe that keeps failing must not run a full detection in front of
+// every request.
+func TestCapabilitiesWithAFailedProbeAreKeptBriefly(t *testing.T) {
+	var probes atomic.Int32
+	inner := promProbeServer(t,
 		map[string]bool{"traces_span_metrics_calls_total": true},
 		map[string]int{"traces_span_metrics_duration_milliseconds_bucket": http.StatusTooManyRequests})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes.Add(1)
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
 	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), promClient: queries.NewPrometheusClient(srv.URL, "")}
 	caps := app.cachedOrDetectCapabilities(context.Background())
 	if !caps.SpanMetrics.Detected {
 		t.Fatalf("span metrics not detected: %+v", caps.SpanMetrics)
 	}
+	ran := probes.Load()
+	app.cachedOrDetectCapabilities(context.Background())
+	if probes.Load() != ran {
+		t.Errorf("a second request ran the detection again (%d probes, %d before)", probes.Load(), ran)
+	}
+	app.capMu.Lock()
+	app.capCache.fetchedAt = time.Now().Add(-capabilitiesNegativeTTL - time.Second)
+	app.capMu.Unlock()
 	if _, ok := app.freshCapabilities(); ok {
-		t.Error("capabilities with a failed probe were kept")
+		t.Error("capabilities with a failed probe were kept past the negative TTL")
+	}
+}
+
+// A detection that ran out of time (or was cancelled) is never kept: its probes were cut short.
+func TestCapabilitiesOfATimedOutDetectionAreNotKept(t *testing.T) {
+	app := &App{otelCfg: otelconfig.Default()}
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	app.storeCapabilities(ctx, queries.Capabilities{SpanMetrics: queries.SpanMetricsCapability{Detected: true}}, false)
+	if _, ok := app.freshCapabilities(); ok {
+		t.Error("a timed-out detection was kept")
 	}
 }
 

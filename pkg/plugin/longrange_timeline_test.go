@@ -198,9 +198,7 @@ func TestDeploysFromSpanMetricVersions(t *testing.T) {
 }
 
 func TestLongWindowTrafficShape(t *testing.T) {
-	// A minute ago: span metrics stop spanMetricsLag before now (TestSpanMetricsEnd).
-	to := time.Now().Add(-time.Minute).Truncate(time.Second)
-	from := to.Add(-7 * 24 * time.Hour)
+	from, to := weekWindowEnd(t)
 	srv, _ := fakeSpanMetricsStore(t, serviceModel(from.Unix()), nil, 0)
 	a, src := longRangeApp(t, srv.URL)
 	var mu sync.Mutex
@@ -227,7 +225,7 @@ func TestLongWindowTrafficShape(t *testing.T) {
 	if w == nil || w.Source != "span metrics" || w.Failed {
 		t.Fatalf("week = %+v", w)
 	}
-	approx(t, "this week's requests", w.ThisWeek.Requests, 3*to.Sub(from).Seconds())
+	approx(t, "this week's requests", w.ThisWeek.Requests, 3*(to.Sub(from).Seconds()-30))
 	if w.ThisWeek.Coverage != 1 || w.LastWeek.Coverage != 1 || w.Partial {
 		t.Errorf("week = %+v", w)
 	}

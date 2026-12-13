@@ -571,7 +571,7 @@ func (a *App) cachedOrDetectCapabilities(ctx context.Context) queries.Capabiliti
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), capabilitiesProbeTimeout)
 		defer cancel()
 		caps, complete := a.detectCapabilities(dctx, httpHeaders(dctx), token)
-		a.storeCapabilities(caps, complete && dctx.Err() == nil)
+		a.storeCapabilities(dctx, caps, complete)
 		return caps, nil
 	})
 	return v.(queries.Capabilities)

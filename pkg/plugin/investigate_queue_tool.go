@@ -189,7 +189,7 @@ func formatQueueList(rows []QueueRow, scope string, incomplete []string, start, 
 			fmt.Fprintf(&b, ", errors %.2f%%, p95 %s", r.ProcessErrorRate, fmtMs(r.ProcessP95Ms))
 		}
 		if br := r.Broker; br != nil {
-			fmt.Fprintf(&b, ", backlog %s, consumers %s", countText(br.Backlog), countText(br.Consumers))
+			fmt.Fprintf(&b, ", backlog %s, consumers %s", countText(br.Backlog), consumersText(br.Consumers, br.ConsumersUnknown))
 		}
 		fmt.Fprintf(&b, "; producers: %s; consumers: %s", servicesText(r.Producers), servicesText(r.Consumers))
 		if len(r.States) > 0 {
@@ -198,6 +198,20 @@ func formatQueueList(rows []QueueRow, scope string, incomplete []string, start, 
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// consumersText is a queue's consumer count for the model. Without a count from some broker
+// (QueueBroker.ConsumersUnknown) the sum is a floor, and with none at all it is unknown: never
+// "0", which reads as a queue nobody consumes. Pure.
+func consumersText(n float64, unknown bool) string {
+	switch {
+	case !unknown:
+		return countText(n)
+	case n > 0:
+		return "at least " + countText(n) + " (a broker reports no consumer count)"
+	default:
+		return "unknown"
+	}
 }
 
 // consumersDroppedAt is the start of the first bucket whose consumers are 0 after a bucket
@@ -271,8 +285,12 @@ func formatQueueDetail(d QueueDetailResponse, start, end time.Time) string {
 			if in.Vhost != "" && in.Vhost != "/" {
 				where += " vhost " + in.Vhost
 			}
-			fmt.Fprintf(&b, "Broker %s: ready %s, unacked %s, consumers %s (most in the window: %s)",
-				strings.TrimSpace(where), countText(in.Ready), countText(in.Unacked), countText(in.Consumers), countText(in.ConsumersSeen))
+			consumers := "unknown (the broker reports no consumer count for this queue)"
+			if !in.ConsumersUnknown {
+				consumers = fmt.Sprintf("%s (most in the window: %s)", countText(in.Consumers), countText(in.ConsumersSeen))
+			}
+			fmt.Fprintf(&b, "Broker %s: ready %s, unacked %s, consumers %s",
+				strings.TrimSpace(where), countText(in.Ready), countText(in.Unacked), consumers)
 			if in.OldestAgeSec != nil {
 				fmt.Fprintf(&b, ", oldest message waiting %s", fmtSec(*in.OldestAgeSec))
 			}

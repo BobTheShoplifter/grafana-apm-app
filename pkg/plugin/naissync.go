@@ -86,7 +86,8 @@ func (a *App) startNaisDeploySync(naisToken string) {
 		// Stagger the first sweep: a fleet-wide restart would otherwise fire
 		// every replica's sweep at the same tick.
 		lastPrune := time.Now().Add(-deployPruneEvery + rand.N(deployPruneJitter))
-		// syncedThrough is the newest deploy the passes have read: the next pass pages back to it.
+		// syncedThrough is the newest deploy the passes have synced everything up to: the next
+		// pass pages back to it.
 		var syncedThrough time.Time
 		for {
 			select {
@@ -265,39 +266,60 @@ func (a *App) fetchNaisDeployPage(ctx context.Context, naisToken, query, cursor 
 // syncNaisDeployments mirrors the deploys since the previous pass: it pages back until it
 // reaches syncedThrough (the newest deploy the previous pass read), so a burst of more than a
 // page of deploys between two passes, or a pause, loses none (up to naisSyncMaxPages). The
-// first pass (zero syncedThrough) reads the newest page. through is the newest deploy read.
+// first pass (zero syncedThrough) reads the newest page. through is where the next pass pages
+// back to: the newest deploy read when the pass covered everything since syncedThrough, else
+// syncedThrough itself.
 func (a *App) syncNaisDeployments(ctx context.Context, naisToken string, syncedThrough time.Time) (through time.Time, err error) {
-	var deployments []naisDeployment
+	var (
+		deployments []naisDeployment
+		newest      time.Time
+		pageErr     error
+	)
 	cursor := ""
 	for range naisSyncMaxPages {
 		page, err := a.fetchNaisDeployments(ctx, naisToken, cursor)
 		if err != nil {
-			if len(deployments) == 0 {
-				return through, err
-			}
-			log.DefaultLogger.Warn("Deploy sync stopped paging", "error", err)
+			pageErr = err
 			break
 		}
 		deployments = append(deployments, page.deployments...)
-		if page.newest.After(through) {
-			through = page.newest
+		if page.newest.After(newest) {
+			newest = page.newest
 		}
 		if syncedThrough.IsZero() || page.next == "" || !page.oldest.After(syncedThrough) {
 			break
 		}
 		cursor = page.next
 	}
+	if pageErr != nil && len(deployments) == 0 {
+		return syncedThrough, pageErr
+	}
 	store := &annotationTriageStore{ // reuse the annotations HTTP plumbing
 		grafanaURL: a.grafanaURL,
 		token:      a.resolveServiceToken(ctx),
 		httpClient: a.healthClient,
 	}
+	failed := 0
 	for _, d := range deployments {
 		if err := a.syncOneDeployment(ctx, store, d); err != nil {
+			failed++
 			log.DefaultLogger.Warn("Deploy annotation sync failed", "deploy", d.ID, "error", err)
 		}
 	}
-	return through, nil
+	// A page that failed, or an annotation that was not written (an API error, or the pass's
+	// timeout running out partway), leaves deploys unsynced: keep the watermark so the next
+	// pass pages back over them again. The written ones are skipped there by their deploy-id.
+	switch {
+	case pageErr != nil:
+		return syncedThrough, fmt.Errorf("paging stopped early: %w", pageErr)
+	case failed > 0:
+		return syncedThrough, fmt.Errorf("%d of %d deploy annotations not written", failed, len(deployments))
+	}
+	// Running out of pages before reaching syncedThrough still moves the watermark to the
+	// newest deploy: every pass pages back from the newest, so a pass can never read past the
+	// cap, and holding the watermark would only re-read the same pages each minute. The older
+	// deploys are given up, as naisSyncMaxPages says.
+	return newest, nil
 }
 
 func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStore, d naisDeployment) error {

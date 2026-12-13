@@ -65,6 +65,8 @@ var serviceGraphCandidates = []struct {
 type cachedCapabilities struct {
 	caps      queries.Capabilities
 	fetchedAt time.Time
+	// incomplete: a metrics-store probe failed, so caps may miss what is there.
+	incomplete bool
 }
 
 const (
@@ -75,20 +77,22 @@ const (
 	capabilitiesProbeTimeout = 30 * time.Second
 )
 
-// storeCapabilities keeps a detection's answer for the handlers to share. An answer with a
-// failed metrics-store probe is not kept: it would read "no span metrics" (or no duration
-// metric, no anchored ranges) on every page until the cache expired.
-func (a *App) storeCapabilities(caps queries.Capabilities, complete bool) {
-	if !complete {
+// storeCapabilities keeps a detection's answer for the handlers to share. A detection that ran
+// out of time or was cancelled (ctx done) is not kept: its probes were cut short, not answered.
+// An answer with a failed metrics-store probe may read "no span metrics" (or no duration metric,
+// no anchored ranges), so it is kept for the negative TTL only: retried soon, but a probe that
+// keeps failing does not put a full detection in front of every request.
+func (a *App) storeCapabilities(ctx context.Context, caps queries.Capabilities, complete bool) {
+	if ctx.Err() != nil {
 		return
 	}
 	a.capMu.Lock()
-	a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now()}
+	a.capCache = &cachedCapabilities{caps: caps, fetchedAt: time.Now(), incomplete: !complete}
 	a.capMu.Unlock()
 }
 
 // freshCapabilities returns the cached capabilities if they are still within
-// TTL. Uses a short TTL for negative results so detection retries sooner.
+// TTL. Uses a short TTL for negative or incomplete results so detection retries sooner.
 func (a *App) freshCapabilities() (queries.Capabilities, bool) {
 	a.capMu.RLock()
 	cached := a.capCache
@@ -98,7 +102,7 @@ func (a *App) freshCapabilities() (queries.Capabilities, bool) {
 		return queries.Capabilities{}, false
 	}
 	ttl := capabilitiesCacheTTL
-	if !cached.caps.SpanMetrics.Detected {
+	if !cached.caps.SpanMetrics.Detected || cached.incomplete {
 		ttl = capabilitiesNegativeTTL
 	}
 	if time.Since(cached.fetchedAt) < ttl {
@@ -135,7 +139,7 @@ func (a *App) handleCapabilities(w http.ResponseWriter, req *http.Request) {
 		detachedCtx = withAuthContext(detachedCtx, authClient)
 
 		caps, complete := a.detectCapabilities(detachedCtx, req.Header, resolvedToken)
-		a.storeCapabilities(caps, complete && detachedCtx.Err() == nil)
+		a.storeCapabilities(detachedCtx, caps, complete)
 		return caps, nil
 	})
 
@@ -167,7 +171,7 @@ func (a *App) detectAnchored(ctx context.Context, callsMetric string) (bool, err
 
 // detectCapabilities probes what the datasources carry. complete is false when a probe of the
 // metrics store failed (an error, not an answer): the capabilities may then miss what is
-// there, and are not kept (storeCapabilities).
+// there, and are kept for the negative TTL only (storeCapabilities).
 func (a *App) detectCapabilities(ctx context.Context, headers http.Header, serviceToken string) (caps queries.Capabilities, complete bool) {
 	logger := log.DefaultLogger.With("handler", "capabilities")
 
