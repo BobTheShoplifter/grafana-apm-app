@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.43.0
+
+A release of bug fixes from a full review of the app: about a hundred of them, each with a
+regression test.
+
+### Bug Fixes
+
+* **cache:** shared work (the response cache, the capability probe, span-metric and change
+  memos) no longer runs on the request that started it. A reload while it ran cancelled it for
+  everyone and cached the failure: "span metrics not detected" for 30 s, or the trace breakdown
+  saying Tempo was down for 5 min. Answers whose upstream queries failed are no longer cached as
+  healthy numbers (a 429 on the error query read as 0% errors). Endpoints, dependencies, connected
+  services, issues and the trace breakdown now say which part is missing.
+* **api:** error rates divide by the unrounded request rate. At 0.0016 req/s with every request
+  failing they read 80%, and below 0.0005 req/s 0%.
+* **api:** a multi-environment URL (`?environment=a,b`) matches both environments instead of
+  nothing, on endpoints, GraphQL, runtime, health, operations and custom metrics.
+* **operations:** the operations table reads the selected window and environment (it always read
+  the last 5 minutes before the window's end, in every environment).
+* **service map:** an edge sums its rate across connection types (A→B over HTTP and a queue
+  showed only the queue's rate). The namespace map shows services seen anywhere in the window.
+* **runtime:** JVM heap sums the memory pools before averaging across pods (it read about a
+  third of the real value). Runtime and custom metrics are discovered over the window, so a
+  service scaled to 0 still shows them.
+* **traces:** the trace breakdown is scoped to the service's namespace. TraceQL rates over a 30-day
+  window divide by the 7 days Tempo answered (they read about 4.3× low). Trace-backed sections say
+  when they cover every environment.
+* **health:** service-graph p95 is read in seconds.
+* **services:** each sparkline point covers its whole step.
+* **graphql:** the right sum metric for operations named `count…`, and detection on the `_`
+  namespace.
+* **jobs:** a job whose retry is still running is no longer reported as failed.
+* **tempo:** an answer over the 32 MB cap fails at once instead of holding a slot until the
+  timeout.
+* **nais:** the deploy poller stops with the plugin instance, and pages back to the previous pass
+  instead of reading only the newest 50 deploys.
+
+* **alerts:** the error-rate and SLO-burn templates return 0 for a healthy service instead of
+  NoData, and the error-rate, exception-spike, web-vitals and SLO-burn templates set NoData to OK.
+* **errors:** Go stacks keep their in-app frames: `internal/` matched as a library path, so every
+  frame of a Go service under `internal/` was dropped and unrelated errors merged. `-trimpath` Go
+  library frames count as library, and `Promise.all (index N)` frames no longer split one throw
+  site into a group per index. The email mask is bounded. Fingerprints of these stacks change once.
+* **errors:** a resolved group reads Regressed only on an error after the resolve, not on the
+  bucket it was resolved in. "N errors in M groups" counts every group. "or earlier" shows again
+  for groups older than the lookback. A deploy the cached timeline doesn't know yet is dated by
+  its own errors.
+* **what changed:** keeps changes in the window's last partial step (the last 10 minutes of a 24 h
+  window were dropped), and a sibling workload's pods (`api-redis-0`, `api-migrate`) no longer
+  count as the service's. Change memos are kept per org.
+* **issues:** a page facet with `?`, `=`, `&` or `+` filters the list instead of being dropped.
+  Browser issue counts cover the whole window, not the newest 100 log lines. A failed server-log
+  query is flagged instead of silently dropping its issues. Only one exception drawer opens, its
+  links use the page's time range, and a browser-sent page URL is a link only when it is http(s).
+* **report:** the weekly report never shows the previous selection's report (or its Markdown) as
+  the current one after a failed load. New error types include the period's last hour.
+  Improvement chips read as improvements, and there is no red "0 regressed" badge when only new
+  error types were found.
+
+* **databases:** the SQL normaliser strips MySQL backslash-escaped, double-quoted and cut-off
+  literals (they leaked into the statement list). Statements, a statement and tables are read
+  from the page's environment. MySQL throughput divides by the seconds the window query counts
+  (+25% on 5 minutes). A CNPG pod restart no longer marks the cluster ambiguous, a Redis failover
+  keeps its step's throughput, and server ids no longer change with the window. A statement shared
+  by tied servers sums their numbers. A service's calls are tied per environment.
+* **dependencies:** the detail reads the selected window, and its header p95 covers all callers.
+  Opening a dependency with an environment selected keeps the time range, and the environment
+  picker stays when an environment is empty.
+* **security:** an image's CVEs are counted once when Trivy reports it under two tags. OS-package
+  CVEs are no longer marked "not loaded".
+* **queues:** a fanout exchange's publish rate is no longer divided by its bound queues, a quiet
+  queue tied to a producer gets a rate, and a queue without a consumers gauge shows `?` instead of
+  a red 0.
+* **source code:** a lookup miss is kept for the window searched only.
+* **investigate:** the report renders no remote images or other remote content (a prompt injection
+  in logs or spans could have exfiltrated what the model read). Investigate and "Explain this" are
+  shown only to editors, as the backend requires. A range over 7 days uses its last 7 days. A
+  stream cut off before it finished shows as failed. The model's service, namespace and
+  environment are quoted in PromQL.
+
+* **config:** saving the config page keeps the jsonData keys it has no field for
+  (`queueBrokerSelectors`, `clusterSelectors`), and the Loki service label override is kept.
+* **ui:** a failed `/capabilities` call is retried instead of leaving every service page on
+  "Loading metrics…". After a page crashes, other pages no longer show its error. The settings
+  fetch and config links honour Grafana's sub-path. A favourite toggled just before leaving the
+  app is saved. Duration labels no longer read "3h 60m".
+* **pages:** the status board's environment filter no longer shows fake NO DATA cards, while the
+  ops board keeps a watched service that stops sending as a NO DATA card (and shows services of
+  entries saved without an environment). Previous-period deltas compare only against the current
+  range's previous period, "was N" counts the services shown, charts follow a refresh, Explore
+  links open on the page's time range, and a namespace with `%` in its name no longer crashes.
+* **service tabs:** the deploy flame-graph diff sends before+after as each frame's value, so
+  functions new in the deploy get their width and the colours are right. Web Vitals and the Logs
+  tab's pod list follow the time picker. Long replays load in pages instead of stopping at 1000
+  events. Only span-name and route breakdown rows seed a span search. A stale search or page in
+  the URL no longer hides endpoint rows. The firing-alert drawer opens the rule of the row clicked.
+
 ## 0.42.1
 
 ### Bug Fixes
