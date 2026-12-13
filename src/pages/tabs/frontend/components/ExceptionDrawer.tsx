@@ -162,7 +162,9 @@ export function ExceptionDrawer({
   const fl = otel.faroLoki;
   const clusterLabel = labelOverrides.deploymentEnvLabel || otel.labels.deploymentEnv;
   const clusterStream = environment ? `, ${clusterLabel}="${sanitizeLabelValue(environment)}"` : '';
-  const { fromMs, toMs } = useTimeRange();
+  const { from, to, fromMs, toMs } = useTimeRange();
+  // The links out keep the page's window (as picked: a relative one stays relative).
+  const windowParams = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
 
   // The two data paths (browser hash→Loki, server occurrences endpoint) are
   // abstracted behind this one hook; both resolve to occurrences + stats (#84).
@@ -431,20 +433,20 @@ export function ExceptionDrawer({
   // Logs search takes one term — use the session when known, else the first
   // member hash (merged groups: searching a single member is still useful).
   const logsUrl = exception?.sessionId
-    ? `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&logSearch=${encodeURIComponent(exception.sessionId)}`
-    : `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`;
+    ? `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&logSearch=${encodeURIComponent(exception.sessionId)}`
+    : `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`;
 
   // Server issues have no session or Alloy hash: deep-link the raw backend logs
   // by the error message (kind="" streams, no Faro), and — where Tempo ≥ 2.6 is
   // available — the traces carrying this exception type (#84).
   const serverLogSearch = (exception?.value ?? title ?? '').slice(0, 60);
-  const serverLogsUrl = `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&logSearch=${encodeURIComponent(serverLogSearch)}`;
+  const serverLogsUrl = `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&logSearch=${encodeURIComponent(serverLogSearch)}`;
   const serverTracesUrl =
     isServer && ds.tracesUid
       ? buildExceptionTracesExploreUrl(ds.tracesUid, service, {
           exceptionType: exception?.type || undefined,
-          from: 'now-6h',
-          to: 'now',
+          from,
+          to,
         })
       : undefined;
   // The *exact* trace this occurrence correlates to (#84 follow-up): the thin log
@@ -895,7 +897,7 @@ export function ExceptionDrawer({
                     </>
                   )}
                   <a
-                    href={`${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`}
+                    href={`${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={styles.footerLink}

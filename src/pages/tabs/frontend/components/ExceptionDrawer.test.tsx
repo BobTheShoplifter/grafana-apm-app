@@ -600,3 +600,60 @@ describe('browser occurrence counts past the newest lines', () => {
     expect(mockFetch.mock.calls.some(([opts]: [any]) => opts.url.endsWith('/loki/api/v1/query'))).toBe(false);
   });
 });
+
+describe('links out keep the page window', () => {
+  it('opens the logs over the picked range, not the last 6h', async () => {
+    render(
+      <MemoryRouter initialEntries={['/?issueId=v1:abc123&from=now-7d&to=now-1d']}>
+        <ExceptionDrawer
+          hashes={['abc123']}
+          service="my-app"
+          namespace="ns"
+          logsUid="loki-uid"
+          selectedSessionId="sess-1"
+          onSessionChange={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </MemoryRouter>
+    );
+    await screen.findByText(/boom/);
+
+    const hrefs = screen
+      .getAllByRole('link')
+      .map((a) => a.getAttribute('href') ?? '')
+      .filter((href) => href.includes('tab=logs'));
+    expect(hrefs.length).toBeGreaterThan(0);
+    for (const href of hrefs) {
+      const params = new URLSearchParams(href.split('?')[1]);
+      expect(params.get('from')).toBe('now-7d');
+      expect(params.get('to')).toBe('now-1d');
+    }
+  });
+
+  it('opens the logs and traces of a server issue over the picked range', async () => {
+    getIssueOccurrences.mockResolvedValue({
+      fingerprint: 'v1:server1',
+      shape: 'otlp',
+      occurrences: [{ timeMs: 1751536800000, pod: 'app-abc', type: 'IOException', message: 'disk full' }],
+      stats: { total: 1, pods: 1, versions: [] },
+    });
+    render(
+      <MemoryRouter initialEntries={['/?issueId=v1:server1&from=now-7d&to=now-1d']}>
+        <ExceptionDrawer
+          hashes={[]}
+          source="server"
+          service="my-app"
+          namespace="ns"
+          logsUid="loki-uid"
+          selectedSessionId=""
+          onSessionChange={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </MemoryRouter>
+    );
+    const logs = await screen.findByRole('link', { name: /View Raw Loki Log/ });
+    expect(new URLSearchParams(logs.getAttribute('href')!.split('?')[1]).get('from')).toBe('now-7d');
+    const traces = screen.getByRole('link', { name: /View traces with this exception/ });
+    expect(decodeURIComponent(traces.getAttribute('href')!)).toContain('"from":"now-7d","to":"now-1d"');
+  });
+});
