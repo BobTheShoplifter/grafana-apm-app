@@ -839,6 +839,18 @@ func TestQueueWithoutConsumersGauge(t *testing.T) {
 	if got := queueStates(row); len(got) != 0 {
 		t.Errorf("no consumers gauge, yet states %+v", got)
 	}
+	// The Investigate model is told the count is unknown, never "consumers 0".
+	start, end := time.Unix(1_765_000_000, 0), time.Unix(1_765_003_600, 0)
+	detail := formatQueueDetail(QueueDetailResponse{Found: true, Queue: row, Traces: QueueTraceSample{Mode: "unavailable", Note: "no traces"}}, start, end)
+	list := formatQueueList([]QueueRow{row}, "", nil, start, end)
+	for text, want := range map[string]string{detail: "Broker eu/main: ready 40, unacked 0, consumers unknown", list: "backlog 40, consumers unknown"} {
+		if !strings.Contains(text, want) || strings.Contains(text, "consumers 0") {
+			t.Errorf("text lacks %q or says 0 consumers:\n%s", want, text)
+		}
+	}
+	if got := consumersText(3, true); got != "at least 3 (a broker reports no consumer count)" {
+		t.Errorf("a count missing from one broker: %q", got)
+	}
 	// With the gauge reporting 0, the queue has no consumer.
 	in.consumers = f(0)
 	in.consumersSeries = []*float64{f(2), f(0)}
