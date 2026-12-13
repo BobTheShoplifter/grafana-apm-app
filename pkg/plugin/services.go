@@ -88,7 +88,9 @@ func (a *App) fetchServiceSummaries(
 	durationBucket := caps.SpanMetrics.DurationMetric
 
 	rangeStr := computeRangeStr(from, to)
-	sparklineRangeStr := "[5m]"
+	// Each sparkline point covers its whole step (at least 5 minutes): with a fixed [5m] a 7d
+	// board's points (one per ~3h) sampled 2.5% of the time.
+	sparklineRangeStr := "[" + promDuration(maxDuration(step, 5*time.Minute)) + "]"
 
 	// Build optional label filters for namespace/environment/services
 	extraFilters := ""

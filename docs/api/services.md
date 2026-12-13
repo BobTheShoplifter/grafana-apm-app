@@ -37,7 +37,7 @@ The service inventory with RED summaries and optional time series. Returns a
 | `environment` | `parseEnvironment` | Filter to environment(s). |
 | `services` | CSV of `ns/svc`, each half `MustSanitizeLabel` | Restrict to specific services. |
 | `from` / `to` | epoch seconds, standard defaults | Range. |
-| `step` | seconds, default 60, clamped up to keep ≤~50 points/series | Series resolution. |
+| `step` | seconds, default 60, clamped up to keep ≤~50 points/series | Series resolution; each point covers its step (at least 5 minutes). |
 | `withSeries` | `false` disables; anything else = true | Include `rateSeries`/`errorSeries`/`durationSeries`. |
 
 Cached 30 s. `503 metrics datasource not configured` when no metrics datasource

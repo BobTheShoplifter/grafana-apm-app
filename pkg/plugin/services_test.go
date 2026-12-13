@@ -58,7 +58,7 @@ func TestHandleServicesDiscoversActivityAcrossSelectedRange(t *testing.T) {
 			if strings.Contains(query, "[1h]") {
 				historicalRate = true
 			}
-			if strings.Contains(query, "[5m]") {
+			if strings.Contains(query, "[300s]") {
 				sparkline = true
 			}
 		}
@@ -146,5 +146,30 @@ func TestHandleServicesCacheKeyIncludesQueryWindow(t *testing.T) {
 	}
 	if got := request(base, base+1859).Header().Get("X-Cache"); got != "HIT" {
 		t.Fatal("repeated 31m request should hit the cache")
+	}
+}
+
+// Each sparkline point covers its step: with a fixed [5m] a 7d board (one point per ~3h)
+// sampled 2.5% of the time.
+func TestServiceSparklinesCoverTheirStep(t *testing.T) {
+	promSrv, captured := queryCapturingPromServer(t, nil)
+	defer promSrv.Close()
+	app := newTestApp(t, promSrv.URL, defaultCaps())
+	now := time.Now()
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf(
+		"/services?from=%d&to=%d", now.Add(-7*24*time.Hour).Unix(), now.Unix(),
+	), nil)
+	app.handleServices(httptest.NewRecorder(), req)
+	step := (7 * 24 * time.Hour / 50).Round(time.Second)
+	want := fmt.Sprintf("[%ds]", int(step.Seconds()))
+	found := false
+	for _, q := range *captured {
+		if strings.Contains(q, "[5m]") {
+			t.Errorf("a sparkline reads 5 minutes per %v step: %s", step, q)
+		}
+		found = found || strings.Contains(q, want)
+	}
+	if !found {
+		t.Errorf("no sparkline over its %s step: %v", want, *captured)
 	}
 }
