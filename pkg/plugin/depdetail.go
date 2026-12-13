@@ -386,13 +386,16 @@ func (a *App) queryDependencyOperations(
 		return o
 	}
 
+	// The error rate divides by the unrounded rate (see queryEndpointCategory).
+	rawRate := make(map[*queries.DependencyOperation]float64)
 	for _, r := range resultMap["rate"] {
 		o := getOrCreate(r)
-		o.Rate = roundTo(r.Value.Float(), 3)
+		rawRate[o] = r.Value.Float()
+		o.Rate = roundTo(rawRate[o], 3)
 	}
 	for _, r := range resultMap["error"] {
 		o := getOrCreate(r)
-		o.ErrorRate = calculateErrorRate(r.Value.Float(), o.Rate)
+		o.ErrorRate = calculateErrorRate(r.Value.Float(), rawRate[o])
 	}
 	for _, r := range resultMap["p95"] {
 		o := getOrCreate(r)

@@ -105,3 +105,14 @@ func TestTraceBreakdownFallbackErrorRateUsesTheUnroundedRate(t *testing.T) {
 		}
 	}
 }
+
+func TestDependencyOperationErrorRateUsesTheUnroundedRate(t *testing.T) {
+	for _, rate := range lowRates {
+		srv := allFailingPromServer(t, rate, map[string]string{"span_name": "SELECT orders", "service_name": "checkout"})
+		app := newTestApp(t, srv.URL, defaultCaps())
+		ops := app.queryDependencyOperations(context.Background(), defaultCaps(), "[1h]", time.Now(), "orders-db", "")
+		if len(ops) != 1 || ops[0].ErrorRate != 100 {
+			t.Errorf("rate %s, every request failing: ops = %+v, want errorRate 100", rate, ops)
+		}
+	}
+}
