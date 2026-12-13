@@ -19,10 +19,17 @@ export function useCapabilities(): { caps: Capabilities | null; loading: boolean
     }
 
     if (!fetchPromise) {
-      fetchPromise = getCapabilities().then((result) => {
-        cachedCapabilities = result;
-        return result;
-      });
+      fetchPromise = getCapabilities().then(
+        (result) => {
+          cachedCapabilities = result;
+          return result;
+        },
+        (err) => {
+          // Forget a failure, so the next page that mounts asks again instead of reusing it.
+          fetchPromise = null;
+          throw err;
+        }
+      );
     }
 
     fetchPromise
