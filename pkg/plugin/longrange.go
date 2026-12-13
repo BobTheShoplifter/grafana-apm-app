@@ -1271,7 +1271,13 @@ func (a *App) spanMetricVersions(calls, latency []smSeries, plan smPlan, unit st
 		}
 		hists[name].add(s.labels[l.Le], v)
 	}
-	secs := float64(plan.to.UnixMilli()-coverage) / 1000
+	// The rate is over the part of the window the version label covers: all of it, unless the
+	// label started mid-window (partial). The first request is not where that part starts: a
+	// service quiet until the last hour of a day did not serve 24 times its rate.
+	secs := plan.coveredSeconds()
+	if partial {
+		secs = float64(plan.to.UnixMilli()-coverage) / 1000
+	}
 	if secs <= 0 {
 		secs = 1
 	}
