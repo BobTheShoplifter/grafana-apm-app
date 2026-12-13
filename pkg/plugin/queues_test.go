@@ -445,7 +445,7 @@ func TestQueuePairsAndPatches(t *testing.T) { //nolint:gocyclo // one scenario, 
 	for _, p := range pairs {
 		mixed = append(mixed, p)
 		o := other
-		o.consSpanID = "o" + p.consSpanID
+		o.traceID, o.consSpanID = "o"+p.traceID, "o"+p.consSpanID
 		mixed = append(mixed, o)
 	}
 	for _, p := range queueLinkPatches(as.rows, mixed) {
@@ -457,6 +457,69 @@ func TestQueuePairsAndPatches(t *testing.T) { //nolint:gocyclo // one scenario, 
 		if p.Kind == queueKindExchange && len(p.RoutesTo) != 2 {
 			t.Errorf("exchange routes = %v", p.RoutesTo)
 		}
+	}
+}
+
+// A fanout (or topic) exchange delivers every message to each bound queue: each producer span
+// has a consumer child in both queues, and each queue gets the producer's whole rate.
+func TestQueueLinkPatchesFanout(t *testing.T) {
+	ex := queueKey{system: systemRabbitMQ, name: "events", kind: queueKindExchange}
+	rows := []QueueRow{
+		{System: systemRabbitMQ, Name: "events", Kind: queueKindExchange, Published: 6000, PublishRate: 10,
+			Producers: []QueueService{{Service: "pub", Operation: "events publish", Rate: 10, Count: 6000}}},
+		{System: systemRabbitMQ, Name: "q1", Kind: queueKindQueue, Processed: 6000},
+		{System: systemRabbitMQ, Name: "q2", Kind: queueKindQueue, Processed: 6000},
+	}
+	var pairs []queuePair
+	for i := 0; i < 40; i++ {
+		tid := fmt.Sprintf("t%d", i)
+		for _, q := range []string{"q1", "q2"} {
+			pairs = append(pairs, queuePair{traceID: tid, prodSpanID: "p" + tid, consSpanID: tid + q, prodSvc: "pub", prodOp: "events publish",
+				exchange: ex, consSvc: "c-" + q, consOp: q + " process", queue: queueKey{system: systemRabbitMQ, name: q, kind: queueKindQueue}, sliced: true})
+		}
+	}
+	n := 0
+	for _, p := range queueLinkPatches(rows, pairs) {
+		if p.Kind != queueKindQueue {
+			continue
+		}
+		n++
+		if p.PublishRate == nil || !qNear(*p.PublishRate, 10) || p.PublishEstimated || p.Producers[0].Share != 1 {
+			t.Errorf("%s: %+v (rate %v)", p.Name, p, p.PublishRate)
+		}
+	}
+	if n != 2 {
+		t.Errorf("queue patches: %d", n)
+	}
+}
+
+// A quiet queue met only by its own search: the sliced sample of the producer's messages has
+// none of it, and its publish rate comes from what its consumers processed, not 0.
+func TestQueueLinkPatchesQuietQueue(t *testing.T) {
+	ex := queueKey{system: systemRabbitMQ, name: "events", kind: queueKindExchange}
+	rows := []QueueRow{
+		{System: systemRabbitMQ, Name: "events", Kind: queueKindExchange, Published: 6000, PublishRate: 10,
+			Producers: []QueueService{{Service: "pub", Operation: "events publish", Rate: 10, Count: 6000}}},
+		{System: systemRabbitMQ, Name: "a", Kind: queueKindQueue, Processed: 5950},
+		{System: systemRabbitMQ, Name: "b", Kind: queueKindQueue, Processed: 50},
+	}
+	var pairs []queuePair
+	add := func(q string, n int, sliced bool) {
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("%s%d", q, i)
+			pairs = append(pairs, queuePair{traceID: id, prodSpanID: "p" + id, consSpanID: id, prodSvc: "pub", prodOp: "events publish", exchange: ex,
+				consSvc: "c-" + q, consOp: q + " process", queue: queueKey{system: systemRabbitMQ, name: q, kind: queueKindQueue}, sliced: sliced})
+		}
+	}
+	add("a", 40, true)
+	add("b", 3, false)
+	got := applyQueueLinks(rows, queueLinkPatches(rows, pairs))
+	b := rowByName(t, got, "b", queueKindQueue)
+	if !qNear(b.PublishRate, 50.0/600) || !b.PublishEstimated || len(b.Producers) != 1 || b.Producers[0].Service != "pub" {
+		t.Errorf("quiet queue: rate %v, estimated %v, producers %+v", b.PublishRate, b.PublishEstimated, b.Producers)
+	}
+	if a := rowByName(t, got, "a", queueKindQueue); !qNear(a.PublishRate, 10) {
+		t.Errorf("busy queue: rate %v", a.PublishRate)
 	}
 }
 

@@ -68,10 +68,13 @@ func consumerNamesSelector(names []string) string {
 	return strings.Join(parts, " || ")
 }
 
-// queuePair is one message: its producer span and the consumer span that processed it.
+// queuePair is one delivery: its producer span and the consumer span that processed it. A
+// message routed to several queues (a fanout or topic exchange) is one producer span with a
+// consumer child in each.
 type queuePair struct {
 	traceID    string
 	consSpanID string
+	prodSpanID string
 	atMs       int64
 	delayMs    float64
 	// The producer's service, namespace and span name, and the destination it named.
@@ -124,7 +127,7 @@ func queuePairs(traces []tempoTrace) []queuePair {
 				pSystem = system
 			}
 			out = append(out, queuePair{
-				traceID: tr.TraceID, consSpanID: c.SpanID,
+				traceID: tr.TraceID, consSpanID: c.SpanID, prodSpanID: p.SpanID,
 				atMs:    int64(p.StartMs),
 				delayMs: math.Max(0, c.StartMs-p.StartMs),
 				prodSvc: spanAttr(p, "service.name"), prodNs: spanAttr(p, "service.namespace"), prodOp: p.Name,
@@ -325,7 +328,9 @@ type QueueLinksResponse struct {
 
 func (r QueueLinksResponse) uncacheable() bool { return r.Mode != "traces" }
 
-// queueLinkPatches works out what the pairs add to the rows. Pure.
+// queueLinkPatches works out what the pairs add to the rows. A producer's share of a queue is
+// the part of its messages (producer spans) that reached the queue: a message a fanout or
+// topic exchange routes to several queues counts whole in each. Pure.
 func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
 	byKey := map[string]QueueRow{}
 	for _, r := range rows {
@@ -334,8 +339,9 @@ func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
 	type prodAgg struct {
 		svc, ns, op string
 		exchange    queueKey
-		count       int
-		sliced      int
+		// msgs are the producer's messages that reached the queue; sliced those of them from the
+		// sliced searches.
+		msgs, sliced map[string]bool
 	}
 	type queueAgg struct {
 		delays []float64
@@ -343,9 +349,15 @@ func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
 		keys   map[string]int
 	}
 	queues := map[string]*queueAgg{}
-	// A producer's pairs, from the sliced searches when it has any there (the unbiased sample),
-	// else from every search.
-	prodTotal, prodSliced := map[string]int{}, map[string]int{}
+	// A producer's messages, from the sliced searches when it has any there (the unbiased
+	// sample), else from every search.
+	prodTotal, prodSliced := map[string]map[string]bool{}, map[string]map[string]bool{}
+	mark := func(m map[string]map[string]bool, k, msg string) {
+		if m[k] == nil {
+			m[k] = map[string]bool{}
+		}
+		m[k][msg] = true
+	}
 	routes := map[string]map[string]bool{}
 	reached := map[string]bool{}
 	for _, p := range pairs {
@@ -359,15 +371,16 @@ func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
 		pk := serviceKey(p.prodSvc, p.prodNs, p.prodOp)
 		pa, ok := q.prods[pk]
 		if !ok {
-			pa = &prodAgg{svc: p.prodSvc, ns: p.prodNs, op: p.prodOp, exchange: p.exchange}
+			pa = &prodAgg{svc: p.prodSvc, ns: p.prodNs, op: p.prodOp, exchange: p.exchange, msgs: map[string]bool{}, sliced: map[string]bool{}}
 			q.prods[pk] = pa
 		}
-		pa.count++
+		msg := p.traceID + "/" + trimSpanID(p.prodSpanID)
+		pa.msgs[msg] = true
 		if p.sliced {
-			pa.sliced++
-			prodSliced[pk]++
+			pa.sliced[msg] = true
+			mark(prodSliced, pk, msg)
 		}
-		prodTotal[pk]++
+		mark(prodTotal, pk, msg)
 		reached[pk] = true
 		if p.routingKey != "" {
 			q.keys[p.routingKey]++
@@ -402,22 +415,34 @@ func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
 			changed = true
 			if r.Published <= 0 && len(q.prods) > 0 {
 				var rate float64
+				queueMsgs := 0
+				for _, pa := range q.prods {
+					queueMsgs += len(pa.msgs)
+				}
 				prods := make([]QueueService, 0, len(q.prods))
 				for pk, pa := range q.prods {
-					share := float64(pa.count) / float64(prodTotal[pk])
-					if prodSliced[pk] > 0 {
-						share = float64(pa.sliced) / float64(prodSliced[pk])
+					share := float64(len(pa.msgs)) / float64(len(prodTotal[pk]))
+					if n := len(prodSliced[pk]); n > 0 {
+						share = float64(len(pa.sliced)) / float64(n)
 					}
 					s, known := producerRate(pa.exchange, pk)
 					if !known {
 						s = QueueService{Service: pa.svc, Namespace: pa.ns, Operation: pa.op}
 					}
+					// A quiet queue met only by its own search: the sliced sample of the producer's
+					// messages has none of it, which says its share is small, not 0. Its consumers'
+					// exact count says how small: the queue's processed messages, this producer's
+					// part of them by the pairs.
+					quiet := len(pa.sliced) == 0 && len(prodSliced[pk]) > 0
+					if quiet && r.Processed > 0 && s.Count > 0 {
+						share = math.Min(1, r.Processed*float64(len(pa.msgs))/float64(queueMsgs)/s.Count)
+					}
 					s.Via = pa.exchange.name
-					s.Share = roundTo(share, 4)
+					s.Share = roundTo(share, 6)
 					s.Rate *= share
 					s.Count *= share
 					s.Errors *= share
-					if share < 0.999 {
+					if share < 0.999 || quiet {
 						patch.PublishEstimated = true
 					}
 					rate += s.Rate

@@ -2121,7 +2121,9 @@ paths:
       summary: >
         What sampled traces add to the queue list: producer/consumer span pairs (a consumer span
         that is the child of a producer span) give each queue its time in queue, a RabbitMQ
-        queue its producers (exact rate times the sampled share of their messages), and fold an
+        queue its producers (exact rate times the sampled share of their messages that reached
+        it: a message a fanout or topic exchange routes to several queues counts in each; a quiet
+        queue the sample missed takes its consumers' processed count instead), and fold an
         exchange whose every producer was seen reaching a queue. Covers the last 24 hours of a
         longer window.
       parameters:
