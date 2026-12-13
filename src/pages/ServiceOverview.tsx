@@ -527,6 +527,7 @@ function ServiceOverviewInner({ namespace, service }: { namespace: string; servi
                   tracesUid={ds.tracesUid}
                   from={from}
                   to={to}
+                  environment={envFilter || undefined}
                   initialSpan={traceSpan}
                   initialStatus={traceStatus}
                   initialSpanKind={traceSpanKind}

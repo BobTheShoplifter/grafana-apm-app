@@ -10,6 +10,11 @@ interface PluginDatasources {
   isEnvSpecific: boolean;
   /** Whether the Loki UID specifically came from a per-environment override */
   isLogsEnvSpecific: boolean;
+  /**
+   * Whether the Tempo UID came from an override no other environment shares. TraceQL queries
+   * carry no environment filter, so only then are the traces this environment's alone.
+   */
+  isTracesEnvSpecific: boolean;
 }
 
 function resolveUid(ds: EnvAwareDs | undefined, env: string | undefined, fallback: string): string {
@@ -29,13 +34,13 @@ function resolveUid(ds: EnvAwareDs | undefined, env: string | undefined, fallbac
  * because "an override exists" caused dev/prod to silently return identical
  * results whenever their overrides pointed at the same Loki instance.
  */
-function isEnvIsolated(ds: EnvAwareDs | undefined, env: string): boolean {
+function isEnvIsolated(ds: EnvAwareDs | undefined, env: string, fallback: string): boolean {
   const uid = ds?.byEnvironment?.[env]?.uid;
   if (!uid) {
     return false;
   }
-  // Shared with an unconfigured environment (which falls back to ds.uid or 'loki')?
-  if (resolveUid(ds, undefined, 'loki') === uid) {
+  // Shared with an unconfigured environment (which falls back to ds.uid or `fallback`)?
+  if (resolveUid(ds, undefined, fallback) === uid) {
     return false;
   }
   // Shared with another explicitly configured environment?
@@ -103,7 +108,8 @@ function getPluginDatasources(env?: string): PluginDatasources {
   // Only true when the override genuinely isolates this environment's logs
   // from every other environment (see isEnvIsolated) — otherwise queries
   // still need a cluster/env label filter to distinguish them.
-  const isLogsEnvSpecific = !!env && isEnvIsolated(logsDs, env);
+  const isLogsEnvSpecific = !!env && isEnvIsolated(logsDs, env, 'loki');
+  const isTracesEnvSpecific = !!env && isEnvIsolated(tracesDs, env, 'tempo');
 
   return {
     metricsUid,
@@ -111,6 +117,7 @@ function getPluginDatasources(env?: string): PluginDatasources {
     logsUid,
     isEnvSpecific,
     isLogsEnvSpecific,
+    isTracesEnvSpecific,
   };
 }
 

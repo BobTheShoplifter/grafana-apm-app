@@ -21,6 +21,7 @@ import { NPlusOneChip } from './database/NPlusOneChip';
 import { DatabaseServersSection } from './database/DatabaseServersSection';
 import { useInView } from '../../utils/useInView';
 import { databaseServerHref } from '../databases/dbModel';
+import { TracesEnvNote } from './TracesEnvNote';
 
 interface DatabaseTabProps {
   service: string;
@@ -267,6 +268,9 @@ export function DatabaseTab({
             <scene.Component model={scene} key={sceneKey} />
           </div>
         )}
+
+        {/* The statements and repeats below are read from traces. */}
+        {traceSections && <TracesEnvNote environment={environment} />}
 
         {/* Then the problems: requests that repeat a statement. */}
         {traceSections && (
