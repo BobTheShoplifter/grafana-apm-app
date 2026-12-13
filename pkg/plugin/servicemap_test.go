@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +115,20 @@ func TestServiceGraphEdgeSumsItsConnectionTypes(t *testing.T) {
 		if e == nil || e.rate != 13 || e.connType != "" {
 			t.Errorf("%s: edge = %+v, want rate 13 over a plain connection", name, e)
 		}
+	}
+}
+
+// The namespace map is read over the edges' range: an instant lookup at `to` knew only the
+// services still sending then, so the edges of a service that stopped earlier in the window lost
+// their namespace.
+func TestServiceNamespaceMapCoversTheWindow(t *testing.T) {
+	srv, captured := queryCapturingPromServer(t, nil)
+	defer srv.Close()
+	app := newTestApp(t, srv.URL, defaultCaps())
+	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	to := time.Now()
+	app.buildServiceNamespaceMap(ctx, to.Add(-6*time.Hour), to, "")
+	if len(*captured) != 1 || !strings.Contains((*captured)[0], "last_over_time(") || !strings.Contains((*captured)[0], "[6h])") {
+		t.Errorf("namespace map query = %v, want a lookup over the 6h window", *captured)
 	}
 }

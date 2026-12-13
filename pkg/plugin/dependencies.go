@@ -108,7 +108,7 @@ func (a *App) queryNamespaceDependencies(
 	from, to time.Time,
 	namespace, filterEnv string,
 ) []NamespaceDependency {
-	nsMap := a.buildServiceNamespaceMap(ctx, to, filterEnv)
+	nsMap := a.buildServiceNamespaceMap(ctx, from, to, filterEnv)
 
 	// Collect services belonging to this namespace
 	nsServices := make(map[string]bool)

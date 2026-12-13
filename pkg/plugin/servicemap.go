@@ -127,7 +127,7 @@ func (a *App) handleClusteredServiceMap(w http.ResponseWriter, req *http.Request
 // fetches all service-graph edges once (unscoped) plus the service→namespace
 // map, then folds edges into namespace nodes + cross-namespace edges.
 func (a *App) queryClusteredServiceMap(ctx context.Context, from, to time.Time, filterEnv string) ServiceMapResponse {
-	nsMap := a.buildServiceNamespaceMap(ctx, to, filterEnv)
+	nsMap := a.buildServiceNamespaceMap(ctx, from, to, filterEnv)
 	edges := a.queryServiceGraphEdges(ctx, from, to, filterEnv, "")
 	return aggregateByNamespace(edges, nsMap)
 }
@@ -1521,7 +1521,7 @@ func (a *App) queryServiceMap( //nolint:gocyclo // complex due to filtering + no
 	// environments).
 	var edges map[sgEdgeKey]*sgEdgeData
 	if filterNamespace != "" && filterService == "" {
-		nsMap := a.buildServiceNamespaceMap(ctx, to, filterEnvironment)
+		nsMap := a.buildServiceNamespaceMap(ctx, from, to, filterEnvironment)
 		nsServices := make([]string, 0)
 		for svc, ns := range nsMap {
 			if ns == filterNamespace {
@@ -1791,14 +1791,17 @@ func labelFilterStr(filter string) string {
 
 // buildServiceNamespaceMap queries spanmetrics to build a service_name → service_namespace
 // mapping. Service graph metrics lack namespace labels, so this mapping is used
-// to filter edges by namespace. The query is cheap (group by, no rate computation)
-// and results are cached for the response cache TTL.
-func (a *App) buildServiceNamespaceMap(ctx context.Context, to time.Time, filterEnv string) map[string]string {
+// to filter edges by namespace. It covers the same range as the edges
+// (computeRangeStr): an instant lookup at `to` knew only the services still
+// sending then, and dropped the edges of the rest. The query is cheap (group
+// by, no rate computation) and results are cached for the response cache TTL.
+func (a *App) buildServiceNamespaceMap(ctx context.Context, from, to time.Time, filterEnv string) map[string]string {
 	logger := log.DefaultLogger.With("handler", "nsmap")
 
 	orgID := httpHeaders(ctx).Get("X-Grafana-Org-Id")
 	roundedTo := fmt.Sprintf("%d", to.Unix()/30*30)
-	ck := cacheKey("nsmap", orgID, roundedTo, filterEnv)
+	rangeStr := computeRangeStr(from, to)
+	ck := cacheKey("nsmap", orgID, roundedTo, rangeStr, filterEnv)
 	if cached, ok := a.respCache.get(ck); ok {
 		var nsMap map[string]string
 		if err := json.Unmarshal(cached, &nsMap); err == nil {
@@ -1811,9 +1814,9 @@ func (a *App) buildServiceNamespaceMap(ctx context.Context, to time.Time, filter
 	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, filterEnv); m != "" {
 		envFilter = ", " + m
 	}
-	query := fmt.Sprintf(`group by (%s, %s) (%s{%s!=""%s})`,
+	query := fmt.Sprintf(`group by (%s, %s) (last_over_time(%s{%s!=""%s}%s))`,
 		a.otelCfg.Labels.ServiceName, a.otelCfg.Labels.ServiceNamespace,
-		callsMetric, a.otelCfg.Labels.ServiceName, envFilter,
+		callsMetric, a.otelCfg.Labels.ServiceName, envFilter, rangeStr,
 	)
 
 	results, err := a.prom(ctx).InstantQuery(ctx, query, to)
