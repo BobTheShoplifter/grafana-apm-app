@@ -1062,19 +1062,13 @@ func labelsMatch(want, got map[string]string) bool {
 }
 
 // statementStats matches the service's MySQL statements to the tied servers' digests and reads
-// the matched digests' counters.
-func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient, tied []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, window string, at time.Time) ([]MySQLStatementStats, int, int, int, error) {
+// the matched digests' counters. A digest two tied servers both ran (a schema on a primary and
+// its replica, or on two shards) is one statement: its calls and counters are the servers' sum.
+func (a *App) statementStats(ctx context.Context, prom promQuerier, tied []*dbTarget, stmts []TopQuery, digests map[string][]mysqlDigest, window string, at time.Time) ([]MySQLStatementStats, int, int, int, error) {
 	if len(tied) == 0 || len(stmts) == 0 {
 		return []MySQLStatementStats{}, 0, 0, 0, nil
 	}
-	var all []mysqlDigest
-	owner := map[string]*dbTarget{}
-	for _, t := range tied {
-		for _, d := range digests[t.selector] {
-			all = append(all, d)
-			owner[d.schema+"\x00"+d.digest] = t
-		}
-	}
+	all, owners := tiedDigests(tied, digests)
 	texts := make([]string, len(stmts))
 	for i, s := range stmts {
 		texts[i] = s.Statement
@@ -1104,24 +1098,29 @@ func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient
 	if len(hits) == 0 {
 		return out, amb, un, limit, nil
 	}
-	// One query per server for the matched digests' counters.
+	// One query per server for the matched digests' counters, summed over the servers.
 	byOwner := map[*dbTarget][]string{}
+	var order []*dbTarget
 	for _, h := range hits {
-		t := owner[h.d.schema+"\x00"+h.d.digest]
-		if !containsString(byOwner[t], h.d.schema) {
-			byOwner[t] = append(byOwner[t], h.d.schema)
+		for _, t := range owners[h.d.schema+"\x00"+h.d.digest] {
+			if _, ok := byOwner[t]; !ok {
+				order = append(order, t)
+			}
+			if !containsString(byOwner[t], h.d.schema) {
+				byOwner[t] = append(byOwner[t], h.d.schema)
+			}
 		}
 	}
 	stats := map[string]digestStats{}
 	var firstErr error
-	for t, schemas := range byOwner {
-		res, err := prom.InstantQuery(ctx, digestDetailQuery(t.selector, schemas, window), at)
+	for _, t := range order {
+		res, err := prom.InstantQuery(ctx, digestDetailQuery(t.selector, byOwner[t], window), at)
 		if err != nil {
 			firstErr = err
 			continue
 		}
 		for k, v := range parseDigestDetails(res) {
-			stats[k] = v
+			stats[k] = stats[k].plus(v)
 		}
 	}
 	for _, h := range hits {
@@ -1132,6 +1131,32 @@ func (a *App) statementStats(ctx context.Context, prom *queries.PrometheusClient
 		out = append(out, mysqlStatementStats(h.stmt.Statement, h.stmt.DBSystem, h.d, s))
 	}
 	return out, amb, un, limit, firstErr
+}
+
+// tiedDigests are the tied servers' digests, one per schema and digest with the servers' calls
+// summed, and the servers that ran each. Pure.
+func tiedDigests(tied []*dbTarget, digests map[string][]mysqlDigest) ([]mysqlDigest, map[string][]*dbTarget) {
+	var all []mysqlDigest
+	at := map[string]int{}
+	owners := map[string][]*dbTarget{}
+	seen := map[string]bool{}
+	for _, t := range tied {
+		if seen[t.selector] {
+			continue
+		}
+		seen[t.selector] = true
+		for _, d := range digests[t.selector] {
+			k := d.schema + "\x00" + d.digest
+			if i, ok := at[k]; ok {
+				all[i].calls += d.calls
+			} else {
+				at[k] = len(all)
+				all = append(all, d)
+			}
+			owners[k] = append(owners[k], t)
+		}
+	}
+	return all, owners
 }
 
 var digestDetailMetrics = []struct{ key, metric string }{
@@ -1172,6 +1197,13 @@ func digestLegs(matchers, w string, anchored bool) []string {
 		legs = append(legs, tagSeries(fmt.Sprintf(`sum by (schema, digest) (%s) > 0`, windowFn("increase", m.metric, "{"+matchers+"}", w, anchored)), "stat", m.key))
 	}
 	return legs
+}
+
+// plus is two servers' numbers for one digest together.
+func (s digestStats) plus(o digestStats) digestStats {
+	return digestStats{calls: s.calls + o.calls, seconds: s.seconds + o.seconds, errors: s.errors + o.errors, examined: s.examined + o.examined,
+		sent: s.sent + o.sent, affected: s.affected + o.affected, noIndex: s.noIndex + o.noIndex, tmpDisk: s.tmpDisk + o.tmpDisk,
+		tmp: s.tmp + o.tmp, sortMerge: s.sortMerge + o.sortMerge, lock: s.lock + o.lock, cpu: s.cpu + o.cpu}
 }
 
 func parseDigestDetails(res []queries.PromResult) map[string]digestStats {
