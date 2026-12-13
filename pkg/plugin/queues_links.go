@@ -511,12 +511,13 @@ func linksResponse(data queueLinkData, rows []QueueRow) QueueLinksResponse {
 	if resp.Patches == nil {
 		resp.Patches = []QueueLinkPatch{}
 	}
-	if data.from.IsZero() {
+	switch {
+	case data.from.IsZero():
 		resp.Mode, resp.Note = "unavailable", "No traces are kept this far back."
 		resp.From, resp.To = 0, 0
-	} else if data.failed {
+	case data.failed:
 		resp.Mode, resp.Note = "unavailable", "Tempo did not answer the trace search"
-	} else if data.partial {
+	case data.partial:
 		resp.Partial, resp.Note = true, "Tempo did not answer part of the trace search: the sample is partial"
 	}
 	return resp

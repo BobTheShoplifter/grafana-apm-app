@@ -470,6 +470,30 @@ func (a *App) serverLogSelector(service, env string) string {
 	return sel + "}"
 }
 
+// failedIssueShapes logs the failed server-exception queries and names the log shapes whose
+// issues they leave out (IssuesResponse.Incomplete).
+func failedIssueShapes(logger log.Logger, semErr, jsonErr, plainErr, plainSampleErr error) []string {
+	var failed []string
+	if semErr != nil {
+		logger.Warn("Server exceptions semconv query failed", "error", semErr)
+		failed = append(failed, issueShapeOTLP)
+	}
+	if jsonErr != nil {
+		logger.Warn("Server exceptions json query failed", "error", jsonErr)
+		failed = append(failed, issueShapeJSON)
+	}
+	if plainErr != nil {
+		logger.Warn("Server exceptions plain-text query failed", "error", plainErr)
+	}
+	if plainSampleErr != nil {
+		logger.Warn("Server exceptions plain-text sample query failed", "error", plainSampleErr)
+	}
+	if plainErr != nil || plainSampleErr != nil {
+		failed = append(failed, issueShapePlain)
+	}
+	return failed
+}
+
 // queryServerExceptionGroups aggregates backend exceptions from the service's
 // own Loki log streams into fingerprint-keyed issue groups (#63 Phase 1).
 //
@@ -560,20 +584,7 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 	}()
 	wg.Wait()
 
-	if semErr != nil {
-		logger.Warn("Server exceptions semconv query failed", "error", semErr)
-		failed = append(failed, issueShapeOTLP)
-	}
-	if jsonErr != nil {
-		logger.Warn("Server exceptions json query failed", "error", jsonErr)
-		failed = append(failed, issueShapeJSON)
-	}
-	if plainErr != nil {
-		logger.Warn("Server exceptions plain-text query failed", "error", plainErr)
-	}
-	if plainErr != nil || plainSampleErr != nil {
-		failed = append(failed, issueShapePlain)
-	}
+	failed = failedIssueShapes(logger, semErr, jsonErr, plainErr, plainSampleErr)
 	if semErr != nil && jsonErr != nil && plainErr != nil {
 		return nil, false, failed
 	}
@@ -582,9 +593,6 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 	}
 	if jsonPodsErr != nil {
 		logger.Warn("Server exceptions json pods query failed", "error", jsonPodsErr)
-	}
-	if plainSampleErr != nil {
-		logger.Warn("Server exceptions plain-text sample query failed", "error", plainSampleErr)
 	}
 
 	groups := make(map[string]*Issue)

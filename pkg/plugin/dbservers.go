@@ -602,6 +602,18 @@ var (
 	reRedisCommand = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 )
 
+// addPGNow notes the instance a CloudNativePG pod reports on at the window's end, by target.
+func addPGNow(pgNow map[string]map[string][]string, m map[string]string) {
+	k, _, _, _, _, ok := pgTargetKey(m)
+	if !ok || m["pod"] == "" {
+		return
+	}
+	if pgNow[k] == nil {
+		pgNow[k] = map[string][]string{}
+	}
+	addDistinct(pgNow[k], m["pod"], m["instance"])
+}
+
 // parseExporterTargets groups the series into targets. MySQL and Redis targets are one per job
 // and instance (and topology); a CloudNativePG target is one cluster (its pods) in a namespace.
 // Pure, for tests.
@@ -630,12 +642,7 @@ func parseExporterTargets(res []queries.PromResult) []dbTarget {
 			current[strings.TrimSuffix(kind, nowSuffix)+"\x00"+m["job"]+"\x00"+m["instance"]+"\x00"+topoKey(m)] = true
 			continue
 		case "postgres" + nowSuffix:
-			if k, _, _, _, _, ok := pgTargetKey(m); ok && m["pod"] != "" {
-				if pgNow[k] == nil {
-					pgNow[k] = map[string][]string{}
-				}
-				addDistinct(pgNow[k], m["pod"], m["instance"])
-			}
+			addPGNow(pgNow, m)
 			continue
 		case "pg_info":
 			k := m["job"] + "\x00" + m["instance"] + "\x00" + topoKey(m)
