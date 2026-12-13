@@ -32,8 +32,12 @@ import (
 //	kube_job_status_active{job_name, ...}                  value = running pods (optional)
 //	kube_job_failed{job_name, condition="true", ...}       value = 1 when the Job failed (optional)
 //
-// Failed pods alone do not fail a Job: it retries them up to its backoff limit. With the two
-// optional families a Job with failed pods still retrying reads "running"; without them, failed.
+// Failed pods alone do not fail a Job: it retries them up to its backoff limit, and between two
+// tries (a backoff of 10 s up to 6 min) no pod is active. KSM adds kube_job_failed for a Job only
+// once the Job has a Failed condition, so where a cluster exports the family (some Job of the
+// cluster in the queried scope has the series), a Job with failed pods but no series of its own
+// and no completion is still retrying and reads "running". Without the family anywhere in the
+// cluster, a failed pod reads failed, as before.
 //
 // When none of these are present the endpoint returns {available:false} and the
 // UI degrades to an explanatory empty state (capability gating).
@@ -165,30 +169,30 @@ type jobRec struct {
 	reason       string
 	startMs      int64
 	completionMs int64
-	// hasFailedCondition: kube_job_failed{condition="true"} has a series for the job;
-	// failedCondition: the Job failed (its backoff limit or deadline was reached).
-	hasFailedCondition bool
-	failedCondition    bool
+	// failedCondition: kube_job_failed{condition="true"} is 1, the Job failed (its backoff
+	// limit or deadline was reached). conditionExported: the Job's cluster exports
+	// kube_job_failed (some Job of it in the queried scope has the series).
+	failedCondition   bool
+	conditionExported bool
 }
 
 // outcome classifies a job from its status counters. Success takes precedence
 // over failure: a job with failed pods that ultimately completed succeeded.
-// Failed pods do not fail a Job that still retries them: a running pod, or (when
-// the Job's Failed condition is known) the condition not set, reads running.
+// Failed pods do not fail a Job that still retries them: a running pod reads running, and
+// where the cluster exports kube_job_failed, so does a Job not completed without the Failed
+// condition (between two tries).
 func (r *jobRec) outcome() string {
 	switch {
 	case r.succeeded >= 1:
 		return "succeeded"
 	case r.active >= 1:
 		return "running"
-	case r.hasFailedCondition && r.failedCondition:
+	case r.failedCondition:
 		return "failed"
-	case r.hasFailedCondition:
-		if r.startMs > 0 && r.completionMs == 0 {
+	case r.failed >= 1:
+		if r.conditionExported && r.completionMs == 0 {
 			return "running"
 		}
-		return "unknown"
-	case r.failed >= 1:
 		return "failed"
 	case r.startMs > 0 && r.completionMs == 0:
 		return "running"
@@ -266,13 +270,17 @@ func aggregateJobs(resultMap map[string][]queries.PromResult) JobsResponse {
 			getJob(r).active = v
 		}
 	}
+	conditionClusters := map[string]bool{}
 	for _, r := range resultMap["jobFailedCondition"] {
 		jr := getJob(r)
-		jr.hasFailedCondition = true
 		jr.failedCondition = jr.failedCondition || r.Value.Float() >= 1
+		conditionClusters[jr.cluster] = true
 	}
 	for _, r := range resultMap["jobCompletion"] {
 		getJob(r).completionMs = int64(r.Value.Float()) * 1000
+	}
+	for _, jr := range jobs {
+		jr.conditionExported = conditionClusters[jr.cluster]
 	}
 
 	// 2. Build CronJob entries from kube_cronjob_info, keyed by cluster/ns/cronjob.
