@@ -52,6 +52,7 @@ import {
   formatTimestampNs,
   formatListWithMore,
   cleanUrl,
+  webUrl,
   Breadcrumb,
   GroupedBreadcrumb,
 } from '../exception-utils';
@@ -707,7 +708,7 @@ export function ExceptionDrawer({
                           <MetaItem
                             label="URL"
                             value={cleanUrl(exception.pageUrl)}
-                            link={cleanUrl(exception.pageUrl)}
+                            link={webUrl(cleanUrl(exception.pageUrl))}
                             icon="link"
                           />
                           <MetaItem label="Page ID / Route" value={exception.pageId} icon="compass" />

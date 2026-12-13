@@ -657,3 +657,31 @@ describe('links out keep the page window', () => {
     expect(decodeURIComponent(traces.getAttribute('href')!)).toContain('"from":"now-7d","to":"now-1d"');
   });
 });
+
+describe('page URL sent by the browser', () => {
+  const lineWithPage = (pageUrl: string) => exceptionLine + ` page_url="${pageUrl}"`;
+  const renderWithPage = async (pageUrl: string) => {
+    mockFetch.mockImplementation((options: any) =>
+      (options?.params?.query ?? '').includes('hash=')
+        ? of({ data: { data: { result: [{ stream: {}, values: [['1751536800000000000', lineWithPage(pageUrl)]] }] } } })
+        : of({ data: { data: { result: [] } } })
+    );
+    renderDrawer();
+    await screen.findByText(/boom/);
+    fireEvent.click(screen.getByRole('button', { name: /Occurrence context/ }));
+  };
+
+  it('links an http(s) page', async () => {
+    await renderWithPage('https://shop.example.com/cart');
+    expect(screen.getByRole('link', { name: 'https://shop.example.com/cart' })).toHaveAttribute(
+      'href',
+      'https://shop.example.com/cart'
+    );
+  });
+
+  it('shows any other URL as text, never as a link', async () => {
+    await renderWithPage('javascript:alert(1)');
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
+  });
+});

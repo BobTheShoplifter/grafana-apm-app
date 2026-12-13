@@ -6,6 +6,7 @@ import {
   formatTimestampNs,
   formatListWithMore,
   cleanUrl,
+  webUrl,
   Breadcrumb,
 } from './exception-utils';
 
@@ -137,6 +138,21 @@ describe('cleanUrl', () => {
 
   it('leaves a URL without a trailing period unchanged', () => {
     expect(cleanUrl('https://example.com/page')).toBe('https://example.com/page');
+  });
+});
+
+describe('webUrl', () => {
+  it('keeps http and https URLs', () => {
+    expect(webUrl('https://shop.example.com/cart?id=1')).toBe('https://shop.example.com/cart?id=1');
+    expect(webUrl('http://localhost:3000/')).toBe('http://localhost:3000/');
+  });
+
+  it('drops anything else a browser could send', () => {
+    expect(webUrl('javascript:alert(document.cookie)')).toBeUndefined();
+    expect(webUrl(' JavaScript:alert(1)')).toBeUndefined();
+    expect(webUrl('data:text/html,<script>alert(1)</script>')).toBeUndefined();
+    expect(webUrl('/relative/path')).toBeUndefined();
+    expect(webUrl(undefined)).toBeUndefined();
   });
 });
 
