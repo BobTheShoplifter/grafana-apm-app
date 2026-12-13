@@ -275,6 +275,18 @@ describe('DatabaseTab', () => {
     expect(screen.queryByText('No database spans detected')).not.toBeInTheDocument();
   });
 
+  // The backend names an empty group only when the query that defines its rows failed: a failed
+  // latency query on no database operations leaves the normal empty state.
+  it('says "no database activity" when the empty database group is not named', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...emptyEndpoints, incomplete: ['http'] });
+    (getRuntimeMetrics as jest.Mock).mockResolvedValue(emptyRuntime);
+
+    renderTab();
+
+    expect(await screen.findByText('No database activity detected')).toBeInTheDocument();
+    expect(screen.queryByText(/got no answer/)).not.toBeInTheDocument();
+  });
+
   it('says nothing about the database operations when another group got no answer', async () => {
     (getEndpoints as jest.Mock).mockResolvedValue({
       ...emptyEndpoints,

@@ -4,12 +4,13 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import Dependencies from './Dependencies';
 import { getGlobalDependencies } from '../api/client';
 
-// Environment "partial": the error and P95 queries got no answer; "down": the list query did not.
+// Environment "partial": the error and P95 queries got no answer; "down": the list query did not;
+// "quiet": no dependencies, and only the P95 query got no answer.
 jest.mock('../api/client', () => ({
   getGlobalDependencies: jest.fn((_from: number, _to: number, env?: string) =>
     Promise.resolve({
       dependencies:
-        env === 'dev' || env === 'down'
+        env === 'dev' || env === 'down' || env === 'quiet'
           ? []
           : [
               {
@@ -22,7 +23,8 @@ jest.mock('../api/client', () => ({
                 impact: 0.5,
               },
             ],
-      incomplete: env === 'partial' ? ['p95', 'error'] : env === 'down' ? ['rate'] : undefined,
+      incomplete:
+        env === 'partial' ? ['p95', 'error'] : env === 'down' ? ['rate'] : env === 'quiet' ? ['p95'] : undefined,
     })
   ),
 }));
@@ -97,6 +99,12 @@ describe('Dependencies', () => {
     renderPage('/dependencies?environment=down');
     expect(await screen.findByText(/No answer for: dependencies from the service graph\./)).toBeInTheDocument();
     expect(screen.queryByText('No dependencies detected')).not.toBeInTheDocument();
+  });
+
+  it('says "no dependencies detected" when only a column query got no answer on an empty list', async () => {
+    renderPage('/dependencies?environment=quiet');
+    expect(await screen.findByText('No dependencies detected')).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
   });
 
   it('says nothing is missing when every query answered', async () => {

@@ -566,6 +566,55 @@ func TestFinishChangesKeepsTheLastPartialStep(t *testing.T) {
 	}
 }
 
+// A window that ended minutes ago, in the step its last point closes: that point is still ahead
+// of now, but it has seen the minutes after to. A change seen there may be from after the window
+// and is dropped, not shown at the window's end. A 24h window ending 3 minutes ago (10-minute
+// step) showed a change from 2 minutes ago at to; a 72h one ending 15 minutes ago is settled,
+// and kept that answer for 2 hours.
+func TestFinishChangesDropsTheLastStepOfAWindowThatEndedMinutesAgo(t *testing.T) {
+	grid := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) // on the 10- and 30-minute grids
+	for _, tc := range []struct {
+		name     string
+		from, to time.Time
+		ago      time.Duration
+	}{
+		{"a 24h window ending 3 minutes ago", grid.Add(-24 * time.Hour).Add(4 * time.Minute), grid.Add(4 * time.Minute), 3 * time.Minute},
+		{"a 72h window ending 15 minutes ago", grid.Add(-72 * time.Hour).Add(time.Minute), grid.Add(time.Minute), 15 * time.Minute},
+	} {
+		step := changeEventStep(tc.from, tc.to)
+		_, end := alignRange(tc.from, tc.to, step)
+		now := tc.to.Add(tc.ago)
+		if end.Before(now) {
+			t.Fatalf("%s: end %v is before now %v: the case is not exercised", tc.name, end, now)
+		}
+		seen := ChangeEvent{Time: end.Unix(), Approx: int64(step.Seconds()), Kind: changeKindScaling, Title: "scaled"}
+		exact := ChangeEvent{Time: tc.to.Unix() - 60, Kind: changeKindDeploy, Title: "deploy"}
+
+		got := finishChanges([]ChangeEvent{seen, exact}, tc.from, tc.to, end, now)
+		if len(got) != 1 || got[0].Kind != changeKindDeploy {
+			t.Errorf("%s: kept %+v, want the deploy inside the window only", tc.name, got)
+		}
+	}
+}
+
+func TestEndsAboutNow(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		to   time.Time
+		want bool
+	}{
+		{now, true},
+		{now.Add(-30 * time.Second), true},
+		{now.Add(5 * time.Second), true},
+		{now.Add(-time.Minute), false},
+		{now.Add(-3 * time.Minute), false},
+	} {
+		if got := endsAboutNow(tc.to, now); got != tc.want {
+			t.Errorf("endsAboutNow(now%+v) = %v, want %v", tc.to.Sub(now), got, tc.want)
+		}
+	}
+}
+
 // A window that ended in the past: the query's last point, past to, also saw the data after
 // to, so a change seen there may be from after the window. A deploy at 12:08 must not show at
 // the 12:05 end of the window "within the 5m before": it is dropped. Same for the Investigate

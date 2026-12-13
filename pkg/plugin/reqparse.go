@@ -59,6 +59,12 @@ func parseTimeRange(req *http.Request) (from, to time.Time) {
 		parseUnixParam(req, "to", now)
 }
 
+// endsAboutNow reports whether a window ending at to ends now: a relative range (now-1h to
+// now) resolved a moment before the request, within a minute of now.
+func endsAboutNow(to, now time.Time) bool {
+	return now.Sub(to) < time.Minute
+}
+
 // parseUnixParam parses a Unix-epoch seconds query parameter.
 func parseUnixParam(req *http.Request, name string, defaultVal time.Time) time.Time {
 	s := req.URL.Query().Get(name)

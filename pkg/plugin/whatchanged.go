@@ -401,13 +401,14 @@ func lokiIdentity(l *lokiSource) string {
 }
 
 // finishChanges keeps the changes in [from, to], oldest first, at most changeMaxEvents (the
-// newest). alignRange puts the queries' last point (end) on the step after to. While that point
-// is at or after now (a window ending about now), it has seen no data past to yet, so a change
-// seen there happened before to: it is kept, at to, with Approx cut to the part of the step
-// inside the window. Once end has passed, the point also covers (to, end], and a change seen
-// there may be after the window: it is dropped. Pure.
+// newest). alignRange puts the queries' last point (end) on the step after to. For a window
+// ending now (endsAboutNow) while that point is still at or after now, it has seen no data past
+// to yet, so a change seen there happened before to: it is kept, at to, with Approx cut to the
+// part of the step inside the window. Otherwise the point also covers data after to (from
+// (to, end], or (to, now] for a window that ended minutes ago in the same step), and a change
+// seen there may be after the window: it is dropped. Pure.
 func finishChanges(all []ChangeEvent, from, to, end, now time.Time) []ChangeEvent {
-	snapLast := !end.Before(now)
+	snapLast := endsAboutNow(to, now) && !end.Before(now)
 	out := make([]ChangeEvent, 0, len(all))
 	for _, e := range all {
 		if snapLast && e.Approx > 0 && e.Time > to.Unix() && e.Time-e.Approx < to.Unix() {

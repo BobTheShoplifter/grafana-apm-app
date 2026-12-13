@@ -60,7 +60,7 @@ func (a *App) handleFaultyDeploys(w http.ResponseWriter, req *http.Request) {
 	env := parseEnvironment(req)
 	_, to := parseTimeRange(req)
 	// Within a minute of now the answer is now's: the list is a current state.
-	if time.Since(to) < time.Minute {
+	if endsAboutNow(to, time.Now()) {
 		to = time.Now().Truncate(time.Minute)
 	}
 	orgID := req.Header.Get("X-Grafana-Org-Id")

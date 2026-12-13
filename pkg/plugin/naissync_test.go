@@ -40,7 +40,7 @@ func naisSyncFixture(t *testing.T, deploymentsJSON string) (*mockAnnotationsAPI,
 		settings:     queries.PluginSettings{NaisAPIURL: nais.URL},
 	}
 	return mock, func() error {
-		_, err := app.syncNaisDeployments(context.Background(), "tok", time.Time{})
+		_, err := app.syncNaisDeployments(context.Background(), "tok", naisSyncState{})
 		return err
 	}
 }
@@ -403,12 +403,12 @@ func TestNaisSyncPagesBackToThePreviousPass(t *testing.T) {
 		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
 
 	// The previous pass read up to d2.
-	through, err := app.syncNaisDeployments(context.Background(), "tok", time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC))
+	state, err := app.syncNaisDeployments(context.Background(), "tok", naisSyncState{through: time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
-		t.Errorf("through = %v, want %v", through, want)
+	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !state.through.Equal(want) {
+		t.Errorf("through = %v, want %v", state.through, want)
 	}
 	mu.Lock()
 	if strings.Join(asked, ",") != ",c1,c2" {
@@ -448,7 +448,7 @@ func TestNaisSyncFallsBackToTheNewestPage(t *testing.T) {
 	defer grafana.Close()
 	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
 		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
-	if _, err := app.syncNaisDeployments(context.Background(), "tok", time.Time{}); err != nil {
+	if _, err := app.syncNaisDeployments(context.Background(), "tok", naisSyncState{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(mock.anns) != 1 {
@@ -524,12 +524,12 @@ func TestNaisSyncKeepsTheWatermarkWhenAPageFails(t *testing.T) {
 		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
 	watermark := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)
 
-	through, err := app.syncNaisDeployments(context.Background(), "tok", watermark)
+	state, err := app.syncNaisDeployments(context.Background(), "tok", naisSyncState{through: watermark})
 	if err == nil || !strings.Contains(err.Error(), "502") {
 		t.Errorf("err = %v, want the failed page's 502", err)
 	}
-	if !through.Equal(watermark) {
-		t.Errorf("through = %v, want the old watermark %v", through, watermark)
+	if !state.through.Equal(watermark) {
+		t.Errorf("through = %v, want the old watermark %v", state.through, watermark)
 	}
 	if got := syncedDeployIDs(mock); got != "d5,d6" {
 		t.Errorf("synced %s, want the first page's deploys", got)
@@ -538,12 +538,12 @@ func TestNaisSyncKeepsTheWatermarkWhenAPageFails(t *testing.T) {
 	broken.Lock()
 	down = false
 	broken.Unlock()
-	through, err = app.syncNaisDeployments(context.Background(), "tok", through)
+	state, err = app.syncNaisDeployments(context.Background(), "tok", state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
-		t.Errorf("through = %v, want %v", through, want)
+	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !state.through.Equal(want) {
+		t.Errorf("through = %v, want %v", state.through, want)
 	}
 	if got := syncedDeployIDs(mock); got != "d1,d2,d3,d4,d5,d6" {
 		t.Errorf("synced %s after the retry", got)
@@ -551,23 +551,27 @@ func TestNaisSyncKeepsTheWatermarkWhenAPageFails(t *testing.T) {
 }
 
 // An annotation that is not written, by an API error or by the pass's timeout running out
-// partway, keeps the watermark: the next pass writes it.
-func TestNaisSyncKeepsTheWatermarkWhenAnAnnotationIsNotWritten(t *testing.T) {
+// partway, holds the watermark just before it (or where it was, when that is later): the next
+// pass pages back to it and writes it. The deploys are written oldest first, so the ones before
+// it are done.
+func TestNaisSyncHoldsTheWatermarkBeforeAnAnnotationNotWritten(t *testing.T) {
 	watermark := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		failing func(posts int, body string, cancel context.CancelFunc) bool
+		// want is the watermark after the failing pass.
+		want time.Time
 	}{
 		{"api error", func(_ int, body string, _ context.CancelFunc) bool {
 			return strings.Contains(body, "deploy-id:d4")
-		}},
+		}, time.Date(2026, 7, 3, 10, 4, 0, 0, time.UTC).Add(-time.Nanosecond)},
 		{"timeout", func(posts int, _ string, cancel context.CancelFunc) bool {
 			if posts == 2 {
-				cancel() // the pass's deadline runs out during the second write
+				cancel() // the pass's deadline runs out during the second write (d2's)
 				return true
 			}
 			return false
-		}},
+		}, watermark},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nais, _ := naisPagesServer(t, sixDeployPages, nil)
@@ -600,12 +604,12 @@ func TestNaisSyncKeepsTheWatermarkWhenAnAnnotationIsNotWritten(t *testing.T) {
 			app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
 				settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
 
-			through, err := app.syncNaisDeployments(ctx, "tok", watermark)
+			state, err := app.syncNaisDeployments(ctx, "tok", naisSyncState{through: watermark})
 			if err == nil {
 				t.Error("a pass that left a deploy unwritten reported no error")
 			}
-			if !through.Equal(watermark) {
-				t.Errorf("through = %v, want the old watermark %v", through, watermark)
+			if !state.through.Equal(tc.want) {
+				t.Errorf("through = %v, want %v", state.through, tc.want)
 			}
 			if got := syncedDeployIDs(mock); got == "d1,d2,d3,d4,d5,d6" {
 				t.Fatalf("every deploy was written: the failure was not exercised")
@@ -614,12 +618,12 @@ func TestNaisSyncKeepsTheWatermarkWhenAnAnnotationIsNotWritten(t *testing.T) {
 			mu.Lock()
 			broken = false
 			mu.Unlock()
-			through, err = app.syncNaisDeployments(context.Background(), "tok", through)
+			state, err = app.syncNaisDeployments(context.Background(), "tok", state)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !through.Equal(want) {
-				t.Errorf("through = %v, want %v", through, want)
+			if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !state.through.Equal(want) {
+				t.Errorf("through = %v, want %v", state.through, want)
 			}
 			if got := syncedDeployIDs(mock); got != "d1,d2,d3,d4,d5,d6" {
 				t.Errorf("synced %s after the retry", got)
@@ -648,14 +652,204 @@ func TestNaisSyncAdvancesAtThePageCap(t *testing.T) {
 	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
 		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
 
-	through, err := app.syncNaisDeployments(context.Background(), "tok", start.Add(-24*time.Hour))
+	state, err := app.syncNaisDeployments(context.Background(), "tok", naisSyncState{through: start.Add(-24 * time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !through.Equal(start) {
-		t.Errorf("through = %v, want the newest deploy %v", through, start)
+	if !state.through.Equal(start) {
+		t.Errorf("through = %v, want the newest deploy %v", state.through, start)
 	}
 	if n := len(asked()); n != naisSyncMaxPages {
 		t.Errorf("read %d pages, want the cap %d", n, naisSyncMaxPages)
+	}
+}
+
+// interceptedAnnotations serves the mock annotations API, except the requests intercept answers
+// itself (it returns true once it has written the response).
+func interceptedAnnotations(t *testing.T, mock *mockAnnotationsAPI, intercept func(w http.ResponseWriter, r *http.Request, body string) bool) *httptest.Server {
+	t.Helper()
+	inner := mock.server(t)
+	t.Cleanup(inner.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if intercept(w, r, string(body)) {
+			return
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A backlog bigger than one pass's budget drains over the following passes: the deploys are
+// written oldest first and the watermark moves up to the first one left, so a pass does not
+// spend its budget checking the ones written before. Newest first with the watermark held, the
+// oldest ran out of time in every pass, and the pass re-read every page, forever.
+func TestNaisSyncDrainsABacklogPassByPass(t *testing.T) {
+	nais, _ := naisPagesServer(t, sixDeployPages, nil)
+	var (
+		mu       sync.Mutex
+		requests int
+		deadline context.CancelFunc
+	)
+	mock := &mockAnnotationsAPI{}
+	// Each pass's deadline runs out at its fifth annotations request: two deploys' check and
+	// write, and the next one's check.
+	grafana := interceptedAnnotations(t, mock, func(w http.ResponseWriter, _ *http.Request, _ string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+		if requests < 5 {
+			return false
+		}
+		deadline()
+		http.Error(w, "deadline", http.StatusGatewayTimeout)
+		return true
+	})
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+	newest := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC)
+	state := naisSyncState{through: time.Date(2026, 7, 3, 9, 0, 0, 0, time.UTC)}
+	for pass := 1; !state.through.Equal(newest); pass++ {
+		if pass > 8 {
+			t.Fatalf("not drained after 8 passes: synced %s, watermark %v", syncedDeployIDs(mock), state.through)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		mu.Lock()
+		requests, deadline = 0, cancel
+		mu.Unlock()
+		var err error
+		state, err = app.syncNaisDeployments(ctx, "tok", state)
+		cancel()
+		if pass == 1 {
+			if err == nil {
+				t.Error("a pass cut short reported no error")
+			}
+			if got := syncedDeployIDs(mock); got != "d0,d1" {
+				t.Errorf("first pass synced %s, want the oldest two", got)
+			}
+			if want := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC).Add(-time.Nanosecond); !state.through.Equal(want) {
+				t.Errorf("first pass: through = %v, want just before d2 (%v)", state.through, want)
+			}
+		}
+	}
+	if got := syncedDeployIDs(mock); got != "d0,d1,d2,d3,d4,d5,d6" {
+		t.Errorf("synced %s", got)
+	}
+}
+
+// A deploy whose annotation the API always rejects is given up after naisSyncMaxFailures
+// passes, with a warning, instead of holding the watermark (and every later deploy's paging)
+// forever; it is not tried again.
+func TestNaisSyncGivesUpADeployThatKeepsFailing(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		fresh   [][2]string // a new deploy before each pass, newest first
+		d3Tries int
+	)
+	nais := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Variables struct {
+				After string `json:"after"`
+			} `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Variables.After != "" {
+			_, _ = w.Write([]byte(sixDeployPages[req.Variables.After]))
+			return
+		}
+		mu.Lock()
+		first := append(slices.Clone(fresh), [2]string{"d6", "2026-07-03T10:06:00Z"}, [2]string{"d5", "2026-07-03T10:05:00Z"})
+		mu.Unlock()
+		_, _ = w.Write([]byte(naisPage("c1", first...)))
+	}))
+	defer nais.Close()
+	mock := &mockAnnotationsAPI{}
+	grafana := interceptedAnnotations(t, mock, func(w http.ResponseWriter, r *http.Request, body string) bool {
+		if r.Method != http.MethodPost || !strings.Contains(body, "deploy-id:d3") {
+			return false
+		}
+		mu.Lock()
+		d3Tries++
+		mu.Unlock()
+		http.Error(w, `{"message":"bad request"}`, http.StatusBadRequest)
+		return true
+	})
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+	beforeD3 := time.Date(2026, 7, 3, 10, 3, 0, 0, time.UTC).Add(-time.Nanosecond)
+	state := naisSyncState{through: time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)}
+	for pass := 1; pass <= naisSyncMaxFailures+1; pass++ {
+		at := time.Date(2026, 7, 3, 11, pass, 0, 0, time.UTC)
+		mu.Lock()
+		fresh = append([][2]string{{"n" + strconv.Itoa(pass), at.Format(time.RFC3339)}}, fresh...)
+		mu.Unlock()
+		var err error
+		state, err = app.syncNaisDeployments(context.Background(), "tok", state)
+		switch {
+		case pass < naisSyncMaxFailures:
+			if err == nil || !state.through.Equal(beforeD3) {
+				t.Errorf("pass %d: through = %v, err = %v; want held just before d3", pass, state.through, err)
+			}
+		default:
+			if err != nil || !state.through.Equal(at) {
+				t.Errorf("pass %d: through = %v, err = %v; want the newest deploy %v", pass, state.through, err, at)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if d3Tries != naisSyncMaxFailures {
+		t.Errorf("d3 was tried %d times, want %d", d3Tries, naisSyncMaxFailures)
+	}
+	if got := syncedDeployIDs(mock); !strings.Contains(got, "d4,d5,d6,n1,n2,n3,n4,n5,n6") {
+		t.Errorf("synced %s", got)
+	}
+}
+
+// When the annotations API fails every write (an outage), no pass wrote another deploy's
+// annotation, so none counts: nothing is given up, and everything is written once it is back.
+func TestNaisSyncGivesUpNothingWhileTheAnnotationsAPIIsDown(t *testing.T) {
+	nais, _ := naisPagesServer(t, sixDeployPages, nil)
+	var (
+		mu   sync.Mutex
+		down = true
+	)
+	mock := &mockAnnotationsAPI{}
+	grafana := interceptedAnnotations(t, mock, func(w http.ResponseWriter, r *http.Request, _ string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !down || r.Method != http.MethodPost {
+			return false
+		}
+		http.Error(w, "database is locked", http.StatusInternalServerError)
+		return true
+	})
+	app := &App{grafanaURL: grafana.URL, healthClient: &http.Client{Timeout: 5 * time.Second},
+		settings: queries.PluginSettings{NaisAPIURL: nais.URL}}
+
+	watermark := time.Date(2026, 7, 3, 10, 2, 0, 0, time.UTC)
+	state := naisSyncState{through: watermark}
+	for range naisSyncMaxFailures + 2 {
+		state, _ = app.syncNaisDeployments(context.Background(), "tok", state)
+	}
+	if !state.through.Equal(watermark) || len(state.failures) != 0 {
+		t.Fatalf("after the outage: through = %v, failures = %v; want the watermark held and nothing counted", state.through, state.failures)
+	}
+	mu.Lock()
+	down = false
+	mu.Unlock()
+	state, err := app.syncNaisDeployments(context.Background(), "tok", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 7, 3, 10, 6, 0, 0, time.UTC); !state.through.Equal(want) {
+		t.Errorf("through = %v, want %v", state.through, want)
+	}
+	if got := syncedDeployIDs(mock); got != "d1,d2,d3,d4,d5,d6" {
+		t.Errorf("synced %s", got)
 	}
 }

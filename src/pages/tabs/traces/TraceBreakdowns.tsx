@@ -7,7 +7,7 @@ import { getTraceBreakdown } from '../../../api/analytics';
 import { useFetch } from '../../../utils/useFetch';
 import { DataState } from '../../../components/DataState';
 import { formatDuration, formatRate, formatErrorRate } from '../../../utils/format';
-import { missingParts } from '../../../utils/incomplete';
+import { missingListParts } from '../../../utils/incomplete';
 import { MissingNote } from '../../endpoint/Section';
 
 /** Rows shown before the "show all" affordance reveals the rest (rule 5: keep the panel compact even expanded). */
@@ -43,6 +43,9 @@ const SEARCHABLE_DIMENSIONS = new Set(['name', 'http.route']);
 
 /** The columns, by the names TraceBreakdownResponse.incomplete gives the queries behind them. */
 const COLUMN_QUERIES: Record<string, string | null> = { rate: 'Rate', errors: 'Error %', p95: 'P95', p99: 'P99' };
+
+/** The query whose answer defines the rows; the others only fill columns of rows it found. */
+const ROW_QUERIES = ['rate'];
 
 const MODE_LABEL: Record<string, string> = {
   traceql: 'TraceQL metrics',
@@ -85,8 +88,9 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
   }
 
   const rows = data?.rows ?? [];
-  // Columns whose query got no answer: they read 0 but are unknown (and with Rate, rows may be missing).
-  const missing = missingParts(data?.incomplete, COLUMN_QUERIES);
+  // Columns whose query got no answer: they read 0 but are unknown (and with Rate, rows may be
+  // missing). With no rows, only Rate's counts: a failed P95 or P99 leaves nothing unknown.
+  const missing = missingListParts(data?.incomplete, COLUMN_QUERIES, ROW_QUERIES, rows.length);
   const visibleRows = showAll ? rows : rows.slice(0, TOP_N);
   const maxRate = rows.reduce((m, r) => Math.max(m, r.rate), 0) || 1;
   const maxP99 = rows.reduce((m, r) => Math.max(m, r.p99Ms), 0) || 1;

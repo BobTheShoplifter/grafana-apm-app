@@ -1026,7 +1026,8 @@ export interface EndpointGroups {
   /**
    * The groups ("http", "grpc", "database", "messaging", "internal", "client") some of whose
    * queries the metrics store did not answer: their numbers may read 0 but are unknown, and
-   * endpoints may be missing. Absent when everything answered.
+   * endpoints may be missing. An empty group is named only when the query that defines its
+   * rows failed, so its endpoints are unknown, not absent. Absent when nothing is missing.
    */
   incomplete?: string[];
 }

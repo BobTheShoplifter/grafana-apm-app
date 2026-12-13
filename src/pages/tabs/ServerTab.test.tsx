@@ -116,6 +116,18 @@ describe('ServerTab groups whose queries got no answer', () => {
     expect(screen.queryByText('No endpoint data')).not.toBeInTheDocument();
   });
 
+  // The backend names an empty group only when the query that defines its rows failed: an
+  // HTTP-only service whose gRPC P99 got a 429 is not named, and shows no gRPC section.
+  it('leaves out an empty group the backend does not name', async () => {
+    (getEndpoints as jest.Mock).mockResolvedValue({ ...groups(3), incomplete: ['http'] });
+    renderTab('/x');
+
+    expect(await screen.findByText('/route0')).toBeInTheDocument();
+    expect(screen.queryByText('gRPC Methods')).not.toBeInTheDocument();
+    expect(screen.queryByText('?')).not.toBeInTheDocument();
+    expect(screen.queryByText(/unknown here, not absent/)).not.toBeInTheDocument();
+  });
+
   it('says nothing when every group answered', async () => {
     (getEndpoints as jest.Mock).mockResolvedValue(groups(3));
     renderTab('/x');

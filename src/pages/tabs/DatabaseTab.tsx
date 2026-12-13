@@ -116,7 +116,9 @@ export function DatabaseTab({
   const loading = endpointsLoading || runtimeLoading;
   const hasDbSpans = dbOperations.length > 0;
   // Some of the database operations' queries got no answer: their numbers may read 0, and
-  // operations may be missing (all of them, when none came back).
+  // operations may be missing. The backend names an empty group only when the query that
+  // defines its rows failed, so with none here they are unknown; a failed latency or error
+  // query on no operations is not named and leaves the normal empty state.
   const dbIncomplete = !!endpointData?.incomplete?.includes('database');
   const hasDbPool = !!dbPool && dbPool.pools.length > 0;
   const hasDbData = hasDbSpans || hasDbPool;
