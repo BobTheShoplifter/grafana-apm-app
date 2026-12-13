@@ -238,7 +238,7 @@ func (a *App) changeEvents(ctx context.Context, src changeEventSources, t change
 	settled := to.Before(time.Now().Add(-changeMetricsSettled))
 	key := ""
 	if settled {
-		key = strings.Join([]string{src.prom.Identity(), lokiIdentity(src.loki), t.namespace, t.service, environment,
+		key = strings.Join([]string{changeStoreKey(ctx, src.prom), lokiIdentity(src.loki), t.namespace, t.service, environment,
 			strconv.FormatInt(from.Unix(), 10), strconv.FormatInt(to.Unix(), 10)}, "|")
 		if r, ok := changeEventAnswers.get(key); ok {
 			return r
@@ -386,11 +386,18 @@ var (
 	changeSourceAnswers = newChangeMemo[changeAvailability]()
 )
 
+// changeStoreKey names a metrics store and the org reading it, for the change memos: a
+// datasource's proxy URL names it by uid, and a uid is only unique within one org.
+func changeStoreKey(ctx context.Context, prom *queries.PrometheusClient) string {
+	return prom.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+}
+
+// lokiIdentity names a logs datasource and the org reading it (see changeStoreKey).
 func lokiIdentity(l *lokiSource) string {
 	if l == nil {
 		return ""
 	}
-	return l.base
+	return l.base + "|" + l.headers.Get("X-Grafana-Org-Id")
 }
 
 // finishChanges keeps the changes in [from, to], oldest first, at most changeMaxEvents (the
@@ -459,7 +466,7 @@ func (a *App) changeDetectQuery() string {
 // detectChangeSources finds the change metrics the store has, kept for a while per store. A
 // failed probe reads as every metric present: the queries then say themselves what is missing.
 func (a *App) detectChangeSources(ctx context.Context, prom *queries.PrometheusClient) changeAvailability {
-	avail, err := changeSourceAnswers.do(ctx, prom.Identity(), changeDetectKeep, func() (changeAvailability, error) {
+	avail, err := changeSourceAnswers.do(ctx, changeStoreKey(ctx, prom), changeDetectKeep, func() (changeAvailability, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		res, err := prom.InstantQuery(ctx, a.changeDetectQuery(), time.Now())
@@ -597,12 +604,12 @@ func settledRangeQuery(ctx context.Context, prom *queries.PrometheusClient, quer
 		return prom.RangeQuery(ctx, query, start, end, step)
 	}
 	if !split.Before(end) {
-		key := strings.Join([]string{prom.Identity(), query, start.Format(time.RFC3339), end.Format(time.RFC3339), step.String()}, "|")
+		key := strings.Join([]string{changeStoreKey(ctx, prom), query, start.Format(time.RFC3339), end.Format(time.RFC3339), step.String()}, "|")
 		return changeRangeAnswers.do(ctx, key, changeRangeKeep, func() ([]queries.PromResult, error) {
 			return prom.RangeQuery(ctx, query, start, end, step)
 		})
 	}
-	key := strings.Join([]string{prom.Identity(), query, histFrom.Format(time.RFC3339), split.Format(time.RFC3339), step.String()}, "|")
+	key := strings.Join([]string{changeStoreKey(ctx, prom), query, histFrom.Format(time.RFC3339), split.Format(time.RFC3339), step.String()}, "|")
 	var hist, recent []queries.PromResult
 	var histErr, recentErr error
 	var wg sync.WaitGroup

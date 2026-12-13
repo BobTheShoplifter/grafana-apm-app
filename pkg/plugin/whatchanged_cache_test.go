@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,5 +62,32 @@ func TestChangeQueryKeptHoursSurviveASecondCall(t *testing.T) {
 	a, b := count(first), count(second)
 	if a < 170 || a != b {
 		t.Fatalf("points: first call %d, second call %d; want about 180 both times", a, b)
+	}
+}
+
+// A datasource's proxy URL names it by uid, and a uid is only unique within one org: the change
+// memos keep one answer per org, and a second load in the same org reads the kept one.
+func TestChangeMemosAreKeptPerOrg(t *testing.T) {
+	a := newTimelineApp()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	prom := queries.NewPrometheusClient(srv.URL, "")
+	inOrg := func(org string) context.Context {
+		return context.WithValue(context.Background(), httpHeadersCtxKey{}, http.Header{"X-Grafana-Org-Id": {org}})
+	}
+	a.detectChangeSources(inOrg("1"), prom)
+	a.detectChangeSources(inOrg("2"), prom)
+	a.detectChangeSources(inOrg("1"), prom)
+	if n := calls.Load(); n != 2 {
+		t.Errorf("probes = %d, want one per org", n)
+	}
+	l1 := &lokiSource{base: srv.URL, headers: http.Header{"X-Grafana-Org-Id": {"1"}}}
+	l2 := &lokiSource{base: srv.URL, headers: http.Header{"X-Grafana-Org-Id": {"2"}}}
+	if lokiIdentity(l1) == lokiIdentity(l2) {
+		t.Errorf("logs datasource of two orgs share the key %q", lokiIdentity(l1))
 	}
 }
