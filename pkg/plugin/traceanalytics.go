@@ -119,9 +119,9 @@ func (a *App) queryTraceBreakdown(ctx context.Context, headers http.Header, trac
 
 	// Probe (cached) which curated dimensions carry data on this datasource for
 	// this service. When Tempo answers at all, we serve TraceQL metrics.
-	dims, tempoOK := a.traceDimensionCaps(ctx, tc, tracesUID, service, from, to)
+	dims, tempoOK := a.traceDimensionCaps(ctx, tc, tracesUID, namespace, service, from, to)
 	if tempoOK {
-		rows, incomplete := a.traceQLBreakdown(ctx, tc, tracesUID, service, dimension, from, to)
+		rows, incomplete := a.traceQLBreakdown(ctx, tc, tracesUID, namespace, service, dimension, from, to)
 		if len(rows) > 0 {
 			return TraceBreakdownResponse{Mode: "traceql", Dimension: dimension, Dimensions: dims, Rows: rows, Incomplete: incomplete}
 		}
@@ -161,13 +161,13 @@ var (
 )
 
 // traceDimensionCaps returns the curated dimensions that carry real values for
-// this service, plus whether Tempo answered at all. Keyed by uid+service with a
-// short TTL — availability is a stable property of the service's span shape,
+// this service, plus whether Tempo answered at all. Keyed by uid+namespace+service
+// with a short TTL — availability is a stable property of the service's span shape,
 // not the exact time window. An answer with a failed probe is not kept: a
 // timeout or a cancelled request would otherwise read as "Tempo down" (or a
 // missing dimension) for every caller for the whole TTL.
-func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) ([]string, bool) {
-	key := uid + "\x00" + service
+func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid, namespace, service string, from, to time.Time) ([]string, bool) {
+	key := uid + "\x00" + namespace + "\x00" + service
 	traceDimsMu.Lock()
 	if e, ok := traceDimsCache[key]; ok && time.Since(e.fetchedAt) < traceDimsTTL {
 		traceDimsMu.Unlock()
@@ -175,7 +175,7 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 	}
 	traceDimsMu.Unlock()
 
-	dims, tempoOK, complete := a.detectTraceDimensions(ctx, tc, uid, service, from, to)
+	dims, tempoOK, complete := a.detectTraceDimensions(ctx, tc, uid, namespace, service, from, to)
 	if !complete {
 		return dims, tempoOK
 	}
@@ -190,7 +190,7 @@ func (a *App) traceDimensionCaps(ctx context.Context, tc *tempoQueryClient, uid,
 // and keeps those that return at least one real value. Any successful response
 // (even empty) marks Tempo as reachable; only when every probe errors do we
 // declare TraceQL metrics unavailable. complete is false when any probe errored.
-func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, service string, from, to time.Time) (dims []string, tempoOK, complete bool) {
+func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, uid, namespace, service string, from, to time.Time) (dims []string, tempoOK, complete bool) {
 	// Probe over a NARROW recent window, never the requested range: dimension
 	// presence is a property of the service, and full-window probes on a busy
 	// Tempo take 3-11s EACH — seven concurrent ones blow the client timeout,
@@ -202,6 +202,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 		probeFrom = from
 	}
 	step := breakdownStep(probeFrom, probeTo)
+	sel := a.traceServiceSelector(namespace, service)
 	// Bounded concurrency keeps the probe fan-out gentle on Tempo.
 	sem := make(chan struct{}, 3)
 	var (
@@ -219,7 +220,7 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			query := fmt.Sprintf(`{%s="%s"} | rate() by (%s)`, a.otelCfg.TraceQL.ServiceName, service, d.traceAttr)
+			query := fmt.Sprintf(`{%s} | rate() by (%s)`, sel, d.traceAttr)
 			series, err := tc.metricQuery(ctx, uid, query, step, probeFrom, probeTo)
 			mu.Lock()
 			defer mu.Unlock()
@@ -256,6 +257,12 @@ func (a *App) detectTraceDimensions(ctx context.Context, tc *tempoQueryClient, u
 	return dims, true, !anyFail
 }
 
+// traceServiceSelector matches the service's spans (no braces): by name, and by namespace when
+// one is given and the traces carry it, so same-name services in two namespaces stay apart.
+func (a *App) traceServiceSelector(namespace, service string) string {
+	return a.endpointSelectors(namespace, service, "", "").svc
+}
+
 // realDimensionValue reports whether a grouped attribute value is a usable
 // dimension value. Tempo renders absent attributes as the literal "nil" and
 // wraps values in quotes (stripped upstream); empty means the label was absent.
@@ -273,17 +280,17 @@ func realDimensionValue(v string) bool {
 // there are no rows (the caller falls back to span metrics): rows of quantiles
 // alone would read 0 req/s and 0% errors. incomplete names the quantiles Tempo
 // did not answer.
-func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, service, dimension string, from, to time.Time) (rows []TraceBreakdownRow, incomplete []string) {
+func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, namespace, service, dimension string, from, to time.Time) (rows []TraceBreakdownRow, incomplete []string) {
 	dim, ok := dimensionByKey(dimension)
 	if !ok {
 		return []TraceBreakdownRow{}, nil
 	}
-	svc := a.otelCfg.TraceQL.ServiceName
+	sel := a.traceServiceSelector(namespace, service)
 	step := breakdownStep(from, to)
 
-	rateQ := fmt.Sprintf(`{%s="%s"} | rate() by (%s, status)`, svc, service, dim.traceAttr)
-	p95Q := fmt.Sprintf(`{%s="%s"} | quantile_over_time(duration, .95) by (%s)`, svc, service, dim.traceAttr)
-	p99Q := fmt.Sprintf(`{%s="%s"} | quantile_over_time(duration, .99) by (%s)`, svc, service, dim.traceAttr)
+	rateQ := fmt.Sprintf(`{%s} | rate() by (%s, status)`, sel, dim.traceAttr)
+	p95Q := fmt.Sprintf(`{%s} | quantile_over_time(duration, .95) by (%s)`, sel, dim.traceAttr)
+	p99Q := fmt.Sprintf(`{%s} | quantile_over_time(duration, .99) by (%s)`, sel, dim.traceAttr)
 
 	var (
 		wg                  sync.WaitGroup
