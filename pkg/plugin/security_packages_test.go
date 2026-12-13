@@ -51,22 +51,56 @@ func TestFoldPackageReports(t *testing.T) {
 		t.Error("no reports: unknown, not empty")
 	}
 
-	cves := []SecurityCVE{{Package: "undici", Installed: "6.28.0"}, {Package: "undici", Installed: "7.0.0"}, {Package: "tar", Installed: "7.5.22"}}
-	markLoaded(cves, set)
-	if cves[0].Loaded == nil || !*cves[0].Loaded || *cves[1].Loaded || *cves[2].Loaded {
-		t.Errorf("marks = %v %v %v", *cves[0].Loaded, *cves[1].Loaded, *cves[2].Loaded)
-	}
 	unknown := []SecurityCVE{{Package: "tar", Installed: "7.5.22"}}
 	markLoaded(unknown, nil)
 	if unknown[0].Loaded != nil {
 		t.Error("without reports a CVE's state stays unknown")
 	}
-	// The report names npm packages: an OS package's CVE is neither loaded nor "not loaded".
-	typed := []SecurityCVE{{Package: "undici", PackageType: "node-pkg", Installed: "6.28.0"}, {Package: "libc6", PackageType: "debian", Installed: "2.36-9"},
-		{Package: "musl", PackageType: "alpine", Installed: "1.2.5-r0"}}
+}
+
+func TestMarkLoaded(t *testing.T) {
+	set := map[string]bool{"undici@6.28.0": true, "express@4.21.0": true, "@nestjs/core@11.1.3": true, "lodash@4.17.21": true}
+	state := func(c SecurityCVE) string {
+		switch {
+		case c.Loaded == nil:
+			return "unmarked"
+		case *c.Loaded:
+			return "loaded"
+		}
+		return "not loaded"
+	}
+
+	// Real trivy-operator series carry no package_type: the report decides which CVEs it
+	// speaks for, by naming the package at some version.
+	cves := []SecurityCVE{
+		{Package: "undici", Installed: "6.28.0"},
+		{Package: "undici", Installed: "7.0.0"},
+		{Package: "@nestjs/core", Installed: "11.1.3"},
+		{Package: "@nestjs/core", Installed: "10.4.0"},
+		{Package: "libxml2", Installed: "2.9.14+dfsg-1.3~deb13u3"},
+		{Package: "libc6", Installed: "2.36-9+deb12u10"},
+		{Package: "tar", Installed: "7.5.22"},
+	}
+	markLoaded(cves, set)
+	for i, want := range []string{"loaded", "not loaded", "loaded", "not loaded", "unmarked", "unmarked", "unmarked"} {
+		if got := state(cves[i]); got != want {
+			t.Errorf("%s@%s: %s, want %s", cves[i].Package, cves[i].Installed, got, want)
+		}
+	}
+
+	// With a package type, an application dependency is marked whether or not the report names
+	// it, and an OS package never is.
+	typed := []SecurityCVE{
+		{Package: "undici", PackageType: "node-pkg", Installed: "6.28.0"},
+		{Package: "tar", PackageType: "node-pkg", Installed: "7.5.22"},
+		{Package: "libc6", PackageType: "debian", Installed: "2.36-9"},
+		{Package: "musl", PackageType: "alpine", Installed: "1.2.5-r0"},
+	}
 	markLoaded(typed, set)
-	if typed[0].Loaded == nil || !*typed[0].Loaded || typed[1].Loaded != nil || typed[2].Loaded != nil {
-		t.Errorf("typed marks = %v %v %v", typed[0].Loaded, typed[1].Loaded, typed[2].Loaded)
+	for i, want := range []string{"loaded", "not loaded", "unmarked", "unmarked"} {
+		if got := state(typed[i]); got != want {
+			t.Errorf("%s (%s): %s, want %s", typed[i].Package, typed[i].PackageType, got, want)
+		}
 	}
 }
 
