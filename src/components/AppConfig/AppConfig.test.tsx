@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import { PluginType } from '@grafana/data';
+import { config } from '@grafana/runtime';
 import AppConfig, { AppConfigProps } from './AppConfig';
 import { testIds } from '../testIds';
 
@@ -226,6 +227,62 @@ describe('Components/AppConfig', () => {
     const payload = submittedPayload();
     expect(payload.secureJsonData?.anthropicApiKey).toBe('sk-test');
     expect(payload.jsonData.investigation).toEqual({ model: 'claude-sonnet-5-5', maxRounds: 8 });
+  });
+
+  test('keeps the jsonData keys the form has no field for, and drops a field it clears', async () => {
+    const plugin = {
+      meta: {
+        ...props.plugin.meta,
+        enabled: true,
+        jsonData: {
+          ...props.plugin.meta.jsonData,
+          naisApiUrl: 'https://console.example/graphql',
+          queueBrokerSelectors: { prod: 'cluster="prod-eu"' },
+          clusterSelectors: { prod: 'cluster="prod-eu"' },
+          labelOverrides: { logsServiceNameLabel: 'app' },
+        },
+      },
+    };
+
+    await act(async () => {
+      // @ts-ignore
+      render(<AppConfig plugin={plugin} query={props.query} />);
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByDisplayValue('https://console.example/graphql'), { target: { value: '' } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testIds.appConfig.submit));
+    });
+
+    const { jsonData } = submittedPayload();
+    expect(jsonData.queueBrokerSelectors).toEqual({ prod: 'cluster="prod-eu"' });
+    expect(jsonData.clusterSelectors).toEqual({ prod: 'cluster="prod-eu"' });
+    expect(jsonData.labelOverrides).toEqual({ logsServiceNameLabel: 'app' });
+    expect(jsonData.metricsDataSource).toEqual({ uid: 'mimir', type: 'prometheus' });
+    // A field the form owns and the user emptied is still removed (undefined is not serialized).
+    expect(jsonData.naisApiUrl).toBeUndefined();
+  });
+
+  test("links to Grafana pages under Grafana's sub-path", async () => {
+    const before = config.appSubUrl;
+    config.appSubUrl = '/grafana';
+    try {
+      await act(async () => {
+        // @ts-ignore
+        render(<AppConfig plugin={props.plugin} query={props.query} />);
+      });
+      expect(screen.getByRole('link', { name: 'service account' })).toHaveAttribute(
+        'href',
+        '/grafana/org/serviceaccounts'
+      );
+      expect(screen.getByRole('link', { name: 'Ops Status Board' })).toHaveAttribute(
+        'href',
+        '/grafana/a/nais-apm-app/ops'
+      );
+    } finally {
+      config.appSubUrl = before;
+    }
   });
 
   test('leaves investigation settings out when none are set', async () => {

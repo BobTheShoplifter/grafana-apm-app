@@ -28,6 +28,9 @@ jest.mock('../Investigate/InvestigateDrawer', () => ({
 let status: { available: boolean; model?: string } | null = { available: true, model: 'claude-opus-5-5' };
 jest.mock('./useInvestigateStatus', () => ({ useInvestigateStatus: () => status }));
 
+let mockCanRun = true;
+jest.mock('../../api/investigate', () => ({ canRunInvestigation: () => mockCanRun }));
+
 const T0 = Date.UTC(2026, 0, 5, 10, 0, 0);
 const context = { namespace: 'shop', service: 'checkout', environment: 'prod', page: 'service "checkout"' };
 
@@ -119,6 +122,7 @@ describe('the Explain button', () => {
   beforeEach(() => {
     drawerProps.length = 0;
     status = { available: true, model: 'claude-opus-5-5' };
+    mockCanRun = true;
   });
 
   it('opens the AI debugger with the chart as its focus', () => {
@@ -141,6 +145,15 @@ describe('the Explain button', () => {
 
   it('is hidden while the AI debugger is not configured', () => {
     status = { available: false };
+    const { scene, panel } = buildScene();
+    withExplain(scene, context);
+    const action = actionsOf(panel)[0] as ExplainChartAction;
+    const { container } = render(<action.Component model={action} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('is hidden for a user the backend would refuse (below Editor)', () => {
+    mockCanRun = false;
     const { scene, panel } = buildScene();
     withExplain(scene, context);
     const action = actionsOf(panel)[0] as ExplainChartAction;

@@ -1,8 +1,18 @@
+import { OrgRole } from '@grafana/data';
 import { config, getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
 import pluginJson from '../plugin.json';
 
 const BASE_URL = `/api/plugins/${pluginJson.id}/resources`;
+
+/**
+ * Whether the signed-in user may start a run. The backend refuses anyone below Editor in the
+ * current org (requireEditor), so Investigate and "Explain this" are not offered to them.
+ */
+export function canRunInvestigation(): boolean {
+  const role = config?.bootData?.user?.orgRole;
+  return role === OrgRole.Editor || role === OrgRole.Admin;
+}
 
 export interface InvestigateStatus {
   available: boolean;
@@ -70,6 +80,20 @@ export function parseSSE(buffer: string): { events: InvestigationEvent[]; rest: 
   return { events, rest };
 }
 
+/** The longest window a run may look at; the backend refuses a longer one (maxInvestigationWindow). */
+export const MAX_INVESTIGATION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The window a run looks at: the selected one, or its last 7 days when it is longer, since the
+ * backend refuses anything over that. `clamped` says whether it was cut.
+ */
+export function investigationWindow(fromMs: number, toMs: number): { fromMs: number; toMs: number; clamped: boolean } {
+  const to = Math.round(toMs);
+  const from = Math.round(fromMs);
+  const earliest = to - MAX_INVESTIGATION_WINDOW_MS;
+  return from < earliest ? { fromMs: earliest, toMs: to, clamped: true } : { fromMs: from, toMs: to, clamped: false };
+}
+
 export interface InvestigateArgs {
   namespace: string;
   service: string;
@@ -85,7 +109,8 @@ export interface InvestigateArgs {
 
 /**
  * Run an investigation, calling onEvent for every event until the stream ends. Abort the
- * signal to stop it (the backend stops working when the connection closes).
+ * signal to stop it (the backend stops working when the connection closes). A stream that ends
+ * without a done or error event was cut off (a restart, a proxy timeout) and rejects.
  */
 export async function runInvestigation(
   args: InvestigateArgs,
@@ -93,6 +118,7 @@ export async function runInvestigation(
   signal: AbortSignal
 ): Promise<void> {
   const ns = encodeURIComponent(args.namespace || '_');
+  const range = investigationWindow(args.fromMs, args.toMs);
   const url = `${config.appSubUrl ?? ''}${BASE_URL}/services/${ns}/${encodeURIComponent(args.service)}/investigate`;
   const res = await fetch(url, {
     method: 'POST',
@@ -105,8 +131,8 @@ export async function runInvestigation(
     },
     body: JSON.stringify({
       question: args.question,
-      from: Math.round(args.fromMs),
-      to: Math.round(args.toMs),
+      from: range.fromMs,
+      to: range.toMs,
       environment: args.environment ?? '',
       ...(args.focus ? { focus: args.focus } : {}),
       ...(args.dependency ? { dependency: args.dependency } : {}),
@@ -116,6 +142,13 @@ export async function runInvestigation(
     const text = (await res.text().catch(() => '')).trim();
     throw new Error(text || `The investigation could not start (HTTP ${res.status}).`);
   }
+  let finished = false;
+  const emit = (e: InvestigationEvent) => {
+    if (e.type === 'done' || e.type === 'error') {
+      finished = true;
+    }
+    onEvent(e);
+  };
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -127,8 +160,12 @@ export async function runInvestigation(
     buffer += decoder.decode(value, { stream: true });
     const parsed = parseSSE(buffer);
     buffer = parsed.rest;
-    parsed.events.forEach(onEvent);
+    parsed.events.forEach(emit);
   }
   const tail = parseSSE(buffer + '\n\n');
-  tail.events.forEach(onEvent);
+  tail.events.forEach(emit);
+  if (!finished) {
+    // The backend always ends a run with done or error; a stream without either was cut off.
+    throw new Error('The connection closed before the investigation finished. Start it again.');
+  }
 }

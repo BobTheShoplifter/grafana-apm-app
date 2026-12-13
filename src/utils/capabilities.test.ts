@@ -1,5 +1,32 @@
-import { datasourceStatus, getMetricNames } from './capabilities';
+import { renderHook, waitFor } from '@testing-library/react';
+import { datasourceStatus, getMetricNames, useCapabilities } from './capabilities';
 import { Capabilities } from '../api/client';
+
+const mockGetCapabilities = jest.fn();
+jest.mock('../api/client', () => ({ getCapabilities: () => mockGetCapabilities() }));
+
+describe('useCapabilities', () => {
+  it('asks again on the next mount after a failed request', async () => {
+    const caps = { spanMetrics: { detected: true }, services: [] };
+    mockGetCapabilities.mockRejectedValueOnce({ status: 502 }).mockResolvedValue(caps);
+
+    const first = renderHook(() => useCapabilities());
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    expect(first.result.current.caps).toBeNull();
+    first.unmount();
+
+    // A later page mounts once the backend is healthy again: it gets the capabilities.
+    const second = renderHook(() => useCapabilities());
+    await waitFor(() => expect(second.result.current.loading).toBe(false));
+    expect(second.result.current.caps).toBe(caps);
+    expect(mockGetCapabilities).toHaveBeenCalledTimes(2);
+
+    // And the success is kept: a third mount does not ask.
+    const third = renderHook(() => useCapabilities());
+    expect(third.result.current.caps).toBe(caps);
+    expect(mockGetCapabilities).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('datasourceStatus', () => {
   const healthy = { available: true };

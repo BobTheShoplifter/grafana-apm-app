@@ -1,7 +1,7 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { AppRootProps, PluginType } from '@grafana/data';
-import { render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import App from './App';
 
 // Mock the API client to prevent real HTTP calls
@@ -15,6 +15,32 @@ jest.mock('../../api/client', () => ({
   }),
   getServices: jest.fn().mockResolvedValue([]),
 }));
+
+jest.mock('@grafana/runtime', () => ({
+  ...jest.requireActual('@grafana/runtime'),
+  getAppEvents: () => ({ publish: jest.fn() }),
+}));
+
+// Two pages stand in for the real ones: one that crashes, one that is healthy.
+jest.mock('../../pages/JobsInventory', () => ({
+  __esModule: true,
+  default: function CrashingPage(): React.ReactElement {
+    throw new Error('boom');
+  },
+}));
+jest.mock('../../pages/ServiceInventory', () => ({
+  __esModule: true,
+  default: () => require('react').createElement('div', null, 'inventory ok'),
+}));
+
+const router: { navigate: (path: string) => void } = { navigate: () => {} };
+function CaptureNavigate() {
+  const navigate = useNavigate();
+  React.useEffect(() => {
+    router.navigate = navigate;
+  }, [navigate]);
+  return null;
+}
 
 describe('Components/App', () => {
   let props: AppRootProps;
@@ -44,5 +70,21 @@ describe('Components/App', () => {
       </MemoryRouter>
     );
     expect(container).toBeTruthy();
+  });
+
+  test('a page that crashed does not keep its error box on the next page', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    render(
+      <MemoryRouter initialEntries={['/jobs']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <CaptureNavigate />
+        <App {...props} />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Jobs inventory failed to load')).toBeInTheDocument();
+
+    await act(async () => router.navigate('/services'));
+
+    expect(await screen.findByText('inventory ok')).toBeInTheDocument();
+    expect(screen.queryByText('Service inventory failed to load')).toBeNull();
   });
 });

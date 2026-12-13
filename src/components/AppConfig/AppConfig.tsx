@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { lastValueFrom } from 'rxjs';
 import { css } from '@emotion/css';
 import { AppPluginMeta, GrafanaTheme2, PluginConfigPageProps, PluginMeta } from '@grafana/data';
-import { getBackendSrv } from '@grafana/runtime';
+import { config, getBackendSrv } from '@grafana/runtime';
 import {
   Alert,
   Button,
@@ -415,6 +415,10 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
       enabled,
       pinned,
       jsonData: {
+        // Start from what is stored: keys this form has no field for (set by provisioning or the
+        // API, e.g. queueBrokerSelectors and clusterSelectors) must survive a save. Grafana
+        // replaces jsonData as a whole, so a key left out here is deleted.
+        ...jsonData,
         metricsDataSource: {
           uid: state.metricsUid,
           type: 'prometheus',
@@ -670,7 +674,7 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
           description={
             <>
               Optional fallback. Create a{' '}
-              <a href="/org/serviceaccounts" target="_blank" rel="noreferrer">
+              <a href={`${config.appSubUrl ?? ''}/org/serviceaccounts`} target="_blank" rel="noreferrer">
                 service account
               </a>{' '}
               with <strong>Viewer</strong> role; the token only needs read access to the configured datasources.
@@ -986,7 +990,7 @@ const AppConfig = ({ plugin }: AppConfigProps) => {
       <FieldSet label="Ops Status Board" className={s.marginTop}>
         <p className={s.description}>
           Define which services appear on the{' '}
-          <a href={`/a/${plugin.meta.id}/ops`} target="_blank" rel="noreferrer">
+          <a href={`${config.appSubUrl ?? ''}/a/${plugin.meta.id}/ops`} target="_blank" rel="noreferrer">
             Ops Status Board
           </a>
           . This is a shared watchlist visible to all users — any user can also edit it via the board&apos;s API.

@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GrafanaTheme2, renderMarkdown } from '@grafana/data';
+import { GrafanaTheme2 } from '@grafana/data';
 import { Alert, Button, Drawer, Icon, Spinner, TextArea, useStyles2 } from '@grafana/ui';
 import { css, cx } from '@emotion/css';
 import { scrollWideTables } from '../ScrollWideTables';
 import {
+  canRunInvestigation,
   getInvestigateStatus,
   InvestigateStatus,
   InvestigationEvent,
   InvestigationUsage,
+  investigationWindow,
   runInvestigation,
 } from '../../api/investigate';
 import { errorText } from '../../utils/errorText';
+import { renderReportHtml } from './reportHtml';
 
 interface InvestigateProps {
   namespace: string;
@@ -112,20 +115,27 @@ export function describeTool(step: ToolStep): string {
 const DEFAULT_QUESTION =
   'Is anything wrong with this service in the selected time range? If so, what is happening and why?';
 
-/** The "Investigate" header button and its drawer. Renders nothing when the feature is off. */
+/**
+ * The "Investigate" header button and its drawer. Renders nothing when the feature is off, or for
+ * a user the backend would refuse (below Editor).
+ */
 export function InvestigateButton(props: InvestigateProps) {
+  const allowed = canRunInvestigation();
   const [status, setStatus] = useState<InvestigateStatus | null>(null);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
+    if (!allowed) {
+      return;
+    }
     let live = true;
     getInvestigateStatus().then((s) => live && setStatus(s));
     return () => {
       live = false;
     };
-  }, []);
+  }, [allowed]);
 
-  if (!status?.available) {
+  if (!allowed || !status?.available) {
     return null;
   }
   return (
@@ -196,8 +206,11 @@ export function InvestigateDrawer({
   }, [namespace, service, environment, question, fromMs, toMs, focus, dependency]);
 
   const stop = () => abortRef.current?.abort();
+  // What the run looks at: a range over 7 days is cut to its last 7 (runInvestigation does the same).
+  const range = investigationWindow(fromMs, toMs);
   const report = reportText(view);
-  const reportHtml = useMemo(() => (report ? renderMarkdown(report) : ''), [report]);
+  // Never renderMarkdown alone: the report must not load remote images (see reportHtml.ts).
+  const reportHtml = useMemo(() => (report ? renderReportHtml(report) : ''), [report]);
   const latestProgress = useMemo(() => {
     const rounds = Object.keys(view.progress).map(Number);
     return rounds.length ? view.progress[Math.max(...rounds)].trim() : '';
@@ -206,7 +219,7 @@ export function InvestigateDrawer({
   return (
     <Drawer
       title={focusTitle ? `Explain "${focusTitle}"` : `Investigate ${namespace ? `${namespace}/` : ''}${service}`}
-      subtitle={`${new Date(fromMs).toLocaleString()} to ${new Date(toMs).toLocaleString()}${
+      subtitle={`${new Date(range.fromMs).toLocaleString()} to ${new Date(range.toMs).toLocaleString()}${
         environment ? ` · ${environment}` : ''
       }`}
       onClose={onClose}
@@ -236,6 +249,11 @@ export function InvestigateDrawer({
               Claude ({model ?? 'Anthropic'}) reads this service&apos;s metrics, logs and traces with read-only queries
               and writes up what it finds. The data it reads is sent to Anthropic. A run takes a few minutes.
             </div>
+            {range.clamped && (
+              <div className={styles.note}>
+                The selected time range is longer than 7 days, so Claude looks at its last 7 days.
+              </div>
+            )}
             <div>
               <Button icon="ai" onClick={start} disabled={!question.trim()}>
                 Start investigation

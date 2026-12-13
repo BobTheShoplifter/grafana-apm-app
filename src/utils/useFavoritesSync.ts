@@ -46,7 +46,8 @@ function parseRemoteFavorites(raw: string): Set<string> | null {
  * - localStorage is a fast cache for instant rendering (no loading flash)
  * - On mount: remote state replaces local state (deletions propagate across devices)
  * - If remote is empty and local has data, local is seeded to remote (one-time migration)
- * - On user toggle: optimistic local update + debounced write-through to remote
+ * - On user toggle: optimistic local update + debounced write-through to remote; a write still
+ *   waiting when the app unmounts or the page is hidden is sent at once
  *
  * Call this hook once at the app root level.
  */
@@ -109,6 +110,23 @@ export function useFavoritesSync(): void {
     }
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
+    const write = () => {
+      timeoutId = null;
+      const current = [...favoritesStore.getSnapshot()];
+      storage!.setItem(REMOTE_KEY, JSON.stringify(current)).catch(() => {
+        // Silently ignore — localStorage has the data, next toggle retries
+      });
+    };
+
+    // A write still waiting for its debounce is sent now, not dropped: the remote copy is
+    // authoritative, so a toggle that never reaches it is reverted on the next visit.
+    const flush = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        write();
+      }
+    };
+
     const unsubscribe = favoritesStore.subscribe(() => {
       // Suppress write-through until hydration is complete to avoid
       // writing stale local state back to remote
@@ -119,19 +137,16 @@ export function useFavoritesSync(): void {
       if (timeoutId) {
         clearTimeout(timeoutId);
       }
-      timeoutId = setTimeout(() => {
-        const current = [...favoritesStore.getSnapshot()];
-        storage!.setItem(REMOTE_KEY, JSON.stringify(current)).catch(() => {
-          // Silently ignore — localStorage has the data, next toggle retries
-        });
-      }, 1000); // 1s debounce to batch rapid toggles
+      timeoutId = setTimeout(write, 1000); // 1s debounce to batch rapid toggles
     });
+
+    // Leaving the app unmounts this hook; closing or reloading the tab only fires pagehide.
+    window.addEventListener('pagehide', flush);
 
     return () => {
       unsubscribe();
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
+      window.removeEventListener('pagehide', flush);
+      flush();
     };
   }, [storage]);
 }
