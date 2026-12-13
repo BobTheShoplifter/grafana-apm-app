@@ -184,7 +184,9 @@ either source is found, and each part shows only with its source.
   that package version: log lines with `"event":"loaded_packages"` and a `packages` array of
   `name@version` (at most 100 per line, one `batch` id per report), read from the service's
   container logs over the last 75 minutes. The Node instrumentation used here logs them a
-  minute after start and then hourly; any runtime can log the same shape.
+  minute after start and then hourly; any runtime can log the same shape. Only CVEs in an
+  application's dependencies (npm, Python, Java, Go, ... packages) are marked: the image's OS
+  packages are never in a report, so theirs are marked neither loaded nor not loaded.
 - **Runtime threats** are [Falco](https://falco.org) events shipped to Loki by
   falcosidekick's Loki output, which labels each with `rule`, `priority`,
   `k8s_ns_name` and `k8s_pod_name`. An event is tied to a service by the

@@ -217,6 +217,7 @@ function CVETable({
   }, [cves, view, search]);
   const fixable = cves.filter((c) => !!c.fixed).length;
   const loadedCount = cves.filter((c) => c.loaded === true).length;
+  const notLoadedCount = cves.filter((c) => c.loaded === false).length;
   const listed = new Set(cves.map((c) => c.severity));
   // A store may keep the per-CVE series for some severities only (to save series): say which.
   const countsOnly =
@@ -251,8 +252,8 @@ function CVETable({
       {loaded && (
         <p className={styles.muted}>
           {loadedCount} of {cves.length} are in packages the service&apos;s processes load ({loaded.pods} process
-          {loaded.pods === 1 ? '' : 'es'} reported {loaded.count.toLocaleString('en-US')} packages). The others sit in
-          the image without being loaded.
+          {loaded.pods === 1 ? '' : 'es'} reported {loaded.count.toLocaleString('en-US')} packages); {notLoadedCount}{' '}
+          sit in the image without being loaded. OS packages are not in the reports.
         </p>
       )}
       {countsOnly.length > 0 && (
@@ -324,8 +325,12 @@ function CVETable({
                         color="orange"
                         tooltip="A process of the service loads this package version"
                       />
-                    ) : (
+                    ) : c.loaded === false ? (
                       <span className={styles.muted}>Not loaded</span>
+                    ) : (
+                      <span className={styles.muted} title="OS packages are not in the processes' reports">
+                        –
+                      </span>
                     )}
                   </td>
                 )}

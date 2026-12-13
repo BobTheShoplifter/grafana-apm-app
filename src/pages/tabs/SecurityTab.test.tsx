@@ -99,14 +99,25 @@ describe('SecurityTab', () => {
           images: [running.image],
           loaded: false,
         },
+        // An OS package: no process reports it, so it is neither loaded nor "not loaded".
+        {
+          id: 'CVE-2026-3',
+          severity: 'High',
+          package: 'libc6',
+          packageType: 'debian',
+          installed: '2.36-9',
+          images: [running.image],
+        },
       ],
       loaded: { count: 742, pods: 2, at: 1_700_000_000_000 },
     });
     renderTab();
-    expect(await screen.findByText(/1 of 2 are in packages the service's processes load/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 of 3 are in packages the service's processes load/)).toBeInTheDocument();
+    expect(screen.getByText(/1 sit in the image without being loaded/)).toBeInTheDocument();
     const table = screen.getByTestId('security-cves');
     expect(within(table).getByText('Loaded')).toBeInTheDocument();
-    expect(within(table).getByText('Not loaded')).toBeInTheDocument();
+    expect(within(table).getAllByText('Not loaded')).toHaveLength(1);
+    expect(within(table).getByTitle("OS packages are not in the processes' reports")).toBeInTheDocument();
     fireEvent.click(screen.getByText('Loaded at runtime (1)'));
     expect(within(screen.getByTestId('security-cves')).queryByText('CVE-2026-2')).not.toBeInTheDocument();
   });
