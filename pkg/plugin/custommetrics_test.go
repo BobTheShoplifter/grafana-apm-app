@@ -98,8 +98,8 @@ func getCustomMetrics(t *testing.T, app *App) CustomMetricsResponse {
 func TestHandleCustomMetrics(t *testing.T) {
 	t.Run("discovery uses the runtime filter and the otelconfig denylist", func(t *testing.T) {
 		srv, captured := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults("orders_processed_total", "queue_depth"),
-			"count(last_over_time({__name__=":    countResult(3),
+			"group by (__name__)":             nameResults("orders_processed_total", "queue_depth"),
+			"count(last_over_time({__name__=": countResult(3),
 		}, nil)
 		defer srv.Close()
 
@@ -136,8 +136,8 @@ func TestHandleCustomMetrics(t *testing.T) {
 
 	t.Run("enriches from the metadata API and derives chart from type", func(t *testing.T) {
 		srv, _ := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults("orders_processed_total"),
-			"count(last_over_time({__name__=":    countResult(12),
+			"group by (__name__)":             nameResults("orders_processed_total"),
+			"count(last_over_time({__name__=": countResult(12),
 		}, map[string][]queries.MetricMetadata{
 			"orders_processed_total": {{Type: "counter", Help: "Orders processed", Unit: "orders"}},
 		})
@@ -323,7 +323,7 @@ func TestHandleCustomMetricsGuards(t *testing.T) {
 
 	t.Run("flags high-cardinality families over the threshold", func(t *testing.T) {
 		srv, captured := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)":             nameResults("chatty_metric", "quiet_metric"),
+			"group by (__name__)":                            nameResults("chatty_metric", "quiet_metric"),
 			`count(last_over_time({__name__="chatty_metric"`: countResult(150),
 			`count(last_over_time({__name__="quiet_metric"`:  countResult(99),
 		}, nil)
@@ -361,8 +361,8 @@ func TestHandleCustomMetricsGuards(t *testing.T) {
 			names[i] = fmt.Sprintf("custom_metric_%02d", i)
 		}
 		srv, _ := customMetricsMockServer(t, map[string][]queries.PromResult{
-			"group by (__name__)": nameResults(names...),
-			"count(last_over_time({__name__=":    countResult(1),
+			"group by (__name__)":             nameResults(names...),
+			"count(last_over_time({__name__=": countResult(1),
 		}, nil)
 		defer srv.Close()
 
