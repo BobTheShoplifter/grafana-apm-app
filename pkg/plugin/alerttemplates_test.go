@@ -94,7 +94,7 @@ func TestHandleAlertTemplate(t *testing.T) {
 			name:      "error-rate with environment adds matcher and resolves per-env datasource",
 			url:       "/alert-templates/error-rate?namespace=team-a&service=my-svc&environment=prod-gcp",
 			wantDSUID: "mimir-prod-gcp",
-			wantExpr: `sum(rate(traces_span_metrics_calls_total{service_name="my-svc", service_namespace="team-a", k8s_cluster_name="prod-gcp", status_code="STATUS_CODE_ERROR"}[5m]))` +
+			wantExpr: `(sum(rate(traces_span_metrics_calls_total{service_name="my-svc", service_namespace="team-a", k8s_cluster_name="prod-gcp", status_code="STATUS_CODE_ERROR"}[5m])) or vector(0))` +
 				` / sum(rate(traces_span_metrics_calls_total{service_name="my-svc", service_namespace="team-a", k8s_cluster_name="prod-gcp"}[5m]))`,
 			wantName:       "Error rate above 5% – my-svc (prod-gcp)",
 			wantThreshold:  0.05,
@@ -275,7 +275,7 @@ func sloBurnExpr(allSel, longWin, shortWin, budget, factor string) string {
 	}
 	long := ratio(longWin) + " / " + budget
 	short := ratio(shortWin) + " / " + budget
-	return fmt.Sprintf(`%s * (%s >= bool %s)`, long, short, factor)
+	return fmt.Sprintf(`%s * ((%s >= bool %s) or vector(0))`, long, short, factor)
 }
 
 func TestSLOBurnRateTemplate(t *testing.T) {
@@ -692,6 +692,45 @@ func TestCrashLoopBackOffInstantQuery(t *testing.T) {
 		t.Error("expected threshold > 0 for 5 minutes")
 	}
 	assertURLEncoding(t, resp)
+}
+
+// A healthy service must not page as NoData. Where an empty result is the healthy case (no
+// errors in the window, no exception lines, no page loads, no requests at all), the rule says
+// so with noDataState OK, and query failures stay errors. Where traffic exists, the error
+// ratios read 0 rather than an empty vector: a service that never failed has no error series,
+// and an SLO burn whose short window saw no requests is not burning now.
+func TestAlertTemplatesHealthyIsNotNoData(t *testing.T) {
+	for _, tc := range []struct {
+		kind, query  string
+		wantContains []string
+	}{
+		{kind: "error-rate", wantContains: []string{`[5m])) or vector(0)) / sum(rate(`}},
+		{kind: "exception-spike", query: "&hash=abc123"},
+		{kind: "web-vitals"},
+		{kind: "slo-burn-rate", wantContains: []string{`[5m])) or vector(0)) / sum(rate(`, `>= bool 14.4) or vector(0))`}},
+		{kind: "slo-burn-rate", query: "&window=slow", wantContains: []string{`[30m])) or vector(0)) / sum(rate(`, `>= bool 6) or vector(0))`}},
+	} {
+		t.Run(tc.kind+tc.query, func(t *testing.T) {
+			app := newAlertTemplateApp(t)
+			d := decodeAlertTemplate(t, serveAlertTemplate(t, app,
+				"/alert-templates/"+tc.kind+"?namespace=team-a&service=my-svc&environment=prod-gcp"+tc.query)).Defaults
+			if d.NoDataState != "OK" || d.ExecErrState != "Error" {
+				t.Errorf("noDataState=%q execErrState=%q, want OK and Error", d.NoDataState, d.ExecErrState)
+			}
+			expr, _ := d.Queries[0].Model["expr"].(string)
+			for _, want := range tc.wantContains {
+				if !strings.Contains(expr, want) {
+					t.Errorf("expr missing %q:\n  %s", want, expr)
+				}
+			}
+		})
+	}
+	// A rule the developer writes keeps Grafana's own defaults: its empty result means nothing yet.
+	d := decodeAlertTemplate(t, serveAlertTemplate(t, newAlertTemplateApp(t),
+		"/alert-templates/custom?namespace=team-a&service=my-svc&environment=prod-gcp")).Defaults
+	if d.NoDataState != "" {
+		t.Errorf("custom noDataState = %q, want Grafana's default", d.NoDataState)
+	}
 }
 
 func TestNewExceptionsMimirTemplate(t *testing.T) {

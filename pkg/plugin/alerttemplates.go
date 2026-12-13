@@ -397,6 +397,11 @@ func (a *App) teamAlertFolder(req *http.Request, namespace string) (*alertFolder
 // errorRateDefaults builds a Mimir error-ratio rule using the detected
 // spanmetrics calls metric name (never the hardcoded default when a pipeline
 // emits e.g. traces_span_metrics_calls_total).
+//
+// A service that never failed has no error series, so the numerator carries
+// `or vector(0)` (both sides are label-less sums, so it adds no series of its
+// own): a busy healthy service reads 0, not NoData. The expression is empty
+// only without traffic in the window, which has no error rate to alert on.
 func (a *App) errorRateDefaults(ctx context.Context, namespace, service, env, dsUID string) ruleFormDefaults {
 	labels := a.otelCfg.Labels
 	calls := a.callsMetric(ctx)
@@ -412,14 +417,16 @@ func (a *App) errorRateDefaults(ctx context.Context, namespace, service, env, ds
 		fmt.Sprintf(`%s="%s"`, labels.StatusCode, a.otelCfg.StatusCodes.Error)), ", ")
 	allSel := strings.Join(base, ", ")
 
-	expr := fmt.Sprintf(`sum(rate(%s{%s}[5m])) / sum(rate(%s{%s}[5m]))`, calls, errSel, calls, allSel)
+	expr := sloRatioExpr(calls, errSel, allSel, "5m")
 
 	return ruleFormDefaults{
-		Type:        "grafana",
-		Name:        fmt.Sprintf("Error rate above 5%% – %s%s", service, envSuffix(env)),
-		Condition:   "C",
-		EvaluateFor: "5m",
-		Queries:     append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(errorRateThreshold)...),
+		Type:         "grafana",
+		Name:         fmt.Sprintf("Error rate above 5%% – %s%s", service, envSuffix(env)),
+		Condition:    "C",
+		EvaluateFor:  "5m",
+		NoDataState:  "OK",
+		ExecErrState: "Error",
+		Queries:      append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(errorRateThreshold)...),
 		Annotations: []alertKeyValue{
 			{Key: "summary", Value: fmt.Sprintf("More than 5%% of requests to %s are failing (5m window)", service)},
 			{Key: "nais_apm_url", Value: serviceDeepLink(namespace, service, env, "", "", "")},
@@ -461,12 +468,16 @@ func (a *App) exceptionSpikeDefaults(namespace, service, env, fingerprint string
 		issueRef = hashes[0]
 	}
 
+	// No matching line in the window is an empty result, not a zero: Loki has no
+	// series for an exception that did not happen. That is the healthy case.
 	return ruleFormDefaults{
-		Type:        "grafana",
-		Name:        fmt.Sprintf("Exception spike – %s (%s)", service, shortRef(issueRef)),
-		Condition:   "C",
-		EvaluateFor: "5m",
-		Queries:     append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(exceptionSpikeThreshold)...),
+		Type:         "grafana",
+		Name:         fmt.Sprintf("Exception spike – %s (%s)", service, shortRef(issueRef)),
+		Condition:    "C",
+		EvaluateFor:  "5m",
+		NoDataState:  "OK",
+		ExecErrState: "Error",
+		Queries:      append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(exceptionSpikeThreshold)...),
 		Annotations: []alertKeyValue{
 			{Key: "summary", Value: fmt.Sprintf("Frontend exception %s in %s occurred more than %d times in 5m", shortRef(issueRef), service, int(exceptionSpikeThreshold))},
 			// Deep link opens the ExceptionDrawer on the Issues tab (#69 P10,
@@ -533,12 +544,16 @@ func (a *App) webVitalsDefaults(namespace, service, env, dsUID string) ruleFormD
 	expr := fmt.Sprintf(`histogram_quantile(0.75, sum by (%s) (rate(%s{%s}[15m])))`,
 		a.otelCfg.Labels.Le, metric, strings.Join(sel, ", "))
 
+	// Without page loads in the window there is no LCP: a quiet night, not a
+	// slow page.
 	return ruleFormDefaults{
-		Type:        "grafana",
-		Name:        fmt.Sprintf("LCP p75 above 2.5s – %s%s", service, envSuffix(env)),
-		Condition:   "C",
-		EvaluateFor: "5m",
-		Queries:     append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(lcpP75ThresholdMs)...),
+		Type:         "grafana",
+		Name:         fmt.Sprintf("LCP p75 above 2.5s – %s%s", service, envSuffix(env)),
+		Condition:    "C",
+		EvaluateFor:  "5m",
+		NoDataState:  "OK",
+		ExecErrState: "Error",
+		Queries:      append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(lcpP75ThresholdMs)...),
 		Annotations: []alertKeyValue{
 			{Key: "summary", Value: fmt.Sprintf("Largest Contentful Paint p75 for %s is above %dms (Core Web Vitals \"poor\")", service, lcpP75ThresholdMs)},
 			// A UX-health alert, not an issue — stays on the Frontend tab (#69 P10).
@@ -762,7 +777,12 @@ func k8sName(s string) string {
 // factor lives in both the gate and the C threshold. `or vector(0)` on each
 // error numerator makes a zero-error window read as 0 burn instead of an empty
 // result (verified against live span metrics — a healthy busy service returns
-// exactly 0, a burning one returns its long-window multiple).
+// exactly 0, a burning one returns its long-window multiple). The gate carries
+// `or vector(0)` too: a service with requests in the long window but none in
+// the short one (a quiet 5 minutes) is not burning now, so it reads 0 rather
+// than an empty result. Every vector here is a label-less sum, so vector(0)
+// adds no series of its own. Only a service without any request in the long
+// window returns nothing, which is no burn (NoDataState OK).
 func (a *App) sloBurnRateDefaults(ctx context.Context, namespace, service, env, dsUID string, slo float64, window string) ruleFormDefaults {
 	labels := a.otelCfg.Labels
 	calls := a.callsMetric(ctx)
@@ -788,16 +808,18 @@ func (a *App) sloBurnRateDefaults(ctx context.Context, namespace, service, env, 
 
 	longBurn := fmt.Sprintf(`%s / %s`, sloRatioExpr(calls, errSel, allSel, longWin), budget)
 	shortBurn := fmt.Sprintf(`%s / %s`, sloRatioExpr(calls, errSel, allSel, shortWin), budget)
-	expr := fmt.Sprintf(`%s * (%s >= bool %s)`, longBurn, shortBurn, factorStr)
+	expr := fmt.Sprintf(`%s * ((%s >= bool %s) or vector(0))`, longBurn, shortBurn, factorStr)
 
 	sloPct := formatSloPct(slo)
 
 	return ruleFormDefaults{
-		Type:        "grafana",
-		Name:        fmt.Sprintf("%s burn (%sx) – SLO %s – %s%s", tier, factorStr, sloPct, service, envSuffix(env)),
-		Condition:   "C",
-		EvaluateFor: evalFor,
-		Queries:     append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(factor)...),
+		Type:         "grafana",
+		Name:         fmt.Sprintf("%s burn (%sx) – SLO %s – %s%s", tier, factorStr, sloPct, service, envSuffix(env)),
+		Condition:    "C",
+		EvaluateFor:  evalFor,
+		NoDataState:  "OK",
+		ExecErrState: "Error",
+		Queries:      append([]alertQuery{dataQuery(dsUID, expr)}, expressionQueries(factor)...),
 		Annotations: []alertKeyValue{
 			{Key: "summary", Value: fmt.Sprintf(
 				"%s error budget burn on %s: the %s error ratio is above %sx the %s SLO budget (confirmed over %s)",
