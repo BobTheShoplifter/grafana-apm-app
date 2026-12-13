@@ -7,7 +7,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { locationService } from '@grafana/runtime';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ExceptionDrawer } from './ExceptionDrawer';
 import * as client from '../../../../api/client';
 import * as replayApi from '../replay/fetchReplay';
@@ -524,5 +524,164 @@ describe('contextual docs links', () => {
 
     const link = await screen.findByRole('link', { name: /Collect user feedback/ });
     expect(link).toHaveAttribute('href', 'https://doc.nais.io/observability/apm/how-to/collect-user-feedback/');
+  });
+});
+
+describe('browser occurrence counts past the newest lines', () => {
+  const oldestLine = exceptionLine.replace('2026-07-03T10:00:00Z', '2026-07-01T08:00:00Z');
+  // The line query returns a full page (the newest 100), so more occurrences exist.
+  function cappedFetchImpl(exact: 'ok' | 'fail') {
+    return (options: any) => {
+      const query: string = options?.params?.query ?? '';
+      const url: string = options?.url ?? '';
+      if (!query.includes('hash=')) {
+        return of({ data: { data: { result: [] } } });
+      }
+      if (url.endsWith('/loki/api/v1/query')) {
+        if (exact === 'fail') {
+          return throwError(() => new Error('Loki said no'));
+        }
+        const series = (rows: Array<[Record<string, string>, string]>) =>
+          of({ data: { data: { result: rows.map(([metric, v]) => ({ metric, value: [1751536800, v] })) } } });
+        if (query.startsWith('sum by (app_version)')) {
+          return series([
+            [{ app_version: '1.9.0' }, '1234'],
+            [{ app_version: '2.0.0' }, '4000'],
+          ]);
+        }
+        if (query.startsWith('count(sum by (session_id)')) {
+          return series([[{}, '321']]);
+        }
+        if (query.startsWith('count(sum by (user_email, user_username, user_id)')) {
+          return series([[{}, '42']]);
+        }
+        if (query.startsWith('sum by (browser_name, browser_version)')) {
+          return series([[{ browser_name: 'Firefox', browser_version: '140' }, '5234']]);
+        }
+        throw new Error(`unexpected metric query ${query}`);
+      }
+      if (options.params.direction === 'forward') {
+        return of({ data: { data: { result: [{ stream: {}, values: [['1751356800000000000', oldestLine]] }] } } });
+      }
+      const values = Array.from({ length: 100 }, (_, i) => [`${1751536800000 - i * 1000}000000`, exceptionLine]);
+      return of({ data: { data: { result: [{ stream: {}, values }] } } });
+    };
+  }
+
+  it('counts the whole window with metric queries when the newest lines are a full page', async () => {
+    mockFetch.mockImplementation(cappedFetchImpl('ok'));
+    renderDrawer();
+    expect(await screen.findByText(/^5234 occurrences$/)).toBeInTheDocument();
+    expect(screen.getByText(/^321 sessions$/)).toBeInTheDocument();
+    const metricQueries = mockFetch.mock.calls
+      .map(([opts]: [any]) => opts)
+      .filter((opts: any) => opts.url.endsWith('/loki/api/v1/query'));
+    expect(metricQueries).toHaveLength(4);
+    // The oldest line gives first seen.
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ direction: 'forward', limit: '1' }) })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Occurrence context \(5234 occurrences\)/ }));
+    expect(screen.getByText('42 identified')).toBeInTheDocument();
+    expect(screen.getByText(/2\.0\.0, 1\.9\.0/)).toBeInTheDocument();
+  });
+
+  it('marks the counts as a lower bound when the window cannot be counted', async () => {
+    mockFetch.mockImplementation(cappedFetchImpl('fail'));
+    renderDrawer();
+    expect(await screen.findByText(/^100\+ occurrences$/)).toBeInTheDocument();
+    expect(screen.getByText(/^1\+ sessions$/)).toBeInTheDocument();
+  });
+
+  it('asks for no metric queries when the lines hold every occurrence', async () => {
+    renderDrawer();
+    await screen.findByText(/^1 occurrence$/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockFetch.mock.calls.some(([opts]: [any]) => opts.url.endsWith('/loki/api/v1/query'))).toBe(false);
+  });
+});
+
+describe('links out keep the page window', () => {
+  it('opens the logs over the picked range, not the last 6h', async () => {
+    render(
+      <MemoryRouter initialEntries={['/?issueId=v1:abc123&from=now-7d&to=now-1d']}>
+        <ExceptionDrawer
+          hashes={['abc123']}
+          service="my-app"
+          namespace="ns"
+          logsUid="loki-uid"
+          selectedSessionId="sess-1"
+          onSessionChange={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </MemoryRouter>
+    );
+    await screen.findByText(/boom/);
+
+    const hrefs = screen
+      .getAllByRole('link')
+      .map((a) => a.getAttribute('href') ?? '')
+      .filter((href) => href.includes('tab=logs'));
+    expect(hrefs.length).toBeGreaterThan(0);
+    for (const href of hrefs) {
+      const params = new URLSearchParams(href.split('?')[1]);
+      expect(params.get('from')).toBe('now-7d');
+      expect(params.get('to')).toBe('now-1d');
+    }
+  });
+
+  it('opens the logs and traces of a server issue over the picked range', async () => {
+    getIssueOccurrences.mockResolvedValue({
+      fingerprint: 'v1:server1',
+      shape: 'otlp',
+      occurrences: [{ timeMs: 1751536800000, pod: 'app-abc', type: 'IOException', message: 'disk full' }],
+      stats: { total: 1, pods: 1, versions: [] },
+    });
+    render(
+      <MemoryRouter initialEntries={['/?issueId=v1:server1&from=now-7d&to=now-1d']}>
+        <ExceptionDrawer
+          hashes={[]}
+          source="server"
+          service="my-app"
+          namespace="ns"
+          logsUid="loki-uid"
+          selectedSessionId=""
+          onSessionChange={jest.fn()}
+          onClose={jest.fn()}
+        />
+      </MemoryRouter>
+    );
+    const logs = await screen.findByRole('link', { name: /View Raw Loki Log/ });
+    expect(new URLSearchParams(logs.getAttribute('href')!.split('?')[1]).get('from')).toBe('now-7d');
+    const traces = screen.getByRole('link', { name: /View traces with this exception/ });
+    expect(decodeURIComponent(traces.getAttribute('href')!)).toContain('"from":"now-7d","to":"now-1d"');
+  });
+});
+
+describe('page URL sent by the browser', () => {
+  const lineWithPage = (pageUrl: string) => exceptionLine + ` page_url="${pageUrl}"`;
+  const renderWithPage = async (pageUrl: string) => {
+    mockFetch.mockImplementation((options: any) =>
+      (options?.params?.query ?? '').includes('hash=')
+        ? of({ data: { data: { result: [{ stream: {}, values: [['1751536800000000000', lineWithPage(pageUrl)]] }] } } })
+        : of({ data: { data: { result: [] } } })
+    );
+    renderDrawer();
+    await screen.findByText(/boom/);
+    fireEvent.click(screen.getByRole('button', { name: /Occurrence context/ }));
+  };
+
+  it('links an http(s) page', async () => {
+    await renderWithPage('https://shop.example.com/cart');
+    expect(screen.getByRole('link', { name: 'https://shop.example.com/cart' })).toHaveAttribute(
+      'href',
+      'https://shop.example.com/cart'
+    );
+  });
+
+  it('shows any other URL as text, never as a link', async () => {
+    await renderWithPage('javascript:alert(1)');
+    expect(screen.getByText('javascript:alert(1)')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'javascript:alert(1)' })).not.toBeInTheDocument();
   });
 });

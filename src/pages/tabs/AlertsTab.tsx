@@ -19,6 +19,7 @@ import { hasAlertRoutingContext } from '../../utils/alertRouting';
 import { FiringAlertDrawer } from './alerts/FiringAlertDrawer';
 import { errorText } from '../../utils/errorText';
 import { readableRuleText } from './alerts/ruleText';
+import { selectFiringRule } from './alerts/selectFiringRule';
 
 interface AlertsTabProps {
   service: string;
@@ -108,11 +109,27 @@ export function AlertsTab({ service, namespace, environment }: AlertsTabProps) {
 
   // The #32 firing-alert detail drawer is opened purely from the URL
   // (docs/url-contract.md): `firingAlert=<ruleName>` is shareable and resolves
-  // against the rule set this tab already loaded — no new fetch.
+  // against the rule set this tab already loaded — no new fetch. A row adds its
+  // source and group: one name can be several rules.
   const firingAlert = searchParams.get('firingAlert') ?? '';
-  const selectedRule = firingAlert ? rules.find((r) => r.name === firingAlert) : undefined;
-  const openDrawer = useCallback((name: string) => updateParams({ firingAlert: name }), [updateParams]);
-  const closeDrawer = useCallback(() => updateParams({ firingAlert: null }), [updateParams]);
+  const firingAlertSource = searchParams.get('firingAlertSource') ?? '';
+  const firingAlertGroup = searchParams.get('firingAlertGroup') ?? '';
+  const selectedRule = firingAlert
+    ? selectFiringRule(rules, firingAlert, firingAlertSource, firingAlertGroup)
+    : undefined;
+  const openDrawer = useCallback(
+    (rule: ServiceAlertRule) =>
+      updateParams({
+        firingAlert: rule.name,
+        firingAlertSource: rule.source || null,
+        firingAlertGroup: rule.groupName || null,
+      }),
+    [updateParams]
+  );
+  const closeDrawer = useCallback(
+    () => updateParams({ firingAlert: null, firingAlertSource: null, firingAlertGroup: null }),
+    [updateParams]
+  );
 
   const [creating, setCreating] = useState<string | null>(null);
   const createAlert = useCallback(
@@ -285,7 +302,7 @@ function AlertRulesTable({
 }: {
   rules: ServiceAlertRule[];
   styles: ReturnType<typeof getStyles>;
-  onOpenDetail: (ruleName: string) => void;
+  onOpenDetail: (rule: ServiceAlertRule) => void;
 }) {
   return (
     <table className={styles.table}>
@@ -306,7 +323,7 @@ function AlertRulesTable({
             <tr key={`${rule.source ?? ''}:${rule.groupName}:${rule.name}`}>
               <td>
                 {isActive ? (
-                  <button type="button" className={styles.ruleNameButton} onClick={() => onOpenDetail(rule.name)}>
+                  <button type="button" className={styles.ruleNameButton} onClick={() => onOpenDetail(rule)}>
                     {rule.name}
                   </button>
                 ) : (
@@ -328,7 +345,7 @@ function AlertRulesTable({
               </td>
               <td className={styles.narrowCol}>
                 {isActive ? (
-                  <Button size="sm" variant="secondary" fill="text" onClick={() => onOpenDetail(rule.name)}>
+                  <Button size="sm" variant="secondary" fill="text" onClick={() => onOpenDetail(rule)}>
                     Details
                   </Button>
                 ) : rule.source === 'grafana' ? (

@@ -56,6 +56,7 @@ import { ErrorTracking } from './ErrorTracking';
 import { LoadWhenVisible } from '../../../components/LoadWhenVisible';
 import { useInView } from '../../../utils/useInView';
 import { ChangesBar } from '../../../components/WhatChanged/ChangesBar';
+import { TracesEnvNote } from '../TracesEnvNote';
 
 interface Props {
   service: string;
@@ -241,6 +242,7 @@ export function ServiceSummary({ service, namespace, environment, onOpenEndpoint
         tracesUid={tracesUid}
         onOpenEndpoint={onOpenEndpoint}
       />
+      <TracesEnvNote environment={environment} />
       {d?.mode === 'unavailable' && (
         <Alert severity="warning" title="Tempo did not answer">
           {d.note || 'TraceQL metrics are unavailable.'}

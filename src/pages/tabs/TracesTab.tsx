@@ -15,6 +15,7 @@ import { escapeQueryString } from '../../utils/sanitize';
 import { useTimeRange } from '../../utils/timeRange';
 import { TraceBreakdowns } from './traces/TraceBreakdowns';
 import { traceDrawerData } from '../../components/TraceDrawer/traceDrawerData';
+import { TracesEnvNote } from './TracesEnvNote';
 
 /** Map OTel span kind values to TraceQL kind literals. */
 function mapSpanKindToTraceQL(raw: string): string {
@@ -40,6 +41,8 @@ interface TracesTabProps {
   tracesUid: string;
   from: string;
   to: string;
+  /** The picked environment: the traces are not filtered by it (see TracesEnvNote). */
+  environment?: string;
   initialSpan?: string;
   initialStatus?: string;
   initialSpanKind?: string;
@@ -49,6 +52,7 @@ export function TracesTab({
   service,
   namespace,
   tracesUid,
+  environment,
   initialSpan,
   initialStatus,
   initialSpanKind,
@@ -153,6 +157,7 @@ export function TracesTab({
 
   return (
     <div className={styles.wrapper}>
+      <TracesEnvNote environment={environment} />
       <div className={styles.controls}>
         <Input
           prefix={<Icon name="search" />}

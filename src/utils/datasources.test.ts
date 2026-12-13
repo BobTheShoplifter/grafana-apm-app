@@ -320,6 +320,36 @@ describe('usePluginDatasources', () => {
     });
     expect(result.current.isLogsEnvSpecific).toBe(true);
   });
+
+  it('isTracesEnvSpecific is true only for a Tempo override no other environment shares', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        jsonData: {
+          tracesDataSource: {
+            uid: 'shared-tempo',
+            byEnvironment: { prod: { uid: 'prod-tempo' }, dev: { uid: 'shared-tempo' } },
+          },
+        },
+      }),
+    });
+
+    initDatasourceConfig();
+
+    const { result: prod } = renderHook(() => usePluginDatasources('prod'));
+    await waitFor(() => {
+      expect(prod.current.tracesUid).toBe('prod-tempo');
+    });
+    expect(prod.current.isTracesEnvSpecific).toBe(true);
+    // dev's override is the default every other environment reads.
+    const { result: dev } = renderHook(() => usePluginDatasources('dev'));
+    expect(dev.current.isTracesEnvSpecific).toBe(false);
+    // No override at all: the shared default.
+    const { result: staging } = renderHook(() => usePluginDatasources('staging'));
+    expect(staging.current.isTracesEnvSpecific).toBe(false);
+    const { result: none } = renderHook(() => usePluginDatasources());
+    expect(none.current.isTracesEnvSpecific).toBe(false);
+  });
 });
 
 describe('useConfiguredEnvironments', () => {

@@ -52,6 +52,7 @@ import {
   formatTimestampNs,
   formatListWithMore,
   cleanUrl,
+  webUrl,
   Breadcrumb,
   GroupedBreadcrumb,
 } from '../exception-utils';
@@ -162,11 +163,13 @@ export function ExceptionDrawer({
   const fl = otel.faroLoki;
   const clusterLabel = labelOverrides.deploymentEnvLabel || otel.labels.deploymentEnv;
   const clusterStream = environment ? `, ${clusterLabel}="${sanitizeLabelValue(environment)}"` : '';
-  const { fromMs, toMs } = useTimeRange();
+  const { from, to, fromMs, toMs } = useTimeRange();
+  // The links out keep the page's window (as picked: a relative one stays relative).
+  const windowParams = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
 
   // The two data paths (browser hash→Loki, server occurrences endpoint) are
   // abstracted behind this one hook; both resolve to occurrences + stats (#84).
-  const { loading, error, occurrences, stats, shape } = useIssueOccurrences({
+  const { loading, error, occurrences, stats, truncated, shape } = useIssueOccurrences({
     source,
     hashes,
     issueId,
@@ -180,6 +183,8 @@ export function ExceptionDrawer({
     toMs,
     resolving,
   });
+  // More occurrences exist than were read (and counted): the counts are lower bounds.
+  const atLeast = truncated ? '+' : '';
 
   // Browser: selection follows the session URL param (falling back to the most
   // recent). Server: selection is the picked list index (most recent default).
@@ -429,20 +434,20 @@ export function ExceptionDrawer({
   // Logs search takes one term — use the session when known, else the first
   // member hash (merged groups: searching a single member is still useful).
   const logsUrl = exception?.sessionId
-    ? `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&logSearch=${encodeURIComponent(exception.sessionId)}`
-    : `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`;
+    ? `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&logSearch=${encodeURIComponent(exception.sessionId)}`
+    : `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`;
 
   // Server issues have no session or Alloy hash: deep-link the raw backend logs
   // by the error message (kind="" streams, no Faro), and — where Tempo ≥ 2.6 is
   // available — the traces carrying this exception type (#84).
   const serverLogSearch = (exception?.value ?? title ?? '').slice(0, 60);
-  const serverLogsUrl = `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&logSearch=${encodeURIComponent(serverLogSearch)}`;
+  const serverLogsUrl = `${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&logSearch=${encodeURIComponent(serverLogSearch)}`;
   const serverTracesUrl =
     isServer && ds.tracesUid
       ? buildExceptionTracesExploreUrl(ds.tracesUid, service, {
           exceptionType: exception?.type || undefined,
-          from: 'now-6h',
-          to: 'now',
+          from,
+          to,
         })
       : undefined;
   // The *exact* trace this occurrence correlates to (#84 follow-up): the thin log
@@ -539,16 +544,19 @@ export function ExceptionDrawer({
               <div className={styles.impactStrip}>
                 <Icon name="fire" size="sm" />
                 <span>
-                  {stats.total} occurrence{stats.total === 1 ? '' : 's'}
+                  {stats.total}
+                  {atLeast} occurrence{stats.total === 1 && !truncated ? '' : 's'}
                 </span>
                 <span className={styles.impactDivider}>·</span>
                 {isServer ? (
                   <span>
-                    {stats.pods ?? 0} pod{(stats.pods ?? 0) === 1 ? '' : 's'}
+                    {stats.pods ?? 0}
+                    {atLeast} pod{(stats.pods ?? 0) === 1 && !truncated ? '' : 's'}
                   </span>
                 ) : (
                   <span>
-                    {stats.uniqueSessions} session{stats.uniqueSessions === 1 ? '' : 's'}
+                    {stats.uniqueSessions}
+                    {atLeast} session{stats.uniqueSessions === 1 && !truncated ? '' : 's'}
                   </span>
                 )}
                 {stats.firstSeenMs !== undefined && (
@@ -639,7 +647,7 @@ export function ExceptionDrawer({
             )}
 
             {stats && (
-              <ControlledCollapse label={`Occurrence context (last ${stats.total} occurrences)`} isOpen={false}>
+              <ControlledCollapse label={`Occurrence context (${stats.total}${atLeast} occurrences)`} isOpen={false}>
                 <div className={styles.contextImpactContainer}>
                   <div className={styles.contextColumn}>
                     <h5 className={styles.subSectionTitle}>Most Recent Occurrence</h5>
@@ -700,7 +708,7 @@ export function ExceptionDrawer({
                           <MetaItem
                             label="URL"
                             value={cleanUrl(exception.pageUrl)}
-                            link={cleanUrl(exception.pageUrl)}
+                            link={webUrl(cleanUrl(exception.pageUrl))}
                             icon="link"
                           />
                           <MetaItem label="Page ID / Route" value={exception.pageId} icon="compass" />
@@ -758,7 +766,7 @@ export function ExceptionDrawer({
                     <div className={styles.metaList}>
                       {isServer ? (
                         <>
-                          <MetaItem label="Occurrences" value={`${stats.total}`} icon="fire" />
+                          <MetaItem label="Occurrences" value={`${stats.total}${atLeast}`} icon="fire" />
                           <MetaItem label="Distinct Pods" value={stats.pods ? `${stats.pods} pods` : '0'} icon="cube" />
                           <MetaItem
                             label="App Versions"
@@ -770,12 +778,14 @@ export function ExceptionDrawer({
                         <>
                           <MetaItem
                             label="Impacted Users"
-                            value={stats.uniqueUsers > 0 ? `${stats.uniqueUsers} identified` : '0 (Anonymous)'}
+                            value={
+                              stats.uniqueUsers > 0 ? `${stats.uniqueUsers}${atLeast} identified` : '0 (Anonymous)'
+                            }
                             icon="users-alt"
                           />
                           <MetaItem
                             label="Unique Sessions"
-                            value={stats.uniqueSessions ? `${stats.uniqueSessions} sessions` : '0'}
+                            value={stats.uniqueSessions ? `${stats.uniqueSessions}${atLeast} sessions` : '0'}
                             icon="user"
                           />
                           <MetaItem label="App Versions" value={formatListWithMore(stats.appVersions, 4)} icon="cube" />
@@ -888,7 +898,7 @@ export function ExceptionDrawer({
                     </>
                   )}
                   <a
-                    href={`${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&from=now-6h&to=now${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`}
+                    href={`${PLUGIN_BASE_URL}/services/${nsSegment}/${encodeURIComponent(service)}?tab=logs&${windowParams}${envParam}&includeFaro=true&kindFilter=exception&logSearch=${encodeURIComponent(hashes[0] ?? '')}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className={styles.footerLink}

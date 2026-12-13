@@ -15,6 +15,12 @@ interface IssuesTabProps {
   service: string;
   namespace: string;
   environment?: string;
+  /**
+   * Whether this is the tab on screen. Visited tabs stay mounted (hidden), and the Issues and
+   * Frontend tabs both open the drawer from `issueId`: only the active one renders it, so one
+   * drawer opens, and none over another tab.
+   */
+  active?: boolean;
 }
 
 /**
@@ -26,7 +32,7 @@ interface IssuesTabProps {
  * pure server-issue triage. Time controls live in the global page header
  * (HeaderTimeControls); this tab just consumes the shared from/to URL params.
  */
-export function IssuesTab({ service, namespace, environment }: IssuesTabProps) {
+export function IssuesTab({ service, namespace, environment, active = true }: IssuesTabProps) {
   const styles = useStyles2(getStyles);
   const ds = usePluginDatasources(environment || undefined);
   // Shared with the Frontend tab (#69 P10) — an issueId deep link opens the
@@ -69,7 +75,7 @@ export function IssuesTab({ service, namespace, environment }: IssuesTabProps) {
           </div>
         </>
       )}
-      {(drawerLoading || (drawerHashes && drawerHashes.length > 0) || drawerSource === 'server') && (
+      {active && (drawerLoading || (drawerHashes && drawerHashes.length > 0) || drawerSource === 'server') && (
         <ExceptionDrawer
           key={selectedIssueId || selectedHash}
           hashes={drawerHashes ?? []}

@@ -242,6 +242,44 @@ describe('AlertsTab (#32/#33 home)', () => {
     expect(screen.queryByRole('link', { name: /Open in Grafana Alerting/ })).not.toBeInTheDocument();
   });
 
+  it('opens the rule of the row clicked when two rules share a name', async () => {
+    const rule = (source: 'mimir' | 'grafana', groupName: string, firing: boolean, expression: string) => ({
+      name: 'OrdersHighErrorRate',
+      state: firing ? 'firing' : 'inactive',
+      severity: 'critical',
+      summary: `${source} rule`,
+      description: '',
+      activeSince: firing ? new Date(Date.now() - 20 * 60_000).toISOString() : '',
+      activeCount: firing ? 1 : 0,
+      groupName,
+      source,
+      expression,
+      firingState: firing
+        ? {
+            state: 'firing',
+            activeCount: 1,
+            instances: [{ state: 'firing', value: '0.12', labels: {} }],
+            value: '0.12',
+          }
+        : { state: 'inactive', activeCount: 0, instances: [] },
+    });
+    getServiceAlerts.mockResolvedValue({
+      rules: [
+        rule('mimir', 'orders-mimir', true, 'mimir_expr > 1'),
+        rule('grafana', 'orders-grafana', true, 'grafana_expr > 1'),
+      ],
+    });
+
+    renderTab();
+    const triggers = await screen.findAllByRole('button', { name: 'OrdersHighErrorRate' });
+    fireEvent.click(triggers[1]);
+
+    await waitFor(() => expect(screen.getByText('Current value')).toBeInTheDocument());
+    // Each row shows its summary; the drawer shows the opened rule's again.
+    expect(screen.getAllByText('grafana rule').length).toBeGreaterThan(1);
+    expect(screen.getAllByText('mimir rule')).toHaveLength(1);
+  });
+
   it.each([
     ['Web Vitals (LCP)', 'web-vitals'],
     ['CrashLoopBackOff', 'crash-loop-back-off'],

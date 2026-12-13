@@ -13,6 +13,112 @@ export function msToNs(ms: number): string {
 }
 
 /**
+ * The newest lines the drawer reads for a browser issue. When it gets this many, more exist,
+ * and the counts come from metric queries over the whole window (browserWindowStats).
+ */
+export const BROWSER_OCCURRENCE_LIMIT = 100;
+
+/** An instant Loki metric query over [fromMs, toMs]: one value per series. */
+async function lokiWindowQuery(
+  logsUid: string,
+  query: (range: string) => string,
+  fromMs: number,
+  toMs: number
+): Promise<Array<{ metric: Record<string, string>; value: number }>> {
+  const range = `[${Math.max(1, Math.ceil((toMs - fromMs) / 1000))}s]`;
+  const res = await lastValueFrom(
+    getBackendSrv().fetch<any>({
+      url: `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/query`,
+      params: { query: query(range), time: msToNs(toMs) },
+      method: 'GET',
+    })
+  );
+  return (res.data?.data?.result ?? []).map((r: any) => ({ metric: r.metric ?? {}, value: Number(r.value?.[1] ?? 0) }));
+}
+
+/** The labels of a query's series with a value, most occurrences first. */
+function seriesLabels(
+  rows: Array<{ metric: Record<string, string>; value: number }>,
+  label: (m: Record<string, string>) => string
+): string[] {
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const key = label(r.metric);
+    if (key && r.value > 0) {
+      counts.set(key, (counts.get(key) ?? 0) + r.value);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+}
+
+/**
+ * A browser issue's numbers over the whole window, for when its newest lines do not hold all
+ * of it: occurrences and app versions, sessions, users and browsers from metric queries, and
+ * first seen from the oldest line. `pipeline` is the issue's log query (selector, line filter,
+ * logfmt and hash filter). Last seen is not here: the newest line has it. Rejects when any
+ * query fails.
+ */
+export async function browserWindowStats(
+  logsUid: string,
+  pipeline: string,
+  fromMs: number,
+  toMs: number
+): Promise<Omit<AggregatedStats, 'lastSeenMs'>> {
+  const [byVersion, sessions, users, browsers, oldest] = await Promise.all([
+    lokiWindowQuery(logsUid, (r) => `sum by (app_version) (count_over_time(${pipeline} ${r}))`, fromMs, toMs),
+    lokiWindowQuery(
+      logsUid,
+      (r) => `count(sum by (session_id) (count_over_time(${pipeline} | session_id!="" ${r})))`,
+      fromMs,
+      toMs
+    ),
+    lokiWindowQuery(
+      logsUid,
+      (r) =>
+        `count(sum by (user_email, user_username, user_id) (count_over_time(${pipeline} ` +
+        `| user_email!="" or user_username!="" or user_id!="" ${r})))`,
+      fromMs,
+      toMs
+    ),
+    lokiWindowQuery(
+      logsUid,
+      (r) => `sum by (browser_name, browser_version) (count_over_time(${pipeline} | browser_name!="" ${r}))`,
+      fromMs,
+      toMs
+    ),
+    lastValueFrom(
+      getBackendSrv().fetch<any>({
+        url: `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/query_range`,
+        params: { query: pipeline, limit: '1', direction: 'forward', start: msToNs(fromMs), end: msToNs(toMs) },
+        method: 'GET',
+      })
+    ),
+  ]);
+  // The oldest line of all streams (each stream's first value is its oldest). Its time is the
+  // browser's, like the newest lines'; Loki's nanoseconds (to the millisecond) when it has none.
+  let first: [string, string] | undefined;
+  for (const stream of oldest.data?.data?.result ?? []) {
+    const v: [string, string] | undefined = stream.values?.[0];
+    if (v && (!first || Number(v[0].slice(0, -6)) < Number(first[0].slice(0, -6)))) {
+      first = v;
+    }
+  }
+  let firstSeenMs: number | undefined;
+  if (first) {
+    const ts = Date.parse(parseLogfmt(first[1]).timestamp ?? '');
+    firstSeenMs = Number.isFinite(ts) ? ts : Number(first[0].slice(0, -6));
+  }
+  return {
+    total: byVersion.reduce((sum, r) => sum + (r.value > 0 ? r.value : 0), 0),
+    appVersions: seriesLabels(byVersion, (m) => m.app_version ?? ''),
+    uniqueSessions: sessions[0]?.value ?? 0,
+    uniqueUsers: users[0]?.value ?? 0,
+    browsers: seriesLabels(browsers, (m) => `${m.browser_name ?? ''} ${m.browser_version ?? ''}`.trim()),
+    firstSeenMs,
+  };
+}
+
+/**
  * One occurrence as the drawer renders it. Browser occurrences carry the Faro
  * session/browser/user fields; server occurrences carry pod/level and reuse
  * type/value/stacktrace/timestamp. The absence of `sessionId` on server
@@ -267,7 +373,7 @@ export function useIssueOccurrences(opts: UseIssueOccurrencesOptions): UseIssueO
         url: `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/query_range`,
         params: {
           query,
-          limit: '100',
+          limit: String(BROWSER_OCCURRENCE_LIMIT),
           start: msToNs(fromMs),
           end: msToNs(toMs),
         },
@@ -356,8 +462,25 @@ export function useIssueOccurrences(opts: UseIssueOccurrencesOptions): UseIssueO
           lastSeenMs,
         });
         setOccurrences(Array.from(uniqueSessionsMap.values()));
-        setTruncated(undefined);
         setLoading(false);
+        // A full page of lines is only the newest ones: the numbers above are what they hold,
+        // shown as a lower bound until the whole window's arrive (and kept so if they fail).
+        const capped = total >= BROWSER_OCCURRENCE_LIMIT;
+        setTruncated(capped || undefined);
+        if (!capped) {
+          return;
+        }
+        browserWindowStats(logsUid, query, fromMs, toMs)
+          .then((exact) => {
+            if (cancelled) {
+              return;
+            }
+            setStats({ ...exact, lastSeenMs });
+            setTruncated(undefined);
+          })
+          .catch(() => {
+            // The sample's numbers stay, marked as a lower bound.
+          });
       })
       .catch((err) => {
         if (!cancelled) {

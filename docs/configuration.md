@@ -82,6 +82,11 @@ a Tempo UID and/or Loki UID:
 When a user selects an environment filter, the app resolves the matching
 datasource UID. If no override exists, the default datasource is used.
 
+Trace queries are not filtered by environment: an environment's traces are its
+own only when its Tempo override is a datasource no other environment uses.
+Otherwise the Traces, Backend and Database tabs say that what they read from
+traces covers every environment.
+
 ### Alert notification environment
 
 Grafana alert templates use the selected **data environment** to filter

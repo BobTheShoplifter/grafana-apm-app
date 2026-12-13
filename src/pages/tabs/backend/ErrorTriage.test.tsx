@@ -36,21 +36,30 @@ const group = (fp: string, lastSeen: number, extra: Partial<ErrorTrackingGroup> 
 });
 
 describe('groupStatus', () => {
+  const step = 60_000;
   const g = group('a', now - 60_000);
   it('is open without a state or when reopened', () => {
-    expect(groupStatus(g)).toBe('open');
-    expect(groupStatus(g, { status: 'active', updatedAt: now, updatedBy: 'x' })).toBe('open');
+    expect(groupStatus(g, step)).toBe('open');
+    expect(groupStatus(g, step, { status: 'active', updatedAt: now, updatedBy: 'x' })).toBe('open');
   });
   it('is resolved until the group is seen after the resolve, then regressed', () => {
-    expect(groupStatus(g, { status: 'resolved', updatedAt: now, updatedBy: 'x' })).toBe('resolved');
-    expect(groupStatus(g, { status: 'resolved', updatedAt: now - 120_000, updatedBy: 'x' })).toBe('regressed');
+    expect(groupStatus(g, step, { status: 'resolved', updatedAt: now, updatedBy: 'x' })).toBe('resolved');
+    expect(groupStatus(g, step, { status: 'resolved', updatedAt: now - 180_000, updatedBy: 'x' })).toBe('regressed');
+  });
+  it('does not call a group regressed for errors in the bucket the resolve fell in', () => {
+    // lastSeen is the end of the newest bucket: its errors may all be from before the resolve.
+    const resolvedMidBucket = { status: 'resolved' as const, updatedAt: now - 90_000, updatedBy: 'x' };
+    expect(groupStatus(g, step, resolvedMidBucket)).toBe('resolved');
+    // A bucket that starts at or after the resolve is a new error.
+    const resolvedAtBucketStart = { status: 'resolved' as const, updatedAt: now - 120_000, updatedBy: 'x' };
+    expect(groupStatus(g, step, resolvedAtBucketStart)).toBe('regressed');
   });
   it('measures a regression from the status change, not a later assignment', () => {
-    const state = { status: 'resolved' as const, statusAt: now - 120_000, updatedAt: now, updatedBy: 'x' };
-    expect(groupStatus(g, state)).toBe('regressed');
+    const state = { status: 'resolved' as const, statusAt: now - 180_000, updatedAt: now, updatedBy: 'x' };
+    expect(groupStatus(g, step, state)).toBe('regressed');
   });
   it('keeps ignored groups ignored', () => {
-    expect(groupStatus(g, { status: 'ignored', updatedAt: now - 120_000, updatedBy: 'x' })).toBe('ignored');
+    expect(groupStatus(g, step, { status: 'ignored', updatedAt: now - 180_000, updatedBy: 'x' })).toBe('ignored');
   });
   it('shows regressed groups among the open ones', () => {
     expect(inView('regressed', 'open')).toBe(true);

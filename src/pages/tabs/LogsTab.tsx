@@ -86,14 +86,17 @@ export function LogsTab({
   // re-resolve), so the scene rebuilds and re-queries the fresh window.
   const { fromMs, toMs } = useTimeRange();
 
-  // Fetch available pod names for this service, from the first pod label its streams carry.
+  // Fetch available pod names for this service, from the first pod label its streams carry, in
+  // the picked window (without start and end, Loki answers for its own default of the last 6h).
   useEffect(() => {
     const controller = new AbortController();
     const clusterMatcher = clusterFilter ? `, ${envLabel}="${sanitizeLabelValue(clusterFilter)}"` : '';
     const selector = encodeURIComponent(`{${serviceNameLabel}="${sanitizeLabelValue(service)}"${clusterMatcher}}`);
+    // Loki takes nanoseconds; string concatenation keeps them exact.
+    const window = `&start=${Math.floor(fromMs)}000000&end=${Math.floor(toMs)}000000`;
     const podsFor = (label: string): Promise<string[]> =>
       fetch(
-        `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/label/${label}/values?query=${selector}`,
+        `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/label/${label}/values?query=${selector}${window}`,
         { signal: controller.signal }
       )
         .then((r) => r.json())
@@ -112,7 +115,7 @@ export function LogsTab({
       /* ignore */
     });
     return () => controller.abort();
-  }, [service, logsUid, serviceNameLabel, clusterFilter, envLabel]);
+  }, [service, logsUid, serviceNameLabel, clusterFilter, envLabel, fromMs, toMs]);
 
   const scene = useMemo(() => {
     // Resolve against the shared URL range (fromMs/toMs) rather than the raw

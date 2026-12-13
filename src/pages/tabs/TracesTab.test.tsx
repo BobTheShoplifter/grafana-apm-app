@@ -171,4 +171,12 @@ describe('TracesTab search ordering', () => {
       })
     );
   });
+
+  it('says the list is every environment when the picked one shares Tempo', () => {
+    // No per-environment Tempo is configured, so prod reads the shared default.
+    render(
+      <TracesTab service="my-svc" namespace="team-a" tracesUid="tempo-uid" from="now-5m" to="now" environment="prod" />
+    );
+    expect(screen.getByText('Traces from every environment')).toBeInTheDocument();
+  });
 });

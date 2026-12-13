@@ -178,14 +178,33 @@ describe('CodeChanges', () => {
 });
 
 describe('diffTreeFrame', () => {
-  it("is Grafana's flame graph diff frame: baseline in value/self, comparison in valueRight/selfRight", () => {
+  it("is Grafana's flame graph diff frame: both sides in value/self, comparison in valueRight/selfRight", () => {
     const frame = diffTreeFrame(diff.tree!, 'nanoseconds');
     const field = (name: string) => frame.fields.find((f) => f.name === name)!;
     expect(frame.fields.map((f) => f.name)).toEqual(['level', 'label', 'value', 'self', 'valueRight', 'selfRight']);
     expect(field('label').values).toEqual(['total', 'handle', 'parse']);
-    expect(field('value').values).toEqual([100, 60, 30]);
+    // Grafana takes the baseline as value - valueRight: 100, 60 and 30 before.
+    expect(field('value').values).toEqual([300, 220, 150]);
+    expect(field('self').values).toEqual([0, 30, 150]);
     expect(field('valueRight').values).toEqual([200, 160, 120]);
+    expect(field('selfRight').values).toEqual([0, 20, 120]);
     expect(field('value').config.unit).toBe('ns');
     expect(diffTreeFrame(diff.tree!, 'bytes').fields[2].config.unit).toBe('bytes');
+  });
+
+  it('gives a function that is new after the deploy its width and nothing before', () => {
+    const frame = diffTreeFrame({
+      names: ['total', 'old', 'fresh'],
+      labels: [0, 1, 2],
+      levels: [0, 1, 1],
+      values: [50, 50, 0],
+      self: [0, 50, 0],
+      valuesRight: [90, 40, 50],
+      selfRight: [0, 40, 50],
+    });
+    const field = (name: string) => frame.fields.find((f) => f.name === name)!.values;
+    const before = field('value').map((v: number, i: number) => v - field('valueRight')[i]);
+    expect(field('value')[2]).toBe(50);
+    expect(before).toEqual([50, 50, 0]);
   });
 });

@@ -155,6 +155,7 @@ alert is shareable as a deep link without a new route:
 | Param         | Meaning                                                                                                                                                                                                                                                                                                                                                     |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `firingAlert` | Alert **rule name** (not a UID — the ruler→Grafana rule-UID join is out of scope, #33 Phase 2). Opens the read-only detail drawer for that rule, resolved against the Alerts tab's already-loaded rule set (`getServiceAlerts`) — no extra fetch. When the name resolves to no firing rule (state cleared, rule gone), the drawer degrades to "state unavailable". |
+| `firingAlertSource`, `firingAlertGroup` | Optional: the rule's source (`mimir` or `grafana`) and group. A row of the rule table sets them, because one name can be several rules (Mimir and Grafana, or several groups). Without them, or when they match nothing any more, the name resolves to an active rule of that name before an inactive one. |
 
 The drawer's own outbound links reuse existing contracts: the RED-panel link
 targets `tab=backend&from={activeAt-15m}&to=now`, and the best-effort
@@ -169,7 +170,9 @@ legacy `exceptionHash`) resolve identically on **both** `tab=issues` (#69 P1,
 the unified triage surface) and `tab=frontend` (the compact browser-scoped
 row) via the shared `useExceptionDrawerState` hook
 (`src/pages/tabs/frontend/useExceptionDrawer.ts`) — a link built for one tab
-still opens the drawer if shared or bookmarked with the other:
+still opens the drawer if shared or bookmarked with the other. Visited tabs stay
+mounted, so only the tab on screen renders the drawer: one drawer at a time, and
+none over the other tabs while the params stay in the URL.
 
 ```
 /a/nais-apm-app/services/{namespace}/{service}?tab=issues&environment={env}&issueId={fingerprint}[&exceptionSessionId={id}]

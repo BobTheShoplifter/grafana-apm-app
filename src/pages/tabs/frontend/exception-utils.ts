@@ -187,3 +187,20 @@ export function cleanUrl(url?: string): string | undefined {
   }
   return url.endsWith('.') ? url.slice(0, -1) : url;
 }
+
+/**
+ * The URL when it is a web page's (http or https), else undefined. For values a browser sent,
+ * such as Faro's page_url: anyone can send one, and a javascript: or data: URL as a link would
+ * run when clicked. Shown as text instead. Pure.
+ */
+export function webUrl(url?: string): string | undefined {
+  if (!url) {
+    return undefined;
+  }
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}

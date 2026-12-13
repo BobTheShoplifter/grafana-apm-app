@@ -58,6 +58,8 @@ export interface ReplayData {
   events: ReplayEventWithTime[];
   mode: ReplayMode;
   chunkCount: number;
+  /** The session has more lines than one replay reads (REPLAY_MAX_LINES): it stops early. */
+  truncated?: boolean;
 }
 
 export interface ReplayProbeResult {
@@ -73,6 +75,67 @@ const SUPPORTED_ENC = 'gzip+b64';
 /** Millisecond timestamp → Loki nanosecond string (string concat avoids float precision loss). */
 function msToNs(ms: number): string {
   return `${Math.floor(ms)}000000`;
+}
+
+/** Lines per Loki request: a single-event session has one line per rrweb event. */
+const REPLAY_PAGE_LINES = 1000;
+/** The most lines one replay reads, page by page; past it the replay stops early (and says so). */
+export const REPLAY_MAX_LINES = 20 * REPLAY_PAGE_LINES;
+
+/** Whether nanosecond timestamp a is before b (decimal strings, too long for a number). */
+function nsBefore(a: string, b: string): boolean {
+  return a.length !== b.length ? a.length < b.length : a < b;
+}
+
+/** The nanosecond after `ns` (a decimal string). */
+function nsAfter(ns: string): string {
+  const digits = ns.split('');
+  for (let i = digits.length - 1; i >= 0; i--) {
+    if (digits[i] !== '9') {
+      digits[i] = String(Number(digits[i]) + 1);
+      return digits.join('');
+    }
+    digits[i] = '0';
+  }
+  return `1${digits.join('')}`;
+}
+
+/**
+ * Every line of the session in the window, oldest first, page by page: Loki returns at most a
+ * page per request. Each page starts at the newest line the last one read, so lines on that
+ * nanosecond come twice; the callers drop duplicates anyway (Loki retries make them too).
+ */
+async function fetchReplayLines(opts: ReplayQueryOptions): Promise<{ lines: string[]; truncated: boolean }> {
+  const query = buildReplayPipeline(opts);
+  const end = msToNs(opts.toMs);
+  let start = msToNs(opts.fromMs);
+  const lines: string[] = [];
+  for (let read = 0; read < REPLAY_MAX_LINES; read += REPLAY_PAGE_LINES) {
+    const res = await lastValueFrom(
+      getBackendSrv().fetch<any>({
+        url: `/api/datasources/proxy/uid/${encodeURIComponent(opts.logsUid)}/loki/api/v1/query_range`,
+        params: { query, limit: String(REPLAY_PAGE_LINES), direction: 'forward', start, end },
+        method: 'GET',
+      })
+    );
+    let count = 0;
+    let newest = start;
+    for (const stream of res.data?.data?.result ?? []) {
+      for (const [ts, line] of (stream.values ?? []) as Array<[string, string]>) {
+        count++;
+        lines.push(line);
+        if (nsBefore(newest, ts)) {
+          newest = ts;
+        }
+      }
+    }
+    if (count < REPLAY_PAGE_LINES) {
+      return { lines, truncated: false };
+    }
+    // A full page all on one nanosecond would be read forever: move past it.
+    start = newest === start ? nsAfter(start) : newest;
+  }
+  return { lines, truncated: true };
 }
 
 /**
@@ -158,47 +221,32 @@ function assembleSingles(events: ReplayEventWithTime[]): ReplayData {
  * timestamp (format B). Returns null when the session has neither in the range.
  */
 export async function fetchReplay(opts: ReplayQueryOptions): Promise<ReplayData | null> {
-  const res = await lastValueFrom(
-    getBackendSrv().fetch<any>({
-      url: `/api/datasources/proxy/uid/${encodeURIComponent(opts.logsUid)}/loki/api/v1/query_range`,
-      params: {
-        query: buildReplayPipeline(opts),
-        limit: '1000',
-        direction: 'forward',
-        start: msToNs(opts.fromMs),
-        end: msToNs(opts.toMs),
-      },
-      method: 'GET',
-    })
-  );
+  const { lines, truncated } = await fetchReplayLines(opts);
 
   const fl = otel.faroLoki;
-  const streams = res.data?.data?.result ?? [];
   const chunks: Array<{ seq: number; mode?: string; enc?: string; data: string }> = [];
   const singles: ReplayEventWithTime[] = [];
-  streams.forEach((stream: any) => {
-    (stream.values ?? []).forEach((val: [string, string]) => {
-      const p = parseLogfmt(val[1]);
-      if (p[fl.replayChunkField]) {
-        chunks.push({
-          seq: Number(p.event_data_chunk_seq),
-          mode: p.event_data_mode,
-          enc: p.event_data_enc,
-          data: p[fl.replayChunkField],
-        });
-        return;
-      }
-      const single = p[fl.replayEventField] ? decodeReplayEvent(p[fl.replayEventField]) : null;
-      if (single) {
-        singles.push(single);
-      }
-    });
-  });
+  for (const line of lines) {
+    const p = parseLogfmt(line);
+    if (p[fl.replayChunkField]) {
+      chunks.push({
+        seq: Number(p.event_data_chunk_seq),
+        mode: p.event_data_mode,
+        enc: p.event_data_enc,
+        data: p[fl.replayChunkField],
+      });
+      continue;
+    }
+    const single = p[fl.replayEventField] ? decodeReplayEvent(p[fl.replayEventField]) : null;
+    if (single) {
+      singles.push(single);
+    }
+  }
 
   // Chunks win: a session that has them is a @nais/apm session and takes the original path
   // untouched. Only a session with no chunks at all falls through to the single-event format.
   if (chunks.length === 0) {
-    return singles.length > 0 ? assembleSingles(singles) : null;
+    return singles.length > 0 ? { ...assembleSingles(singles), ...(truncated ? { truncated } : {}) } : null;
   }
 
   chunks.sort((a, b) => a.seq - b.seq);
@@ -224,6 +272,7 @@ export async function fetchReplay(opts: ReplayQueryOptions): Promise<ReplayData 
     events,
     mode: chunks.some((c) => c.mode === 'recording') ? 'recording' : 'snapshot',
     chunkCount: decoded,
+    ...(truncated ? { truncated } : {}),
   };
 }
 
