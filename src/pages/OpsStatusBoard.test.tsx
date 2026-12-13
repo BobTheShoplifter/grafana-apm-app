@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import OpsStatusBoard from './OpsStatusBoard';
 import { getServices } from '../api/client';
+import { config } from '@grafana/runtime';
 
 jest.mock('../api/client', () => ({
   getServices: jest.fn(() =>
@@ -87,5 +88,20 @@ describe('OpsStatusBoard', () => {
     renderBoard('/ops?rotation=0&environment=prod');
     expect(await screen.findByText('checkout')).toBeInTheDocument();
     expect(screen.queryByText('payments')).not.toBeInTheDocument();
+  });
+
+  it("links the plugin configuration under Grafana's sub-path", async () => {
+    const subUrl = config.appSubUrl;
+    config.appSubUrl = '/grafana';
+    try {
+      mockWatchlist.watchlist = [];
+      renderBoard('/ops');
+      expect(await screen.findByRole('link', { name: 'plugin configuration' })).toHaveAttribute(
+        'href',
+        '/grafana/plugins/nais-apm-app'
+      );
+    } finally {
+      config.appSubUrl = subUrl;
+    }
   });
 });

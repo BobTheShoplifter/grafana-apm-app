@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { PluginPage } from '@grafana/runtime';
+import { config, PluginPage } from '@grafana/runtime';
 import {
   Alert,
   Button,
@@ -452,7 +452,7 @@ function OpsStatusBoard() {
                   <h3>No services configured</h3>
                   <p>
                     Add services directly from this dashboard, or use the{' '}
-                    <a href={`/plugins/nais-apm-app`}>plugin configuration</a> as a fallback.
+                    <a href={`${config.appSubUrl ?? ''}/plugins/nais-apm-app`}>plugin configuration</a> as a fallback.
                   </p>
                   <Button variant="secondary" onClick={openPicker}>
                     Add services
