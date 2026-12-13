@@ -39,14 +39,15 @@ func (a *App) queryOperations(
 	ctx context.Context,
 	caps queries.Capabilities,
 	namespace, service, environment string,
-	_, to time.Time,
+	from, to time.Time,
 ) []queries.OperationSummary {
 	logger := log.DefaultLogger.With("handler", "operations")
 	callsMetric := caps.SpanMetrics.CallsMetric
 	durationUnit := caps.SpanMetrics.DurationUnit
 	durationBucket := caps.SpanMetrics.DurationMetric
 
-	rangeStr := "[5m]"
+	// Over the selected window (as the endpoints table), not the last 5 minutes before `to`.
+	rangeStr := computeRangeStr(from, to)
 
 	// Build label filter
 	labelFilter := a.otelCfg.ServiceFilter(service, namespace)

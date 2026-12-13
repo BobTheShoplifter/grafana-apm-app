@@ -16,7 +16,8 @@ Contents:
 - [Other experimental endpoints](#other-experimental-endpoints)
 
 > **Point-in-time endpoints.** `operations`, `endpoints`, `runtime` (and `jobs`)
-> evaluate an *instant* query at `to`. When querying historical mock/backfill
+> evaluate an *instant* query at `to` (`operations` and `endpoints` over the
+> window `[from, to]`, clamped to 5m..24h). When querying historical mock/backfill
 > data, set `to` inside the data window or you will get empty results.
 
 ---
@@ -135,7 +136,7 @@ curl -s ".../services/teamsykmelding/syk-dig-backend/health?from=1783176000&to=1
 
 Per-span-name RED metrics. Returns a **JSON array** of `OperationSummary`.
 Params: `namespace`, `service` (path), `environment`, `from`, `to`. Instant query
-at `to`. Cached 30 s.
+at `to` over the window (rate range `[from, to]`, clamped to 5m..24h). Cached 30 s.
 
 **OperationSummary**: `spanName`, `spanKind` (formatted), `spanKindRaw` (raw
 label), `rate`, `errorRate`, `p50Duration`, `p95Duration`, `p99Duration`,
