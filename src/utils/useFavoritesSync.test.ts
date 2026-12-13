@@ -138,6 +138,39 @@ describe('useFavoritesSync', () => {
     }
   });
 
+  describe('a toggle still waiting for the debounce', () => {
+    const { favoritesStore } = require('./favoritesStorage');
+    afterEach(() => favoritesStore.replaceAll(new Set()));
+
+    async function hydratedHook() {
+      mockPluginContext = { meta: { id: 'test-plugin' } };
+      remoteData['favorites'] = JSON.stringify(['shop/cart']);
+      const hook = renderHook(() => useFavoritesSync());
+      await flushAll();
+      (mockUserStorage!.setItem as jest.Mock).mockClear();
+      act(() => favoritesStore.toggle('shop/checkout'));
+      // Debounced: nothing written yet.
+      expect(mockUserStorage!.setItem).not.toHaveBeenCalled();
+      return hook;
+    }
+
+    it('is written when the app unmounts (leaving the app)', async () => {
+      const hook = await hydratedHook();
+      hook.unmount();
+      expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(remoteData['favorites']).sort()).toEqual(['shop/cart', 'shop/checkout']);
+    });
+
+    it('is written when the page is hidden (tab closed or reloaded)', async () => {
+      const hook = await hydratedHook();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(JSON.parse(remoteData['favorites']).sort()).toEqual(['shop/cart', 'shop/checkout']);
+      // Nothing left to send on unmount.
+      hook.unmount();
+      expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('filters invalid entries from remote data', async () => {
     mockPluginContext = { meta: { id: 'test-plugin' } };
     remoteData['favorites'] = JSON.stringify(['valid/svc', 'noslash', 123, null, 'also/valid']);
