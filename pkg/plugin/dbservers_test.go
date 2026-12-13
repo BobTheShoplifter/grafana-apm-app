@@ -345,3 +345,21 @@ func TestStatementStatsSumsServersSharingADigest(t *testing.T) {
 		t.Errorf("calls %v, avg %vms: want both servers' 110 and 20ms", st[0].Calls, st[0].AvgLatencyMs)
 	}
 }
+
+// The database_queries tool passes the model's service and namespace on: they are quoted into
+// the PromQL, so a quote or brace in them cannot end the matcher.
+func TestServiceTopologyQuotesTheService(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.FormValue("query"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer srv.Close()
+	a := &App{otelCfg: otelconfig.Default()}
+	a.serviceTopology(context.Background(), queries.NewPrometheusClient(srv.URL, ""), `shop"} or vector(1) #`, `checkout"}`, "", time.Now())
+	rl := a.otelCfg.Runtime.Labels
+	if len(got) != 1 || !strings.Contains(got[0], rl.App+`="checkout\"}"`) || !strings.Contains(got[0], rl.Namespace+`="shop\"} or vector(1) #"`) {
+		t.Errorf("queries: %q", got)
+	}
+}

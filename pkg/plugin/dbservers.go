@@ -462,8 +462,15 @@ func buildDBHosts(counts, p95s []tmSeries) []DatabaseHost {
 // and the Kubernetes namespace its pods run in ("" when not one). Without runtime metrics, the
 // topology is where its environment runs when that is one place (the services that do export
 // runtime metrics say where); empty when unknown.
+//
+// service and namespace may come from the Investigate model (the database_queries tool): they
+// are quoted as PromQL strings, never pasted in.
 func (a *App) serviceTopology(ctx context.Context, prom *queries.PrometheusClient, namespace, service, env string, at time.Time) (map[string]string, string) {
-	filter := a.otelCfg.RuntimeFilter(service, namespace)
+	rl := a.otelCfg.Runtime.Labels
+	filter := rl.App + "=" + promStr(service)
+	if namespace != "" {
+		filter += ", " + rl.Namespace + "=" + promStr(namespace)
+	}
 	if m := envMatcher(a.otelCfg.Labels.DeploymentEnv, env); m != "" {
 		filter += ", " + m
 	}
