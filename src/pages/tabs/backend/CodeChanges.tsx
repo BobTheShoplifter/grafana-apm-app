@@ -245,19 +245,22 @@ function fieldUnit(unit?: string): string {
 
 /**
  * The merged tree as Grafana's flame graph takes a diff: depth-first rows with level, label,
- * value and self of the baseline (before), and valueRight and selfRight of the comparison
- * (after). Pure, for tests.
+ * value and self of both sides together, and valueRight and selfRight of the comparison
+ * (after). Grafana reads the baseline as value - valueRight (and the totals likewise), while
+ * the backend's tree keeps the two sides apart (values and self are the side before). Pure,
+ * for tests.
  */
 export function diffTreeFrame(tree: ProfileDiffTree, unit?: string): DataFrame {
   const config = { unit: fieldUnit(unit) };
+  const both = (before: number[], after: number[]) => before.map((v, i) => v + (after[i] ?? 0));
   return createDataFrame({
     name: 'diff',
     meta: { preferredVisualisationType: 'flamegraph' },
     fields: [
       { name: 'level', type: FieldType.number, values: tree.levels },
       { name: 'label', type: FieldType.string, values: tree.labels.map((i) => tree.names[i] ?? '') },
-      { name: 'value', type: FieldType.number, values: tree.values, config },
-      { name: 'self', type: FieldType.number, values: tree.self, config },
+      { name: 'value', type: FieldType.number, values: both(tree.values, tree.valuesRight), config },
+      { name: 'self', type: FieldType.number, values: both(tree.self, tree.selfRight), config },
       { name: 'valueRight', type: FieldType.number, values: tree.valuesRight, config },
       { name: 'selfRight', type: FieldType.number, values: tree.selfRight, config },
     ],
