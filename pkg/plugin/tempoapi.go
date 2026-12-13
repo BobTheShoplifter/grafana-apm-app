@@ -23,9 +23,15 @@ type tempoAPI struct {
 	headers http.Header
 	token   string
 	client  *http.Client
+	// maxBody caps an answer's size (tempoMaxBody when 0).
+	maxBody int64
 }
 
-const tempoAPITimeout = 45 * time.Second
+const (
+	tempoAPITimeout = 45 * time.Second
+	// tempoMaxBody is the largest answer read; a larger one is an error.
+	tempoMaxBody = 32 << 20
+)
 
 func (a *App) newTempoAPI(ctx context.Context, headers http.Header, uid string) *tempoAPI {
 	base := a.proxyURL(uid)
@@ -50,13 +56,28 @@ func (t *tempoAPI) get(ctx context.Context, path string, q url.Values) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	// The rest of a body is drained so the connection is reused, but not past the cap: draining
+	// an oversized answer would hold the connection, and the caller's concurrency slot, until
+	// the client timeout.
+	drain := true
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		if drain {
+			_, _ = io.Copy(io.Discard, resp.Body)
+		}
 		resp.Body.Close() //nolint:errcheck
 	}()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	limit := t.maxBody
+	if limit <= 0 {
+		limit = tempoMaxBody
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
+		drain = false
 		return nil, err
+	}
+	if int64(len(body)) > limit {
+		drain = false
+		return nil, fmt.Errorf("tempo %s answered more than %d bytes", path, limit)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("tempo %s returned HTTP %d: %s", path, resp.StatusCode, truncateStr(string(body)))
