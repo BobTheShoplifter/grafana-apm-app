@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -135,10 +136,17 @@ func (a *App) reportErrorTypes(ctx context.Context, api *tempoAPI, namespace, se
 	for i, p := range pieces {
 		wg.Add(1)
 		key := tempoMemoKey(api, "report-errors", errQuery, strconv.FormatInt(p[0].Unix(), 10), strconv.FormatInt(p[1].Unix(), 10))
+		// Tempo stamps a bucket at its end: a day's last hour is the next day's first stamp, read
+		// by the next piece. The last piece has no next one, so it keeps everything it got, or
+		// the period's last hour would be dropped (as in errorTypesRange).
+		toMs := p[1].UnixMilli()
+		if i == len(pieces)-1 {
+			toMs = math.MaxInt64
+		}
 		go run(key, p[1], func(ctx context.Context) ([]tmSeries, error) {
 			return api.metricsRange(ctx, errQuery, p[0], p[1], reportErrorStep)
 		}, func(s []tmSeries) {
-			parts[i] = tmPart{series: s, fromMs: p[0].UnixMilli(), toMs: p[1].UnixMilli()}
+			parts[i] = tmPart{series: s, fromMs: p[0].UnixMilli(), toMs: toMs}
 		})
 	}
 	for i := range probes {

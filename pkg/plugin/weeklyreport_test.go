@@ -620,3 +620,28 @@ func TestWeeklyReportSaysWhenErrorTypesCoverEveryEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Tempo stamps a bucket at its end, the sample at T counting (T-step, T], so the period's last
+// hour is the bucket stamped at to. The report keeps it: an error type thrown only then is new.
+func TestReportErrorTypesKeepThePeriodsLastHour(t *testing.T) {
+	reportTempoAnswers = newChangeMemo[[]tmSeries]()
+	a := &App{otelCfg: otelconfig.Default()}
+	to := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	win := reportWindow{period: "week", from: to.Add(-reportWeek), to: to}
+	api, _ := fakeTempo(t, func(q string, start, end time.Time, st time.Duration) []tmSeries {
+		if !strings.Contains(q, "status=error") {
+			return []tmSeries{{Labels: map[string]string{}, Points: []tmPoint{{TimeMs: start.UnixMilli(), Value: 100}}}}
+		}
+		s := tmSeries{Labels: map[string]string{"resource.service.name": "orders", "event.exception.type": "LateError"}}
+		for ts := start.Truncate(st); !ts.After(end); ts = ts.Add(st) {
+			if ts.Equal(to) {
+				s.Points = append(s.Points, tmPoint{TimeMs: ts.UnixMilli(), Value: 12})
+			}
+		}
+		return []tmSeries{s}
+	})
+	res := a.reportErrorTypes(context.Background(), api, "shop", "", win, to.Add(time.Hour), log.DefaultLogger)
+	if o := res.byService["orders"]; len(o) != 1 || o[0].Type != "LateError" || o[0].Count != 12 {
+		t.Errorf("orders %+v, want LateError from the period's last hour (info %+v)", o, res.info)
+	}
+}
