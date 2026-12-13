@@ -1,8 +1,8 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import OpsStatusBoard from './OpsStatusBoard';
-import { getServices } from '../api/client';
+import { getServices, ServiceSummary } from '../api/client';
 import { config } from '@grafana/runtime';
 
 jest.mock('../api/client', () => ({
@@ -39,17 +39,34 @@ jest.mock('../utils/useOpsWatchlist', () => ({
   useOpsWatchlist: () => mockWatchlist,
 }));
 
+const answerServices = jest.mocked(getServices).getMockImplementation();
+
 afterEach(() => {
   mockWatchlist.watchlist = WATCHLIST;
+  jest.mocked(getServices).mockImplementation(answerServices);
 });
 
-function renderBoard(route: string) {
-  return render(
+function board(route: string) {
+  return (
     <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <OpsStatusBoard />
     </MemoryRouter>
   );
 }
+
+function renderBoard(route: string) {
+  return render(board(route));
+}
+
+const sending = (name: string): ServiceSummary => ({
+  name,
+  namespace: 'shop',
+  environment: 'prod',
+  rate: 5,
+  errorRate: 0,
+  p95Duration: 80,
+  durationUnit: 'ms',
+});
 
 describe('OpsStatusBoard', () => {
   it('shows an absolute window in the shared time picker and keeps its own refresh interval', async () => {
@@ -81,6 +98,26 @@ describe('OpsStatusBoard', () => {
     expect(await screen.findByRole('button', { name: 'payments: No Data' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^checkout: / })).not.toHaveAccessibleName('checkout: No Data');
     expect(screen.getAllByText('NO DATA')).toHaveLength(1);
+  });
+
+  it('shows no NO DATA card for a just-added service while the previous answer is still shown', async () => {
+    const { rerender } = renderBoard('/ops?rotation=0');
+    expect(await screen.findByText('checkout')).toBeInTheDocument();
+
+    // payments is added and sends, but the board's answer is still the one for the old watchlist.
+    const pending: Array<(services: ServiceSummary[]) => void> = [];
+    jest.mocked(getServices).mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    mockWatchlist.watchlist = [...WATCHLIST, { namespace: 'shop', service: 'payments', environment: 'prod' }];
+    rerender(board('/ops?rotation=0'));
+    await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+    expect(screen.getByText('checkout')).toBeInTheDocument();
+    expect(screen.queryByText('payments')).not.toBeInTheDocument();
+    expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
+
+    // The answer for the new watchlist shows it with its numbers.
+    act(() => pending.forEach((resolve) => resolve([sending('checkout'), sending('payments')])));
+    expect(await screen.findByRole('button', { name: /^payments: / })).not.toHaveAccessibleName('payments: No Data');
+    expect(screen.queryByText('NO DATA')).not.toBeInTheDocument();
   });
 
   it('shows a service sending in an environment for an entry saved without one', async () => {

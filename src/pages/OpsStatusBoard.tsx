@@ -144,18 +144,27 @@ function OpsStatusBoard() {
   );
 
   const watchlistParam = useMemo(() => [...new Set(watchlist.map((w) => `${w.namespace}/${w.service}`))], [watchlist]);
+  const watchlistParamKey = watchlistParam.join('\n');
 
-  // Fetch services — we filter to watchlist client-side, but pass filters to backend for performance
+  // Fetch services — we filter to watchlist client-side, but pass filters to backend for performance.
+  // Each answer carries the watchlist it was fetched for: useFetch keeps showing the previous
+  // answer while a changed watchlist loads (and after that load fails).
   const {
-    data: fetchResult,
+    data: fetched,
     loading: servicesLoading,
     error: servicesError,
     refetch,
-  } = useFetch<ServiceSummary[]>(
-    () => getServices(fromMs, toMs, 60, false, { services: watchlistParam }),
+  } = useFetch<{ key: string; services: ServiceSummary[] }>(
+    () =>
+      getServices(fromMs, toMs, 60, false, { services: watchlistParam }).then((services) => ({
+        key: watchlistParamKey,
+        services,
+      })),
     [fromMs, toMs, watchlistParam],
     { skip: watchlistLoading }
   );
+  const fetchResult = fetched?.services ?? null;
+  const answersWatchlist = fetched?.key === watchlistParamKey;
 
   // Fetch previous period for delta arrows (skip for sm cards)
   const isRelativeRange = from.startsWith('now');
@@ -225,9 +234,11 @@ function OpsStatusBoard() {
 
   // Watched services with no data in the window. They stay on the board as NO DATA cards: a
   // service that stops sending is the one the board must not lose. An entry without an
-  // environment (saved before entries had one) counts as sending if any environment is.
+  // environment (saved before entries had one) counts as sending if any environment is. Only an
+  // answer for the current watchlist can say a service is silent: an older one never asked
+  // about a service added since.
   const silentServices = useMemo(() => {
-    if (!fetchResult) {
+    if (!fetchResult || !answersWatchlist) {
       return [];
     }
     const sending = new Set<string>();
@@ -251,7 +262,7 @@ function OpsStatusBoard() {
       }
     }
     return [...silent.values()];
-  }, [fetchResult, watchlist, envFilters]);
+  }, [fetchResult, answersWatchlist, watchlist, envFilters]);
 
   // Previous-period map
   const previousMap = useMemo(() => {
