@@ -733,6 +733,50 @@ func TestHandleDatabases(t *testing.T) {
 	}
 }
 
+// A server's statements, one statement and its tables are read from the environment's metrics
+// datasource, and an answer for one environment is never served for another.
+func TestDatabaseServerPartsReadTheEnvironmentsDatasource(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/datasources/proxy/uid/"), "/")
+		mu.Lock()
+		hits[uid]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL,
+		settings: queries.PluginSettings{MetricsDataSource: queries.EnvAwareDataSource{UID: "dev",
+			ByEnvironment: map[string]queries.DataSourceRef{"prod": {UID: "prod"}}}}}
+	app.capCache = &cachedCapabilities{caps: defaultCaps(), fetchedAt: time.Now()}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+	for i, path := range []string{"/databases/mysql~east~shop~orders/statements?", "/databases/mysql~east~shop~orders/tables?",
+		"/databases/mysql~east~shop~orders/statement?schema=shop&digest=abcdef0123&"} {
+		// A window of its own: the page-load memo shares one datasource's answers between parts.
+		from := 1767607200 + int64(i)*7200
+		for _, env := range []string{"prod", "dev"} {
+			mu.Lock()
+			before := hits[env]
+			mu.Unlock()
+			q := fmt.Sprintf("from=%d&to=%d", from, from+3600)
+			if env == "prod" {
+				q += "&environment=prod"
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+q, nil))
+			mu.Lock()
+			after := hits[env]
+			mu.Unlock()
+			if w.Code != http.StatusOK || after == before {
+				t.Errorf("%s (%s): status %d, the %s datasource was not asked", path, env, w.Code, env)
+			}
+		}
+	}
+}
+
 func TestPlanSeriesCoversThePartialEnds(t *testing.T) {
 	from := time.Date(2026, 1, 5, 10, 1, 0, 0, time.UTC)
 	plan := planSpanMetrics(from, from.Add(2*time.Hour), true)

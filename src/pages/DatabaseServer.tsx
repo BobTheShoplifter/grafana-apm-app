@@ -99,18 +99,22 @@ function DatabaseServer() {
   const isPostgres = row?.kind === 'postgres' && !row.ambiguous;
   const hasStatements = isMySQL || isPostgres;
   const [stmtRef, stmtVisible] = useInView('400px', topSettled && hasStatements);
-  const statements = useFetch<DBStatementsResponse>(() => getDatabaseStatements(id, fromMs, toMs), [id, fromMs, toMs], {
-    skip: !hasStatements || !stmtVisible,
-  });
+  const statements = useFetch<DBStatementsResponse>(
+    () => getDatabaseStatements(id, fromMs, toMs, envFilter || undefined),
+    [id, fromMs, toMs, envFilter],
+    { skip: !hasStatements || !stmtVisible }
+  );
   const stmtServices = useFetch<DBStatementServicesResponse>(
     () => getDatabaseStatementServices(id, fromMs, toMs, tracesUid, envFilter || undefined),
     [id, fromMs, toMs, tracesUid, envFilter],
     { skip: !hasStatements || !tracesUid || !statements.data || !ties.data }
   );
   const [tablesRef, tablesVisible] = useInView('300px', topSettled && isMySQL);
-  const tables = useFetch<DBTablesResponse>(() => getDatabaseTables(id, fromMs, toMs), [id, fromMs, toMs], {
-    skip: !isMySQL || !tablesVisible,
-  });
+  const tables = useFetch<DBTablesResponse>(
+    () => getDatabaseTables(id, fromMs, toMs, envFilter || undefined),
+    [id, fromMs, toMs, envFilter],
+    { skip: !isMySQL || !tablesVisible }
+  );
   const byDigest = useMemo(() => servicesByDigest(stmtServices.data), [stmtServices.data]);
 
   const sceneInput: DbSceneInput | undefined =
@@ -398,6 +402,7 @@ function DatabaseServer() {
         <StatementDrawer
           kind={row?.kind}
           serverId={id}
+          environment={envFilter || undefined}
           schema={stmtParam.schema}
           digest={stmtParam.digest}
           listed={listedStatement}

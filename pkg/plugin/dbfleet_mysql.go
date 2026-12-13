@@ -251,20 +251,22 @@ func buildStatements(res []queries.PromResult, limit int) DBStatementsResponse {
 	return resp
 }
 
-// handleDatabaseStatements serves GET /databases/{id}/statements?from=&to=
+// handleDatabaseStatements serves GET /databases/{id}/statements?from=&to=&environment=
+// The environment picks the metrics datasource (requestContext), so it is in the cache key.
 func (a *App) handleDatabaseStatements(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
 	}
 	ctx := a.requestContext(req)
 	id := strings.TrimSpace(req.PathValue("id"))
+	env := parseEnvironment(req)
 	from, to := parseTimeRange(req)
 	prom := a.dbProm(ctx)
 	if prom == nil || id == "" {
 		writeJSON(w, DBStatementsResponse{Statements: []DBStatementRow{}, Note: "metrics datasource not configured"})
 		return
 	}
-	ck := cacheKey("dbstatements", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), id)
+	ck := cacheKey("dbstatements", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), env, id)
 	a.writeCached(w, ck, "querying the server's statements failed", func() (any, error) {
 		return a.queryStatements(ctx, prom, id, from, to), nil
 	})
@@ -483,7 +485,7 @@ func (a *App) queryStatementServices(ctx context.Context, headers http.Header, p
 
 var reDigestHex = regexp.MustCompile(`^[0-9a-fA-F]{8,128}$`)
 
-// handleDatabaseStatement serves GET /databases/{id}/statement?schema=&digest=&from=&to=
+// handleDatabaseStatement serves GET /databases/{id}/statement?schema=&digest=&from=&to=&environment=
 func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
@@ -499,7 +501,7 @@ func (a *App) handleDatabaseStatement(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	from, to := parseTimeRange(req)
-	ck := cacheKey("dbstatement", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), id, schema, digest)
+	ck := cacheKey("dbstatement", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), parseEnvironment(req), id, schema, digest)
 	a.writeCached(w, ck, "querying the statement failed", func() (any, error) {
 		return a.queryStatementDetail(ctx, prom, a.cachedOrDetectCapabilities(ctx), id, schema, digest, from, to), nil
 	})
@@ -795,20 +797,21 @@ func buildTables(res []queries.PromResult, checkUnused bool) DBTablesResponse {
 	return resp
 }
 
-// handleDatabaseTables serves GET /databases/{id}/tables?from=&to=
+// handleDatabaseTables serves GET /databases/{id}/tables?from=&to=&environment=
 func (a *App) handleDatabaseTables(w http.ResponseWriter, req *http.Request) {
 	if !requireGET(w, req) {
 		return
 	}
 	ctx := a.requestContext(req)
 	id := strings.TrimSpace(req.PathValue("id"))
+	env := parseEnvironment(req)
 	from, to := parseTimeRange(req)
 	prom := a.dbProm(ctx)
 	if prom == nil || id == "" {
 		writeJSON(w, DBTablesResponse{Tables: []DBTableRow{}, UnusedNote: "metrics datasource not configured"})
 		return
 	}
-	ck := cacheKey("dbtables", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), id)
+	ck := cacheKey("dbtables", req.Header.Get("X-Grafana-Org-Id"), roundedUnix(from), roundedUnix(to), env, id)
 	a.writeCached(w, ck, "querying the server's tables failed", func() (any, error) {
 		return a.queryTables(ctx, prom, id, from, to), nil
 	})

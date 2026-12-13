@@ -129,13 +129,16 @@ const tables: DBTablesResponse = {
 const statementDetail: DBStatementDetailResponse = { found: true, statement: statements.statements[0], timeline };
 
 const mockGetServer = jest.fn((id: string) => Promise.resolve(id.startsWith('redis') ? redis : mysql));
+const mockGetStatements = jest.fn((..._args: unknown[]) => Promise.resolve(statements));
+const mockGetTables = jest.fn((..._args: unknown[]) => Promise.resolve(tables));
+const mockGetStatement = jest.fn((..._args: unknown[]) => Promise.resolve(statementDetail));
 jest.mock('../api/databases', () => ({
   getDatabaseServer: (id: string) => mockGetServer(id),
   getDatabaseTies: () => Promise.resolve(ties),
-  getDatabaseStatements: () => Promise.resolve(statements),
+  getDatabaseStatements: (...args: unknown[]) => mockGetStatements(...args),
   getDatabaseStatementServices: () => Promise.resolve(services),
-  getDatabaseTables: () => Promise.resolve(tables),
-  getDatabaseStatement: () => Promise.resolve(statementDetail),
+  getDatabaseTables: (...args: unknown[]) => mockGetTables(...args),
+  getDatabaseStatement: (...args: unknown[]) => mockGetStatement(...args),
 }));
 
 jest.mock('../utils/datasources', () => ({
@@ -212,6 +215,27 @@ describe('DatabaseServer', () => {
       '{ resource.service.name="checkout" }',
       expect.any(Number),
       expect.any(Number)
+    );
+  });
+
+  it('reads the statements, a statement and the tables from the environment asked for', async () => {
+    const id = 'mysql~east~monitoring~orders-db';
+    renderServer(`/databases/${id}?environment=prod`);
+    const stmts = await screen.findByTestId('db-statements');
+    await within(stmts).findByText('checkout');
+    expect(await screen.findByText('shop.orders.idx_status')).toBeInTheDocument();
+    fireEvent.click(within(stmts).getAllByRole('row')[1]);
+    expect(await screen.findByText('Services that run it')).toBeInTheDocument();
+    // The environment picks the metrics datasource the server's numbers are read from.
+    expect(mockGetStatements).toHaveBeenLastCalledWith(id, expect.any(Number), expect.any(Number), 'prod');
+    expect(mockGetTables).toHaveBeenLastCalledWith(id, expect.any(Number), expect.any(Number), 'prod');
+    expect(mockGetStatement).toHaveBeenLastCalledWith(
+      id,
+      'shop',
+      'aaaa1111',
+      expect.any(Number),
+      expect.any(Number),
+      'prod'
     );
   });
 

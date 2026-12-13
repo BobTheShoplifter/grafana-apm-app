@@ -1905,6 +1905,7 @@ paths:
         time, errors and flags. Up to 200, by time.
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
@@ -1977,6 +1978,7 @@ paths:
       summary: One MySQL statement digest over the window and its charts (calls, time per call, rows per call).
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
         - name: schema
@@ -2009,6 +2011,7 @@ paths:
         of the window (never the primary key).
       parameters:
         - { $ref: "#/components/parameters/dbServerId" }
+        - { $ref: "#/components/parameters/environment" }
         - { $ref: "#/components/parameters/from" }
         - { $ref: "#/components/parameters/to" }
       responses:
