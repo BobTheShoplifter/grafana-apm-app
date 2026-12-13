@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,7 +66,7 @@ func TestWorkloadChangeLegsForAService(t *testing.T) {
 	q := joinLegs(a.workloadChangeLegs(changeTarget{namespace: "shop", service: "checkout"}, time.Minute, allChangeMetrics(a)))
 	for _, want := range []string{
 		`kube_pod_container_status_restarts_total{container="checkout", namespace="shop"}[60s] offset 60s`,
-		`pod=~"checkout-[a-z0-9]+(-[a-z0-9]+)?"`,
+		`pod=~"checkout-` + k8sPodSuffix + `"`,
 		`scaletargetref_name="checkout"`,
 		`rollout_phase{exported_namespace="shop", name="checkout"}[60s]`,
 		`rollout_phase{namespace="shop", name="checkout"}[60s]`,
@@ -375,7 +376,7 @@ func TestWarningEventsQuery(t *testing.T) {
 	for _, want := range []string{
 		`{job="kubernetes-events", namespace="shop", ` + a.otelCfg.Labels.DeploymentEnv + `="prod"}`,
 		"|= `type=Warning` | logfmt | type=\"Warning\"",
-		"| name=~`web\\.app|keda-hpa-web\\.app|web\\.app-[a-z0-9]+|web\\.app-[a-z0-9]+-[a-z0-9]+`",
+		"| name=~`web\\.app|keda-hpa-web\\.app|web\\.app-" + k8sPodSuffix + "`",
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("query lacks %q:\n%s", want, q)
@@ -385,6 +386,42 @@ func TestWarningEventsQuery(t *testing.T) {
 	q = a.warningEventsQuery(s, changeTarget{namespace: "shop"}, "prod")
 	if !strings.Contains(q, "| json") || !strings.Contains(q, "| namespace=`shop`") || strings.Contains(q, "name=~") || strings.Contains(q, "prod") {
 		t.Errorf("JSON stream without labels, whole namespace:\n%s", q)
+	}
+}
+
+// A service's pods and objects are told from a sibling's by the parts Kubernetes generates: the
+// StatefulSet checkout-redis (pods checkout-redis-0) or the Job checkout-migrate are not checkout's.
+func TestServiceObjectPatternsSkipSiblings(t *testing.T) {
+	pods := regexp.MustCompile("^(?:" + podNamePattern("checkout") + ")$")
+	objects := regexp.MustCompile("^(?:" + eventObjectPattern("checkout") + ")$")
+	long := strings.Repeat("c", 50)
+	longPods := regexp.MustCompile("^(?:" + podNamePattern(long) + ")$")
+	for _, name := range []string{
+		"checkout-5f7b9c8d64-x2k4p", // Deployment or Rollout
+		"checkout-0", "checkout-12", // StatefulSet
+		"checkout-x7k2p",          // Job
+		"checkout-29421840-x7k2p", // a CronJob's Job
+	} {
+		if !pods.MatchString(name) || !objects.MatchString(name) {
+			t.Errorf("%s is the service's pod", name)
+		}
+	}
+	// Over 58 characters the ReplicaSet's name is cut before the pod's id is added.
+	if name := long + "-5f7b9c8" + "x2k4p"; !longPods.MatchString(name) {
+		t.Errorf("%s is the service's pod", name)
+	}
+	for _, name := range []string{"checkout", "checkout-5f7b9c8d64", "keda-hpa-checkout", "checkout-29421840"} {
+		if !objects.MatchString(name) {
+			t.Errorf("%s is the service's object", name)
+		}
+	}
+	for _, name := range []string{
+		"checkout-redis-0", "checkout-redis", "checkout-worker-5f7b9c8d64-x2k4p", "checkout-worker-x7k2p",
+		"checkout-migrate-x7k2p", "checkout-api-0",
+	} {
+		if pods.MatchString(name) || objects.MatchString(name) {
+			t.Errorf("%s is a sibling's, not the service's", name)
+		}
 	}
 }
 
