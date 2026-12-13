@@ -374,7 +374,7 @@ func (a *App) runtimeTimeline(ctx context.Context, client *queries.PrometheusCli
 		defer wg.Done()
 		svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 		if environment != "" {
-			svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+			svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 		}
 		discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, to)
 		if err != nil {

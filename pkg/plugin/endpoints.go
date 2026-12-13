@@ -82,7 +82,7 @@ func (a *App) queryEndpoints(
 
 	baseFilter := a.otelCfg.ServiceFilter(service, namespace)
 	if environment != "" {
-		baseFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		baseFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 	// A span is gRPC when it carries the gRPC service: the "grpc" category's rule, which also
 	// tells which inbound endpoints are gRPC methods.

@@ -123,7 +123,7 @@ func (a *App) queryGraphQLMetrics(ctx context.Context, namespace, service, envir
 	// Most Nav services have app=service_name and namespace=service_namespace.
 	svcFilter := fmt.Sprintf(`app="%s", namespace="%s"`, service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	// Single discovery query: find all graphql-related metric names for this service

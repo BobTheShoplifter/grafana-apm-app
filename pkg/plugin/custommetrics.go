@@ -117,7 +117,7 @@ func (a *App) queryCustomMetrics(ctx context.Context, namespace, service, enviro
 
 	svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	discoveryQuery := fmt.Sprintf(

@@ -160,7 +160,7 @@ func (a *App) queryHealth(
 		svcFilter = a.otelCfg.ServiceFilter(service, namespace)
 	}
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	// --- Aggregate health queries ---
@@ -354,7 +354,7 @@ func (a *App) queryDegradedDeps(
 	serverLabel := cfg.Labels.Server
 	envLabelFilter := ""
 	if environment != "" {
-		envLabelFilter = fmt.Sprintf(`, %s="%s"`, cfg.Labels.DeploymentEnv, environment)
+		envLabelFilter = ", " + envMatcher(cfg.Labels.DeploymentEnv, environment)
 	}
 
 	depRate := fmt.Sprintf(

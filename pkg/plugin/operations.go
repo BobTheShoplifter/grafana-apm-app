@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -52,7 +51,7 @@ func (a *App) queryOperations(
 	// Build label filter
 	labelFilter := a.otelCfg.ServiceFilter(service, namespace)
 	if environment != "" {
-		labelFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		labelFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	groupBy := a.otelCfg.Labels.SpanName + ", " + a.otelCfg.Labels.SpanKind

@@ -45,7 +45,7 @@ func (a *App) queryRuntimeMetrics(ctx context.Context, namespace, service, envir
 	rt := a.otelCfg.Runtime
 	svcFilter := a.otelCfg.RuntimeFilter(service, namespace)
 	if environment != "" {
-		svcFilter += fmt.Sprintf(`, %s="%s"`, a.otelCfg.Labels.DeploymentEnv, environment)
+		svcFilter += ", " + envMatcher(a.otelCfg.Labels.DeploymentEnv, environment)
 	}
 
 	discovered, err := discoverRuntimeMetrics(ctx, client, svcFilter, at)
