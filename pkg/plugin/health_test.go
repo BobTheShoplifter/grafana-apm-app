@@ -1,9 +1,16 @@
 package plugin
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/otelconfig"
 	"github.com/nais/grafana-otel-plugin/pkg/plugin/queries"
 )
@@ -286,5 +293,37 @@ func TestWrapOffset(t *testing.T) {
 				t.Errorf("wrapOffset() = %q, want %q", got, tt.expected)
 			}
 		})
+	}
+}
+
+// Service-graph durations are seconds whatever unit the span metrics use: read as milliseconds,
+// a dependency's p95 going from 100ms to 500ms was a 0.4ms rise and never flagged.
+func TestDegradedDependencyLatencyIsInSeconds(t *testing.T) {
+	cfg := otelconfig.Default()
+	dep := map[string]string{cfg.Labels.Server: "payments"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.FormValue("query")
+		val := ""
+		switch {
+		case strings.Contains(q, "request_server_seconds_bucket") && strings.Contains(q, "offset"):
+			val = "0.1"
+		case strings.Contains(q, "request_server_seconds_bucket"):
+			val = "0.5"
+		case strings.Contains(q, "request_total") && !strings.Contains(q, "failed"):
+			val = "10"
+		}
+		res := []queries.PromResult{}
+		if val != "" {
+			res = append(res, queries.PromResult{Metric: dep, Value: queries.NewPromValue(1, val)})
+		}
+		_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector", Result: res}})
+	}))
+	defer srv.Close()
+	caps := defaultCaps() // span metrics in milliseconds
+	app := newTestApp(t, srv.URL, caps)
+	ctx := withAuthContext(context.Background(), queries.NewPrometheusClient(srv.URL, ""))
+	deps := app.queryDegradedDeps(ctx, caps, "checkout", "", time.Now(), "[1h]", " offset 3600s", log.DefaultLogger)
+	if len(deps) != 1 || !deps[0].LatencyAnomaly || deps[0].DurationUnit != "s" || deps[0].P95Duration != 0.5 {
+		t.Errorf("degraded deps = %+v, want payments' latency flagged, in seconds", deps)
 	}
 }

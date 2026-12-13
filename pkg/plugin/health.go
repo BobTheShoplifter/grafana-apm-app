@@ -231,7 +231,7 @@ func (a *App) queryHealth(
 
 	// Degraded dependencies (from service graph if available)
 	if caps.ServiceGraph.Detected {
-		summary.DegradedDeps = a.queryDegradedDeps(ctx, caps, service, environment, to, rangeStr, offsetStr, durationUnit, logger)
+		summary.DegradedDeps = a.queryDegradedDeps(ctx, caps, service, environment, to, rangeStr, offsetStr, logger)
 	}
 
 	// Causality analysis: correlate degraded ops with degraded deps.
@@ -346,9 +346,11 @@ func (a *App) queryDegradedDeps(
 	caps queries.Capabilities,
 	service, environment string,
 	at time.Time,
-	rangeStr, offsetStr, durationUnit string,
+	rangeStr, offsetStr string,
 	logger log.Logger,
 ) []DegradedDependency {
+	// Service-graph durations are always seconds, whatever unit the span metrics use.
+	const durationUnit = "s"
 	cfg := a.otelCfg
 	sgp := caps.ServiceGraph.Prefix
 	serverLabel := cfg.Labels.Server
