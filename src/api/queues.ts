@@ -50,6 +50,8 @@ export interface QueueBrokerInstance {
   backlog: number;
   consumers: number;
   consumersSeen: number;
+  /** The broker reports no consumer count for the queue (its gauge isn't scraped): consumers is 0 for want of one. */
+  consumersUnknown?: boolean;
   oldestAgeSec?: number;
   growing: boolean;
   /** False when the broker's metrics could not be tied to the environment asked for. */
@@ -62,6 +64,8 @@ export interface QueueBroker {
   backlog: number;
   consumers: number;
   consumersSeen: number;
+  /** An instance's consumer count is unknown, so consumers counts the others only. */
+  consumersUnknown?: boolean;
   oldestAgeSec?: number;
   growing: boolean;
   /** ready + unacked at the end of each bucket. */

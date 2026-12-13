@@ -130,12 +130,36 @@ export function ConsumersCell({ row }: { row: QueueRow }) {
   if (!b) {
     return <span className={styles.muted}>–</span>;
   }
-  const starving = b.consumers === 0 && b.backlog > 0 && !row.role;
+  if (consumersUnknown(b)) {
+    return (
+      <span className={styles.muted} title={UNKNOWN_CONSUMERS}>
+        ?
+      </span>
+    );
+  }
   return (
-    <span className={starving ? styles.bad : styles.num} title={`Most in the window: ${formatCount(b.consumersSeen)}`}>
+    <span
+      className={starving(b, row.role) ? styles.bad : styles.num}
+      title={`Most in the window: ${formatCount(b.consumersSeen)}`}
+    >
       {formatCount(b.consumers)}
     </span>
   );
+}
+
+export const UNKNOWN_CONSUMERS = 'The broker reports no consumer count for this queue';
+
+/** No count at all: the broker's consumers gauge isn't scraped, so 0 means nothing. */
+export function consumersUnknown(b: { consumers: number; consumersUnknown?: boolean }): boolean {
+  return !!b.consumersUnknown && b.consumers === 0;
+}
+
+/** A backlog nobody consumes: the red 0. Never for an unknown count or a dead-letter/retry queue. */
+export function starving(
+  b: { consumers: number; consumersUnknown?: boolean; backlog: number },
+  role?: string
+): boolean {
+  return b.consumers === 0 && !b.consumersUnknown && b.backlog > 0 && !role;
 }
 
 /** p50 / p95 time in queue from sampled traces; a spinner while the sample loads. */

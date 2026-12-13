@@ -29,7 +29,7 @@ import { RecentTraces, TraceScatter, TraceViewToggle, useTraceListState } from '
 import { traceListCaption } from './endpoint/traceSort';
 import { formatMs } from './endpoint/format';
 import { useStableScene } from './endpoint/useStableScene';
-import { QueueRoleBadge, QueueStatePills } from './queues/QueueParts';
+import { consumersUnknown, QueueRoleBadge, QueueStatePills, starving, UNKNOWN_CONSUMERS } from './queues/QueueParts';
 import { buildQueueScene, QueueSceneInput, updateQueueScene } from './queues/queueScene';
 import {
   brokerScopeNote,
@@ -199,9 +199,15 @@ function QueueDetail() {
               />
               <Stat
                 label="Consumers"
-                value={q.broker ? formatCount(q.broker.consumers) : '–'}
-                bad={!!q.broker && q.broker.consumers === 0 && q.broker.backlog > 0 && !q.role}
-                hint={q.broker ? `Most in the window: ${formatCount(q.broker.consumersSeen)}` : 'No broker metrics'}
+                value={q.broker ? (consumersUnknown(q.broker) ? '?' : formatCount(q.broker.consumers)) : '–'}
+                bad={!!q.broker && starving(q.broker, q.role)}
+                hint={
+                  !q.broker
+                    ? 'No broker metrics'
+                    : consumersUnknown(q.broker)
+                      ? UNKNOWN_CONSUMERS
+                      : `Most in the window: ${formatCount(q.broker.consumersSeen)}${q.broker.consumersUnknown ? '; one instance reports no count' : ''}`
+                }
               />
             </div>
 
@@ -349,9 +355,10 @@ function QueueDetail() {
                         <td className={styles.numCell}>{formatCount(b.ready)}</td>
                         <td className={styles.numCell}>{formatCount(b.unacked)}</td>
                         <td
-                          className={b.consumers === 0 && b.backlog > 0 && !q.role ? styles.errorCell : styles.numCell}
+                          className={starving(b, q.role) ? styles.errorCell : styles.numCell}
+                          title={consumersUnknown(b) ? UNKNOWN_CONSUMERS : undefined}
                         >
-                          {formatCount(b.consumers)}
+                          {consumersUnknown(b) ? '?' : formatCount(b.consumers)}
                         </td>
                         <td className={styles.numCell}>{formatCount(b.consumersSeen)}</td>
                         <td className={styles.numCell}>

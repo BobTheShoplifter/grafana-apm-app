@@ -205,6 +205,29 @@ describe('Queues', () => {
     expect(within(rows[1]).getByText('Retry')).toBeInTheDocument();
   });
 
+  it('shows an unknown consumer count as ?, not a red 0', async () => {
+    const broker = {
+      ready: 400,
+      unacked: 0,
+      backlog: 400,
+      consumers: 0,
+      consumersSeen: 0,
+      consumersUnknown: true,
+      growing: false,
+      backlogSeries: [400, 400],
+      instances: [],
+    };
+    mockGetQueues.mockImplementationOnce(() =>
+      Promise.resolve({ ...mockList, queues: [row({ name: 'audit', consumers: [], broker, states: [] })] })
+    );
+    renderQueues();
+    const table = await screen.findByTestId('queues-table');
+    const cell = within(within(table).getAllByRole('row')[1]).getByTitle(
+      'The broker reports no consumer count for this queue'
+    );
+    expect(cell).toHaveTextContent('?');
+  });
+
   it('applies the trace sample: time in queue, producers, folded exchange', async () => {
     renderQueues();
     await screen.findByTestId('queues-table');
