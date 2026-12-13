@@ -14,7 +14,7 @@ import { useConfiguredEnvironments, usePluginDatasources } from '../utils/dataso
 import { HeaderTimeControls } from '../components/HeaderTimeControls';
 import { SortHeader, getTableStyles, useTableSort } from '../components/SortableTable';
 import { formatMs } from './endpoint/format';
-import { LoadWarnings, PageNote } from './endpoint/Section';
+import { LoadWarnings, MissingNote, PageNote } from './endpoint/Section';
 import {
   BacklogCell,
   ConsumersCell,
@@ -37,6 +37,7 @@ import {
   sortRow,
   systemLabel,
   traceSampleNote,
+  traceSamplePartialNote,
   visibleQueueRows,
 } from './queues/queueModel';
 
@@ -114,6 +115,7 @@ function Queues() {
 
   const scopeNote = brokerScopeNote(list.data?.brokerScope ?? '', envFilter);
   const linksNote = traceSampleNote(linksData, { tracesConfigured: !!tracesUid, rows, windowFromMs: fromMs });
+  const linksPartialNote = traceSamplePartialNote(linksData, rows);
 
   const header = (field: QueueSortField, label: string, title?: string) => (
     <SortHeader field={field} label={label} title={title} sortField={sortField} sortDir={sortDir} onSort={toggleSort} />
@@ -294,6 +296,7 @@ function Queues() {
         )}
         <div className={styles.notes}>
           <PageNote text={linksNote} />
+          {linksPartialNote && <MissingNote>{linksPartialNote}</MissingNote>}
         </div>
       </div>
     </PluginPage>

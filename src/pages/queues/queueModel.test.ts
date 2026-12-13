@@ -15,6 +15,7 @@ import {
   sortRow,
   systemLabel,
   traceSampleNote,
+  traceSamplePartialNote,
   visibleQueueRows,
 } from './queueModel';
 
@@ -242,6 +243,22 @@ describe('trace sample notes', () => {
     expect(traceSampleNote(null, { tracesConfigured: false, rows: withRabbit, windowFromMs: 0 })).toBe(
       'No traces datasource: time in queue and the producers of RabbitMQ queues are not shown.'
     );
+  });
+
+  it('warns when Tempo did not answer part of the trace search', () => {
+    const partial = { ...sample(12, 9), partial: true };
+    expect(traceSamplePartialNote(partial, kafkaOnly)).toBe(
+      'Tempo did not answer part of the trace search, so the sample is partial: a queue showing – under Time in queue may have pairs in the missing part. Reload to try again.'
+    );
+    expect(traceSamplePartialNote(partial, withRabbit)).toMatch(
+      /may have pairs in the missing part, and RabbitMQ queues may miss producers and published rates\./
+    );
+  });
+
+  it('does not warn for a whole sample, while it loads, or without a queue', () => {
+    expect(traceSamplePartialNote(sample(12, 9), kafkaOnly)).toBeNull();
+    expect(traceSamplePartialNote(null, kafkaOnly)).toBeNull();
+    expect(traceSamplePartialNote({ ...sample(12, 9), partial: true }, [])).toBeNull();
   });
 
   it('says nothing while the sample loads or when there is no queue', () => {

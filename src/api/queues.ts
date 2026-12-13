@@ -157,6 +157,11 @@ export interface QueueLinksResponse {
   traces: number;
   pairs: number;
   patches: QueueLinkPatch[];
+  /**
+   * Some of the trace searches did not answer: the sample misses their part, so a queue without
+   * a pair may have pairs there. Absent when every search answered.
+   */
+  partial?: boolean;
 }
 
 export interface ServiceQueuesResponse {
