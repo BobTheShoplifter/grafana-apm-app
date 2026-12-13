@@ -135,14 +135,25 @@ export const STATE_LABELS: Record<ReportState, string> = {
   quiet: 'Quiet',
 };
 
-/** A flag as a short chip: "p95 ×3.1", "errors +4.2 pts", "requests −60%", "new error". */
+/**
+ * A flag as a short chip: "p95 ×3.1", "errors +4.2 pts", "requests −60%", "new error". An
+ * improvement reads the other way: "p95 3.1× faster", "errors −4.2 pts".
+ */
 export function flagChip(f: ChangeFlag): string {
   const where = f.scope === 'endpoint' ? 'endpoint ' : '';
   switch (f.kind) {
     case 'latency':
-      return f.previous > 0 ? `${where}p95 ×${(f.current / f.previous).toFixed(1)}` : `${where}p95`;
-    case 'errors':
-      return `${where}errors +${Math.max(0, f.current - f.previous).toFixed(1)} pts`;
+      if (f.previous > 0 && f.current >= f.previous) {
+        return `${where}p95 ×${(f.current / f.previous).toFixed(1)}`;
+      }
+      if (f.current > 0 && f.current < f.previous) {
+        return `${where}p95 ${(f.previous / f.current).toFixed(1)}× faster`;
+      }
+      return `${where}p95`;
+    case 'errors': {
+      const pts = f.current - f.previous;
+      return `${where}errors ${pts < 0 ? '−' : '+'}${Math.abs(pts).toFixed(1)} pts`;
+    }
     case 'traffic': {
       if (f.previous <= 0) {
         return 'requests';
