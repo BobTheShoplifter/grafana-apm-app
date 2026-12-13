@@ -177,8 +177,18 @@ func fakeCodeBackends(t *testing.T, vcs bool, labels bool) (*httptest.Server, *[
 	return srv, &calls
 }
 
+// freshCodeFactCaches gives a test its own code-fact caches. They are package globals, so a
+// repeated (-count) or reordered (-shuffle) run would otherwise read an earlier run's answers.
+func freshCodeFactCaches(t *testing.T) {
+	t.Helper()
+	cache, misses := codeFactsCache, codeFactsMisses
+	codeFactsCache, codeFactsMisses = newTTLCache(24*time.Hour), newTTLCache(codeMissTTL)
+	t.Cleanup(func() { codeFactsCache, codeFactsMisses = cache, misses })
+}
+
 func newCodeTestApp(t *testing.T, vcs, labels bool, settings queries.SourceCodeSettings) (*App, *[]string) {
 	t.Helper()
+	freshCodeFactCaches(t)
 	srv, calls := fakeCodeBackends(t, vcs, labels)
 	app := &App{
 		otelCfg:      otelconfig.Default(),
@@ -277,6 +287,7 @@ func TestHandleSourceCodeSettingsAndBadRequests(t *testing.T) {
 }
 
 func TestCodeFactsFailureIsNotCached(t *testing.T) {
+	freshCodeFactCaches(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
@@ -298,6 +309,7 @@ func TestCodeFactsFailureIsNotCached(t *testing.T) {
 // A version that ran before the window's last day is not found in a long window: that answer
 // of "nothing" holds for that window only, and a window over the day it ran finds it.
 func TestCodeFactsMissIsKeptForItsWindowOnly(t *testing.T) {
+	freshCodeFactCaches(t)
 	ranAt := time.Now().Add(-3 * 24 * time.Hour)
 	var mu sync.Mutex
 	var searched [][2]int64
