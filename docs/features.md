@@ -160,7 +160,8 @@ with the queries behind each finding. **Explain this** on a chart asks it about 
 **Needs:** an Anthropic API key in the plugin configuration (or `secureJsonData.anthropicApiKey`),
 optionally `jsonData.investigation` (`model`, `effort`, `maxRounds`, `context`), and egress from
 Grafana to `api.anthropic.com`. Runs are limited to Editors and Admins (Viewers do not see
-**Investigate** or **Explain this**), and the data they read is sent to Anthropic. The report shows an image as a link to it and loads nothing from a URL the model
+**Investigate** or **Explain this**), and the data they read is sent to Anthropic. A run looks at
+7 days at most: a longer time range is cut to its last 7 days, and the drawer says so. The report shows an image as a link to it and loads nothing from a URL the model
 wrote, so text planted in logs or spans cannot send what the model read elsewhere.
 
 ## Weekly report

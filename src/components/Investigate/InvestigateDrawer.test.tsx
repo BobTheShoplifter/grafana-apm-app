@@ -15,6 +15,7 @@ const runMock = jest.fn();
 let mockCanRun = true;
 
 jest.mock('../../api/investigate', () => ({
+  investigationWindow: jest.requireActual('../../api/investigate').investigationWindow,
   canRunInvestigation: () => mockCanRun,
   getInvestigateStatus: () => getStatusMock(),
   runInvestigation: (...args: unknown[]) => runMock(...args),
@@ -133,6 +134,18 @@ describe('InvestigateDrawer', () => {
     expect(screen.getByText('Logs: {app="checkout"}')).toBeInTheDocument();
     expect(screen.getByText(/2 rounds/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /new investigation/i })).toBeInTheDocument();
+  });
+
+  it('says when the selected range is cut to its last 7 days', () => {
+    const toMs = props.toMs;
+    const { unmount } = render(<InvestigateDrawer {...props} fromMs={toMs - 30 * 86_400_000} onClose={jest.fn()} />);
+    expect(screen.getByText(/longer than 7 days, so Claude looks at its last 7 days/)).toBeInTheDocument();
+    const from = new Date(toMs - 7 * 86_400_000).toLocaleString();
+    expect(screen.getByText((text) => text.startsWith(`${from} to `))).toBeInTheDocument();
+    unmount();
+
+    render(<InvestigateDrawer {...props} onClose={jest.fn()} />);
+    expect(screen.queryByText(/longer than 7 days/)).toBeNull();
   });
 
   it('shows a run error', async () => {

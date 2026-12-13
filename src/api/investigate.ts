@@ -80,6 +80,20 @@ export function parseSSE(buffer: string): { events: InvestigationEvent[]; rest: 
   return { events, rest };
 }
 
+/** The longest window a run may look at; the backend refuses a longer one (maxInvestigationWindow). */
+export const MAX_INVESTIGATION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The window a run looks at: the selected one, or its last 7 days when it is longer, since the
+ * backend refuses anything over that. `clamped` says whether it was cut.
+ */
+export function investigationWindow(fromMs: number, toMs: number): { fromMs: number; toMs: number; clamped: boolean } {
+  const to = Math.round(toMs);
+  const from = Math.round(fromMs);
+  const earliest = to - MAX_INVESTIGATION_WINDOW_MS;
+  return from < earliest ? { fromMs: earliest, toMs: to, clamped: true } : { fromMs: from, toMs: to, clamped: false };
+}
+
 export interface InvestigateArgs {
   namespace: string;
   service: string;
@@ -103,6 +117,7 @@ export async function runInvestigation(
   signal: AbortSignal
 ): Promise<void> {
   const ns = encodeURIComponent(args.namespace || '_');
+  const range = investigationWindow(args.fromMs, args.toMs);
   const url = `${config.appSubUrl ?? ''}${BASE_URL}/services/${ns}/${encodeURIComponent(args.service)}/investigate`;
   const res = await fetch(url, {
     method: 'POST',
@@ -115,8 +130,8 @@ export async function runInvestigation(
     },
     body: JSON.stringify({
       question: args.question,
-      from: Math.round(args.fromMs),
-      to: Math.round(args.toMs),
+      from: range.fromMs,
+      to: range.toMs,
       environment: args.environment ?? '',
       ...(args.focus ? { focus: args.focus } : {}),
       ...(args.dependency ? { dependency: args.dependency } : {}),

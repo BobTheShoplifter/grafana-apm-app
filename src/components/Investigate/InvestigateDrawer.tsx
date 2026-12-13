@@ -9,6 +9,7 @@ import {
   InvestigateStatus,
   InvestigationEvent,
   InvestigationUsage,
+  investigationWindow,
   runInvestigation,
 } from '../../api/investigate';
 import { errorText } from '../../utils/errorText';
@@ -205,6 +206,8 @@ export function InvestigateDrawer({
   }, [namespace, service, environment, question, fromMs, toMs, focus, dependency]);
 
   const stop = () => abortRef.current?.abort();
+  // What the run looks at: a range over 7 days is cut to its last 7 (runInvestigation does the same).
+  const range = investigationWindow(fromMs, toMs);
   const report = reportText(view);
   // Never renderMarkdown alone: the report must not load remote images (see reportHtml.ts).
   const reportHtml = useMemo(() => (report ? renderReportHtml(report) : ''), [report]);
@@ -216,7 +219,7 @@ export function InvestigateDrawer({
   return (
     <Drawer
       title={focusTitle ? `Explain "${focusTitle}"` : `Investigate ${namespace ? `${namespace}/` : ''}${service}`}
-      subtitle={`${new Date(fromMs).toLocaleString()} to ${new Date(toMs).toLocaleString()}${
+      subtitle={`${new Date(range.fromMs).toLocaleString()} to ${new Date(range.toMs).toLocaleString()}${
         environment ? ` · ${environment}` : ''
       }`}
       onClose={onClose}
@@ -246,6 +249,11 @@ export function InvestigateDrawer({
               Claude ({model ?? 'Anthropic'}) reads this service&apos;s metrics, logs and traces with read-only queries
               and writes up what it finds. The data it reads is sent to Anthropic. A run takes a few minutes.
             </div>
+            {range.clamped && (
+              <div className={styles.note}>
+                The selected time range is longer than 7 days, so Claude looks at its last 7 days.
+              </div>
+            )}
             <div>
               <Button icon="ai" onClick={start} disabled={!question.trim()}>
                 Start investigation

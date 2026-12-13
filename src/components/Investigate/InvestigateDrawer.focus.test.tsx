@@ -4,6 +4,7 @@ import { InvestigateDrawer } from './InvestigateDrawer';
 
 const runMock = jest.fn();
 jest.mock('../../api/investigate', () => ({
+  investigationWindow: jest.requireActual('../../api/investigate').investigationWindow,
   getInvestigateStatus: jest.fn(),
   runInvestigation: (...args: unknown[]) => runMock(...args),
 }));
