@@ -1534,8 +1534,9 @@ paths:
         service_git_ref, service_repository and service_root_path labels on its profiles, or
         service.version itself when it is a full commit sha (bare or sha-<sha>). The repository
         is the data's, else the plugin setting (jsonData.sourceCode). Without a commit there is
-        no repository either, and missing says why. What the telemetry says is cached for a day
-        per version (a found nothing for 15 minutes).
+        no repository either, and missing says why. The telemetry is read over the window's last
+        day; what it says is cached for a day per version (a found nothing for 15 minutes, for
+        that part of the window only).
       parameters:
         - { $ref: "#/components/parameters/namespacePath" }
         - { $ref: "#/components/parameters/servicePath" }

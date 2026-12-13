@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +32,9 @@ import (
 // The repository is the data's when it names one, else the plugin setting. Without a commit
 // there is no link: a branch or an image digest is not the code that ran, and a missing link
 // beats a wrong one. A version's commit never changes, so what the data says is kept for a
-// day (an answer of "nothing" for a quarter of an hour, in case the data was late).
+// day. An answer of "nothing" is kept for a quarter of an hour (in case the data was late) for
+// the part of the window that was searched only: the window's last day, where an older
+// version may not have run.
 
 const (
 	maxCodeVersions   = 10
@@ -43,9 +46,12 @@ const (
 	pyroRootPathLabel   = "service_root_path"
 )
 
+// codeMissTTL is how long an answer of "nothing" is kept.
+const codeMissTTL = 15 * time.Minute
+
 var (
 	codeFactsCache  = newTTLCache(24 * time.Hour)
-	codeFactsMisses = newTTLCache(15 * time.Minute)
+	codeFactsMisses = newTTLCache(codeMissTTL)
 )
 
 // CodeVersion is where one version's code is. Commit and Repository are both set, or neither.
@@ -272,11 +278,32 @@ type codeLookup struct {
 	from, to  time.Time
 }
 
+// codeLookupRange is the part of a window the telemetry is asked about: its last
+// codeLookupWindow.
+func codeLookupRange(from, to time.Time) (time.Time, time.Time) {
+	if to.Sub(from) > codeLookupWindow {
+		from = to.Add(-codeLookupWindow)
+	}
+	return from, to
+}
+
+// codeFactsMissKey keys an answer of "nothing" by the range searched (to codeMissTTL), so a
+// window that reaches where the version ran asks again.
+func codeFactsMissKey(l codeLookup, version string) string {
+	from, to := codeLookupRange(l.from, l.to)
+	return cacheKey("codefacts-miss", l.scope, l.namespace, l.service, version,
+		strconv.FormatInt(from.Truncate(codeMissTTL).Unix(), 10), strconv.FormatInt(to.Truncate(codeMissTTL).Unix(), 10))
+}
+
 // codeFactsFor reads what the telemetry says about a version, cached.
 func codeFactsFor(ctx context.Context, l codeLookup, version string) (codeFacts, error) {
 	key := cacheKey("codefacts", l.scope, l.namespace, l.service, version)
-	for _, c := range []*responseCache{codeFactsCache, codeFactsMisses} {
-		if data, ok := c.get(key); ok {
+	missKey := codeFactsMissKey(l, version)
+	for _, c := range []struct {
+		cache *responseCache
+		key   string
+	}{{codeFactsCache, key}, {codeFactsMisses, missKey}} {
+		if data, ok := c.cache.get(c.key); ok {
 			var f codeFacts
 			if json.Unmarshal(data, &f) == nil {
 				return f, nil
@@ -291,7 +318,7 @@ func codeFactsFor(ctx context.Context, l codeLookup, version string) (codeFacts,
 	case !f.empty():
 		codeFactsCache.setJSON(key, f)
 	case complete:
-		codeFactsMisses.setJSON(key, f)
+		codeFactsMisses.setJSON(missKey, f)
 	}
 	return f, nil
 }
@@ -303,10 +330,7 @@ func codeFactsFor(ctx context.Context, l codeLookup, version string) (codeFacts,
 func lookupCodeFacts(ctx context.Context, l codeLookup, version string) (f codeFacts, complete bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, codeLookupTimeout)
 	defer cancel()
-	from := l.from
-	if l.to.Sub(from) > codeLookupWindow {
-		from = l.to.Add(-codeLookupWindow)
-	}
+	from, _ := codeLookupRange(l.from, l.to)
 	var (
 		wg         sync.WaitGroup
 		tErr, pErr error
@@ -453,7 +477,7 @@ func (a *App) handleSourceCode(w http.ResponseWriter, req *http.Request) {
 	if pyroUID != "" {
 		l.pyro = newPyroscopeAPI(a.proxyURL(pyroUID), req.Header, a.resolveServiceToken(req.Context()), nil)
 	}
-	ck := cacheKey("sourcecode", l.scope, namespace, service, strings.Join(versions, "\x00"))
+	ck := cacheKey("sourcecode", l.scope, roundedUnix(from), roundedUnix(to), namespace, service, strings.Join(versions, "\x00"))
 	a.writeCached(w, ck, "looking up the source code failed", func() (any, error) {
 		return a.sourceCode(ctx, l, versions), nil
 	})
