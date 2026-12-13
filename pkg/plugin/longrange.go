@@ -500,14 +500,20 @@ func (m *spanMetricsMemo) do(ctx context.Context, key string, fetch func(ctx con
 	return e.res, e.err
 }
 
-// spanMetricsMemoKey names the metrics store and org a request's answers may be shared within;
-// "" (no sharing) when the client cannot say which store it is.
+// spanMetricsMemoKey names the metrics store, org and response cap a request's answers may be
+// shared within; "" (no sharing) when the client cannot say which store it is. The cap is part
+// of it: an answer too large for one client's cap fails there, and must not reach a client with
+// a larger one as that failure (nor the other way round).
 func spanMetricsMemoKey(ctx context.Context, prom promQuerier) string {
 	id, ok := prom.(interface{ Identity() string })
 	if !ok || id.Identity() == "" {
 		return ""
 	}
-	return id.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+	key := id.Identity() + "|" + httpHeaders(ctx).Get("X-Grafana-Org-Id")
+	if c, ok := prom.(interface{ MaxResponseBytes() int64 }); ok {
+		key += "|" + strconv.FormatInt(c.MaxResponseBytes(), 10)
+	}
+	return key
 }
 
 // spanMetricsRetryDelay is the first wait before asking again after the metrics store said its

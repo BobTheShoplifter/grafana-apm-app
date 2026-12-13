@@ -1049,3 +1049,17 @@ func TestSpanMetricsAskAgainWhenTheQueueIsFull(t *testing.T) {
 		t.Errorf("%d requests, want the 8 and 5 asked again", n)
 	}
 }
+
+// Clients with different response caps must not share span-metric answers: the traffic shape's
+// 10 MB client shared the overview's memo, so its "too large" failure reached the overview.
+func TestSpanMetricsMemoKeySeparatesResponseCaps(t *testing.T) {
+	ctx := context.Background()
+	small := queries.NewPrometheusClient("http://metrics.example", "")
+	large := small.WithMaxResponseBytes(spanMetricsMaxResponse)
+	if spanMetricsMemoKey(ctx, small) == spanMetricsMemoKey(ctx, large) {
+		t.Error("clients with different caps share a memo key")
+	}
+	if spanMetricsMemoKey(ctx, large) != spanMetricsMemoKey(ctx, small.WithMaxResponseBytes(spanMetricsMaxResponse)) {
+		t.Error("clients with the same cap must share a memo key")
+	}
+}

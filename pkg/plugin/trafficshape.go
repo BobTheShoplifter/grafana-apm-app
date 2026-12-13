@@ -214,9 +214,10 @@ func (a *App) handleTrafficShape(w http.ResponseWriter, req *http.Request) {
 		if api == nil {
 			return emptyTrafficShape("traces datasource not configured"), nil
 		}
+		// The overview's response cap: the week comparison shares its span-metric answers.
 		var prom promQuerier
 		if c := a.prom(ctx); c != nil {
-			prom = c
+			prom = c.WithMaxResponseBytes(spanMetricsMaxResponse)
 		}
 		return a.queryTrafficShape(ctx, api, prom, a.cachedOrDetectCapabilities(ctx), scope, from, to, logger), nil
 	})
