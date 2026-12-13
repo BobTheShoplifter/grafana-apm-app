@@ -49,6 +49,19 @@ describe('getRating', () => {
 });
 
 describe('formatVitalValue', () => {
+  // The formatter follows the viewer's locale; pin it so the expected strings hold on any machine.
+  const toLocaleString = Number.prototype.toLocaleString;
+  beforeAll(() => {
+    jest.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (
+      this: number,
+      _locales?: Intl.LocalesArgument,
+      options?: Intl.NumberFormatOptions
+    ) {
+      return toLocaleString.call(this, 'en-US', options);
+    });
+  });
+  afterAll(() => jest.restoreAllMocks());
+
   it('formats integer with unit', () => {
     expect(formatVitalValue(2450, 'ms')).toBe('2,450 ms');
   });
