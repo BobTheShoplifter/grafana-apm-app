@@ -464,3 +464,26 @@ func TestParseLokiVector(t *testing.T) {
 		t.Errorf("streams answer: %v %v", got, err)
 	}
 }
+
+// One digest scanned under two tags (or registries) is two Trivy series with the same counts:
+// the image's and the fleet's numbers count it once.
+func TestTrivyDigestUnderTwoTagsCountsOnce(t *testing.T) {
+	vulns := []queries.PromResult{
+		secSeries(map[string]string{"image_digest": digestA, "image_repository": "shop/api", "image_tag": "1.4.0", "severity": "Critical"}, "5"),
+		secSeries(map[string]string{"image_digest": digestA, "image_repository": "shop/api", "image_tag": "latest", "severity": "Critical"}, "5"),
+		secSeries(map[string]string{"image_digest": digestA, "image_registry": "mirror.example.com", "image_repository": "shop/api", "image_tag": "1.4.0", "severity": "High"}, "2"),
+		secSeries(map[string]string{"image_digest": digestA, "image_repository": "shop/api", "image_tag": "1.4.0", "severity": "High"}, "2"),
+	}
+	running := []queries.PromResult{
+		secSeries(map[string]string{"cluster": "c", "namespace": "shop", "container": "api", "image_id": "x@" + digestA}, "2"),
+	}
+	rows, totals, _ := foldFleet(running, vulns, nil, nil, nil, "namespace", "container", false)
+	if len(rows) != 1 || rows[0].Counts.Critical != 5 || rows[0].Counts.High != 2 || totals.Critical != 5 || totals.High != 2 {
+		t.Errorf("fleet: rows %+v, totals %+v", rows, totals)
+	}
+	seen := []queries.PromResult{secSeries(map[string]string{"image_id": "x@" + digestA, "image_spec": "shop/api:1.4.0"}, "1")}
+	imgs := securityImages(seen, nil, vulns, nil)
+	if len(imgs) != 1 || imgs[0].Counts.Critical != 5 || imgs[0].Counts.High != 2 || !imgs[0].Scanned {
+		t.Errorf("service images: %+v", imgs)
+	}
+}

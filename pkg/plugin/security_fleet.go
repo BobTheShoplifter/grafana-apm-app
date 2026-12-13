@@ -202,13 +202,14 @@ func foldFleet(running, vulns, secrets, fixable, rt []queries.PromResult, nsLabe
 		}
 		return i
 	}
+	counts := digestVulnCounts(vulns)
 	for _, r := range vulns {
 		i := img(r.Metric["image_digest"])
 		i.scanned = true
+		i.counts = counts[r.Metric["image_digest"]]
 		if i.ref == "" {
 			i.ref = displayImage(imageRef(r.Metric), r.Metric["image_digest"])
 		}
-		i.counts.add(r.Metric["severity"], int(safeFloat(r.Value.Float())))
 	}
 	for _, r := range secrets {
 		img(r.Metric["image_digest"]).secrets += int(safeFloat(r.Value.Float()))
