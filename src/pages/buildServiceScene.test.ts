@@ -79,6 +79,17 @@ describe('buildServiceScene', () => {
     expect(serialized).not.toContain('service_namespace=\\"\\"');
   });
 
+  it("opens the panel links in Explore on the page's window", () => {
+    const scene = buildServiceScene({ ...defaultParams, from: '2026-12-11T03:00:00.000Z', to: 'now-30m' });
+    const urls = [...JSON.stringify(scene!.state.body).matchAll(/"url":"([^"]*explore[^"]*)"/g)].map((m) =>
+      decodeURIComponent(m[1])
+    );
+    expect(urls.length).toBeGreaterThanOrEqual(3);
+    for (const url of urls) {
+      expect(url).toContain('"range":{"from":"2026-12-11T03:00:00.000Z","to":"now-30m"}');
+    }
+  });
+
   it('uses label overrides when provided', () => {
     const scene = buildServiceScene({
       ...defaultParams,
