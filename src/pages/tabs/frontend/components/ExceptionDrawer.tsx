@@ -166,7 +166,7 @@ export function ExceptionDrawer({
 
   // The two data paths (browser hash→Loki, server occurrences endpoint) are
   // abstracted behind this one hook; both resolve to occurrences + stats (#84).
-  const { loading, error, occurrences, stats, shape } = useIssueOccurrences({
+  const { loading, error, occurrences, stats, truncated, shape } = useIssueOccurrences({
     source,
     hashes,
     issueId,
@@ -180,6 +180,8 @@ export function ExceptionDrawer({
     toMs,
     resolving,
   });
+  // More occurrences exist than were read (and counted): the counts are lower bounds.
+  const atLeast = truncated ? '+' : '';
 
   // Browser: selection follows the session URL param (falling back to the most
   // recent). Server: selection is the picked list index (most recent default).
@@ -539,16 +541,19 @@ export function ExceptionDrawer({
               <div className={styles.impactStrip}>
                 <Icon name="fire" size="sm" />
                 <span>
-                  {stats.total} occurrence{stats.total === 1 ? '' : 's'}
+                  {stats.total}
+                  {atLeast} occurrence{stats.total === 1 && !truncated ? '' : 's'}
                 </span>
                 <span className={styles.impactDivider}>·</span>
                 {isServer ? (
                   <span>
-                    {stats.pods ?? 0} pod{(stats.pods ?? 0) === 1 ? '' : 's'}
+                    {stats.pods ?? 0}
+                    {atLeast} pod{(stats.pods ?? 0) === 1 && !truncated ? '' : 's'}
                   </span>
                 ) : (
                   <span>
-                    {stats.uniqueSessions} session{stats.uniqueSessions === 1 ? '' : 's'}
+                    {stats.uniqueSessions}
+                    {atLeast} session{stats.uniqueSessions === 1 && !truncated ? '' : 's'}
                   </span>
                 )}
                 {stats.firstSeenMs !== undefined && (
@@ -639,7 +644,7 @@ export function ExceptionDrawer({
             )}
 
             {stats && (
-              <ControlledCollapse label={`Occurrence context (last ${stats.total} occurrences)`} isOpen={false}>
+              <ControlledCollapse label={`Occurrence context (${stats.total}${atLeast} occurrences)`} isOpen={false}>
                 <div className={styles.contextImpactContainer}>
                   <div className={styles.contextColumn}>
                     <h5 className={styles.subSectionTitle}>Most Recent Occurrence</h5>
@@ -758,7 +763,7 @@ export function ExceptionDrawer({
                     <div className={styles.metaList}>
                       {isServer ? (
                         <>
-                          <MetaItem label="Occurrences" value={`${stats.total}`} icon="fire" />
+                          <MetaItem label="Occurrences" value={`${stats.total}${atLeast}`} icon="fire" />
                           <MetaItem label="Distinct Pods" value={stats.pods ? `${stats.pods} pods` : '0'} icon="cube" />
                           <MetaItem
                             label="App Versions"
@@ -770,12 +775,14 @@ export function ExceptionDrawer({
                         <>
                           <MetaItem
                             label="Impacted Users"
-                            value={stats.uniqueUsers > 0 ? `${stats.uniqueUsers} identified` : '0 (Anonymous)'}
+                            value={
+                              stats.uniqueUsers > 0 ? `${stats.uniqueUsers}${atLeast} identified` : '0 (Anonymous)'
+                            }
                             icon="users-alt"
                           />
                           <MetaItem
                             label="Unique Sessions"
-                            value={stats.uniqueSessions ? `${stats.uniqueSessions} sessions` : '0'}
+                            value={stats.uniqueSessions ? `${stats.uniqueSessions}${atLeast} sessions` : '0'}
                             icon="user"
                           />
                           <MetaItem label="App Versions" value={formatListWithMore(stats.appVersions, 4)} icon="cube" />

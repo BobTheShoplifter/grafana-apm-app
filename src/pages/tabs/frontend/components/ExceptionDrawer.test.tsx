@@ -7,7 +7,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { locationService } from '@grafana/runtime';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ExceptionDrawer } from './ExceptionDrawer';
 import * as client from '../../../../api/client';
 import * as replayApi from '../replay/fetchReplay';
@@ -524,5 +524,79 @@ describe('contextual docs links', () => {
 
     const link = await screen.findByRole('link', { name: /Collect user feedback/ });
     expect(link).toHaveAttribute('href', 'https://doc.nais.io/observability/apm/how-to/collect-user-feedback/');
+  });
+});
+
+describe('browser occurrence counts past the newest lines', () => {
+  const oldestLine = exceptionLine.replace('2026-07-03T10:00:00Z', '2026-07-01T08:00:00Z');
+  // The line query returns a full page (the newest 100), so more occurrences exist.
+  function cappedFetchImpl(exact: 'ok' | 'fail') {
+    return (options: any) => {
+      const query: string = options?.params?.query ?? '';
+      const url: string = options?.url ?? '';
+      if (!query.includes('hash=')) {
+        return of({ data: { data: { result: [] } } });
+      }
+      if (url.endsWith('/loki/api/v1/query')) {
+        if (exact === 'fail') {
+          return throwError(() => new Error('Loki said no'));
+        }
+        const series = (rows: Array<[Record<string, string>, string]>) =>
+          of({ data: { data: { result: rows.map(([metric, v]) => ({ metric, value: [1751536800, v] })) } } });
+        if (query.startsWith('sum by (app_version)')) {
+          return series([
+            [{ app_version: '1.9.0' }, '1234'],
+            [{ app_version: '2.0.0' }, '4000'],
+          ]);
+        }
+        if (query.startsWith('count(sum by (session_id)')) {
+          return series([[{}, '321']]);
+        }
+        if (query.startsWith('count(sum by (user_email, user_username, user_id)')) {
+          return series([[{}, '42']]);
+        }
+        if (query.startsWith('sum by (browser_name, browser_version)')) {
+          return series([[{ browser_name: 'Firefox', browser_version: '140' }, '5234']]);
+        }
+        throw new Error(`unexpected metric query ${query}`);
+      }
+      if (options.params.direction === 'forward') {
+        return of({ data: { data: { result: [{ stream: {}, values: [['1751356800000000000', oldestLine]] }] } } });
+      }
+      const values = Array.from({ length: 100 }, (_, i) => [`${1751536800000 - i * 1000}000000`, exceptionLine]);
+      return of({ data: { data: { result: [{ stream: {}, values }] } } });
+    };
+  }
+
+  it('counts the whole window with metric queries when the newest lines are a full page', async () => {
+    mockFetch.mockImplementation(cappedFetchImpl('ok'));
+    renderDrawer();
+    expect(await screen.findByText(/^5234 occurrences$/)).toBeInTheDocument();
+    expect(screen.getByText(/^321 sessions$/)).toBeInTheDocument();
+    const metricQueries = mockFetch.mock.calls
+      .map(([opts]: [any]) => opts)
+      .filter((opts: any) => opts.url.endsWith('/loki/api/v1/query'));
+    expect(metricQueries).toHaveLength(4);
+    // The oldest line gives first seen.
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ direction: 'forward', limit: '1' }) })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Occurrence context \(5234 occurrences\)/ }));
+    expect(screen.getByText('42 identified')).toBeInTheDocument();
+    expect(screen.getByText(/2\.0\.0, 1\.9\.0/)).toBeInTheDocument();
+  });
+
+  it('marks the counts as a lower bound when the window cannot be counted', async () => {
+    mockFetch.mockImplementation(cappedFetchImpl('fail'));
+    renderDrawer();
+    expect(await screen.findByText(/^100\+ occurrences$/)).toBeInTheDocument();
+    expect(screen.getByText(/^1\+ sessions$/)).toBeInTheDocument();
+  });
+
+  it('asks for no metric queries when the lines hold every occurrence', async () => {
+    renderDrawer();
+    await screen.findByText(/^1 occurrence$/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockFetch.mock.calls.some(([opts]: [any]) => opts.url.endsWith('/loki/api/v1/query'))).toBe(false);
   });
 });
