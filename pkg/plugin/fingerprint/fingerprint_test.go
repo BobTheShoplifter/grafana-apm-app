@@ -49,6 +49,26 @@ func TestNormalizeTruncatesOnRuneBoundary(t *testing.T) {
 	}
 }
 
+// Normalize reads the first maxNormalizeInput code points (not bytes), as the Node SDK's port
+// does, and still masks ordinary addresses with the bounded email pattern.
+func TestNormalizeReadsAPrefix(t *testing.T) {
+	spaces := strings.Repeat(" ", maxNormalizeInput-2)
+	for in, want := range map[string]string{
+		"ø" + spaces + "tail":                             "ø t",
+		"😀" + spaces + "tail":                             "😀 t",
+		"Login failed for jane.doe+test@mail.example.com": "Login failed for <email>",
+		strings.Repeat("x", 65) + "@example.com":          strings.Repeat("x", 65) + "@example.com",
+	} {
+		if got := Normalize(in); got != want {
+			t.Errorf("Normalize(%.40q…) = %.40q…, want %.40q…", in, got, want)
+		}
+	}
+	long := strings.Repeat("a.", 50_000)
+	if Normalize(long) != Normalize(long[:maxNormalizeInput]) {
+		t.Error("a long message must normalize as its first maxNormalizeInput code points")
+	}
+}
+
 func TestComputeTiers(t *testing.T) {
 	tests := []struct {
 		name     string

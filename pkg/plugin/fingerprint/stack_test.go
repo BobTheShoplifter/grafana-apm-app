@@ -90,6 +90,111 @@ func TestParseStackPythonGoDotNetRuby(t *testing.T) {
 	}
 }
 
+// goInternalStack is a Go service with the usual internal/ layout, built in /src, recording
+// an error with the OpenTelemetry SDK's stack trace.
+func goInternalStack(handler string) string {
+	return "goroutine 42 [running]:\n" +
+		"go.opentelemetry.io/otel/sdk/trace.recordStackTrace()\n" +
+		"\t/go/pkg/mod/go.opentelemetry.io/otel/sdk@v1.28.0/trace/span.go:516 +0x5d\n" +
+		"go.opentelemetry.io/otel/sdk/trace.(*recordingSpan).RecordError(0xc0001, {0x1, 0x2}, {0x0, 0x0, 0x0})\n" +
+		"\t/go/pkg/mod/go.opentelemetry.io/otel/sdk@v1.28.0/trace/span.go:487 +0x2aa\n" +
+		"github.com/acme/shop/internal/tracing.Fail({0x1, 0x2}, {0x3, 0x4})\n" +
+		"\t/src/internal/tracing/errors.go:20 +0x51\n" +
+		"github.com/acme/shop/internal/orders." + handler + "(0xc0002, {0x5, 0x6})\n" +
+		"\t/src/internal/orders/handlers.go:88 +0x1d\n" +
+		"net/http.HandlerFunc.ServeHTTP(0x0, {0x1, 0x2}, 0x3)\n" +
+		"\t/usr/local/go/src/net/http/server.go:2136 +0x29\n"
+}
+
+const goTrimpathStack = "goroutine 7 [running]:\n" +
+	"go.opentelemetry.io/otel/sdk/trace.recordStackTrace()\n" +
+	"\tgo.opentelemetry.io/otel/sdk@v1.28.0/trace/span.go:516 +0x5d\n" +
+	"panic({0x6b5e40?, 0x8e4f10?})\n" +
+	"\truntime/panic.go:770 +0x132\n" +
+	"github.com/acme/shop/internal/orders.Checkout(0xc0002)\n" +
+	"\tgithub.com/acme/shop/internal/orders/handlers.go:88 +0x1d\n" +
+	"shop/internal/billing.Charge(0xc0003)\n" +
+	"\tshop/internal/billing/charge.go:12 +0x2c\n" +
+	"net/http.HandlerFunc.ServeHTTP(0x0, {0x1, 0x2}, 0x3)\n" +
+	"\tnet/http/server.go:2136 +0x29\n" +
+	"internal/poll.(*FD).Read(0xc000)\n" +
+	"\tinternal/poll/fd_unix.go:165 +0x27a\n" +
+	"runtime.goexit({})\n" +
+	"\truntime/asm_amd64.s:1700 +0x1\n"
+
+const goOtherGorootStack = "goroutine 9 [running]:\n" +
+	"database/sql.(*DB).QueryContext(0xc0001, {0x1, 0x2})\n" +
+	"\t/usr/lib/go-1.22/src/database/sql/sql.go:1749 +0x1f\n" +
+	"internal/poll.(*FD).Read(0xc000)\n" +
+	"\t/usr/lib/go-1.22/src/internal/poll/fd_unix.go:165 +0x27a\n" +
+	"main.(*server).checkout(0xc000010000, {0x1, 0x2})\n" +
+	"\t/app/cmd/server/main.go:120 +0x1d\n"
+
+const nodeInternalDirStack = "TypeError: x is undefined\n" +
+	"    at PriceService.quote (/app/dist/internal/pricing/price.service.js:10:11)\n" +
+	"    at processTicksAndRejections (internal/process/task_queues.js:95:5)\n" +
+	"    at async QuoteController.get (/app/dist/internal/pricing/quote.controller.js:20:5)\n" +
+	"    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)"
+
+// An internal/ directory is the app's own code; Node's and Go's own internal/ packages, and
+// Go modules under -trimpath, are not.
+func TestParseStackInternalAndTrimpathFrames(t *testing.T) {
+	cases := []struct {
+		name, stack string
+		inApp       []bool
+	}{
+		{"go internal/ layout", goInternalStack("Checkout"), []bool{false, false, true, true, false}},
+		{"go -trimpath", goTrimpathStack, []bool{false, false, true, true, false, false, false}},
+		{"go standard library outside /usr/local/go", goOtherGorootStack, []bool{false, false, true}},
+		{"node app under internal/", nodeInternalDirStack, []bool{true, false, true, false}},
+	}
+	for _, c := range cases {
+		frames := ParseStack(c.stack)
+		if len(frames) != len(c.inApp) {
+			t.Errorf("%s: got %d frames, want %d: %+v", c.name, len(frames), len(c.inApp), frames)
+			continue
+		}
+		for i, want := range c.inApp {
+			if frames[i].InApp != want {
+				t.Errorf("%s: frame %d %s in-app = %v, want %v", c.name, i, frames[i], frames[i].InApp, want)
+			}
+		}
+	}
+	checkout := ComputeStack("*errors.errorString", "", goInternalStack("Checkout"), "POST /checkout")
+	refund := ComputeStack("*errors.errorString", "", goInternalStack("Refund"), "POST /refund")
+	if checkout.Value == refund.Value {
+		t.Error("errors from two handlers under internal/ must not merge")
+	}
+}
+
+// V8 numbers a Promise combinator's frame by the element that failed; that is not app code
+// and must not split a throw site.
+func TestParseStackPromiseCombinator(t *testing.T) {
+	stack := func(frame string) string {
+		return "Error: upstream 503\n" +
+			"    at fetchItem (/app/dist/items.js:10:11)\n" +
+			"    at " + frame + "\n" +
+			"    at async handler (/app/dist/routes.js:20:5)"
+	}
+	frames := ParseStack(stack("async Promise.all (index 3)"))
+	if len(frames) != 3 || frames[1] != (StackFrame{Function: "Promise.all"}) || !frames[0].InApp || !frames[2].InApp {
+		t.Errorf("frames = %+v", frames)
+	}
+	a := ComputeStack("Error", "", stack("async Promise.all (index 3)"), "")
+	b := ComputeStack("Error", "", stack("async Promise.all (index 7)"), "")
+	c := ComputeStack("Error", "", stack("async Promise.allSettled (index 0)"), "")
+	if a.Value != b.Value || a.Value != c.Value {
+		t.Errorf("one throw site split by the combinator: %s %s %s", a.Value, b.Value, c.Value)
+	}
+	// With no app frame the top frames are the identity; the index still must not count.
+	lib := func(i string) string {
+		return "Error: x\n    at async Promise.any (index " + i + ")\n    at /app/node_modules/pool/index.js:4:2"
+	}
+	if x, y := ComputeStack("Error", "", lib("0"), ""), ComputeStack("Error", "", lib("5"), ""); x.Value != y.Value {
+		t.Errorf("library-only stack split by the index: %s %s", x.Value, y.Value)
+	}
+}
+
 func TestComputeStackGroupsByFramesNotMessage(t *testing.T) {
 	other := strings.Replace(nodeStack, `No order 4711 for customer "c-19"`, `No order 99 for customer "c-7"`, 1)
 	moved := strings.Replace(nodeStack, "order.service.js:38:19", "order.service.js:52:7", 1)

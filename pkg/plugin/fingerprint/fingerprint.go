@@ -115,11 +115,13 @@ func hashFingerprint(tier Tier, inputs ...string) string {
 var (
 	reWhitespace = regexp.MustCompile(`\s+`)
 	reURL        = regexp.MustCompile(`(?i)\bhttps?://[^\s"']+`)
-	reEmail      = regexp.MustCompile(`(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b`)
-	reUUID       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	reISOTime    = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?\b`)
-	reIP         = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
-	reHexRun     = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
+	// Bounded like an address (64-octet local part, 253-octet domain, 63-octet label): the
+	// Node SDK's port runs this in a backtracking engine, where the unbounded form is quadratic.
+	reEmail   = regexp.MustCompile(`(?i)\b[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}\b`)
+	reUUID    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	reISOTime = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?\b`)
+	reIP      = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+	reHexRun  = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
 	// Digit runs of 2+ are dynamic (ids, counts, ports) — except HTTP status
 	// codes, which distinguish real error classes ("HTTP 404" vs "HTTP 500").
 	reStatusCode = regexp.MustCompile(`(?i)\b(http|status|code)([ :=]+)(\d{3})\b`)
@@ -152,12 +154,32 @@ func unshieldDigits(s string) string {
 
 const maxTitleLen = 256
 
+// maxNormalizeInput is how many code points of a message Normalize reads. The title keeps
+// maxTitleLen bytes anyway; the Node SDK's port cuts at the same code point, so both sides
+// still agree on a long message.
+const maxNormalizeInput = 4096
+
+// truncateRunes cuts s after n code points.
+func truncateRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == n {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 // Normalize strips dynamic tokens from an exception message so one logical
 // error maps to one group. The output doubles as the group title, so token
 // placeholders are human-readable. Bonus: fnr-like identifiers and emails are
-// masked out of group titles.
+// masked out of group titles. Only the first maxNormalizeInput code points count.
 func Normalize(value string) string {
-	s := norm.NFC.String(value)
+	s := norm.NFC.String(truncateRunes(value, maxNormalizeInput))
 	s = strings.TrimSpace(s)
 	s = reWhitespace.ReplaceAllString(s, " ")
 	s = reURL.ReplaceAllString(s, "<url>")

@@ -47,6 +47,8 @@ var (
 	// V8 (Node.js): "    at fn (file:line:col)" or "    at file:line:col".
 	reV8Call     = regexp.MustCompile(`^at (?:async )?(?:new )?(.+?) \((.*)\)$`)
 	reV8Location = regexp.MustCompile(`^at (?:async )?(\S+)$`)
+	// V8's frame for a Promise combinator, at the element that failed: "at async Promise.all (index 3)".
+	reV8PromiseIndex = regexp.MustCompile(`^index \d+$`)
 	// JVM: "\tat com.example.Foo.bar(Foo.java:42)"; no space before the parenthesis.
 	reJVM = regexp.MustCompile(`^at ([^\s()]+)\(([^)]*)\)$`)
 	// .NET: "   at Ns.Type.Method(Args) in /src/File.cs:line 42".
@@ -123,6 +125,10 @@ func parseAtFrame(line string) (StackFrame, bool) {
 		return f, true
 	}
 	if m := reV8Call.FindStringSubmatch(line); m != nil {
+		if reV8PromiseIndex.MatchString(m[2]) {
+			// Not app code, and the index must not split one throw site into a group per element.
+			return StackFrame{Function: strings.TrimSpace(m[1])}, true
+		}
 		file, ln := splitLocation(m[2])
 		return withLine(pathFrame(m[1], file), ln), true
 	}
@@ -169,7 +175,7 @@ func jvmFrame(function string) StackFrame {
 }
 
 func goFrame(function, file string) StackFrame {
-	return StackFrame{Function: function, File: file, InApp: isInAppPath(file) && !goLibraryPath(file)}
+	return StackFrame{Function: function, File: file, InApp: isInAppPath(file) && !goLibraryFrame(function, file)}
 }
 
 var jvmLibraryPrefixes = []string{
@@ -185,7 +191,7 @@ var dotNetLibraryPrefixes = []string{"System.", "Microsoft.", "Npgsql.", "Grpc."
 
 // libraryPathMarkers mark a frame's file as a dependency, the runtime or generated code.
 var libraryPathMarkers = []string{
-	"node:", "internal/", "/site-packages/", "/dist-packages/", "/lib/python", "<frozen ", "/usr/local/go/src/",
+	"node:", "/site-packages/", "/dist-packages/", "/lib/python", "<frozen ", "/usr/local/go/src/",
 	"/go/pkg/mod/", "/vendor/", "/gems/", "/rubygems/", "<internal:",
 }
 
@@ -199,6 +205,12 @@ func isInAppPath(file string) bool {
 	if p == "native" || strings.HasPrefix(p, "native ") {
 		return false
 	}
+	// Node's own modules: "node:internal/..." (a marker), or a bare "internal/..." before Node
+	// 16, as is a -trimpath Go standard-library file. Further in, internal/ is an app directory
+	// (Go's /app/internal/ layout, a Node app's dist/internal/).
+	if strings.HasPrefix(p, "internal/") {
+		return false
+	}
 	for _, m := range libraryPathMarkers {
 		if strings.Contains(p, m) {
 			return false
@@ -207,9 +219,47 @@ func isInAppPath(file string) bool {
 	return true
 }
 
-// goLibraryPath is a Go standard-library or module-cache file outside the usual paths.
-func goLibraryPath(file string) bool {
-	return strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/http/")
+// goStdRoots are the first path elements of Go's standard-library packages.
+var goStdRoots = map[string]bool{
+	"archive": true, "bufio": true, "builtin": true, "bytes": true, "cmp": true, "compress": true,
+	"container": true, "context": true, "crypto": true, "database": true, "debug": true, "embed": true,
+	"encoding": true, "errors": true, "expvar": true, "flag": true, "fmt": true, "go": true, "hash": true,
+	"html": true, "image": true, "index": true, "internal": true, "io": true, "iter": true, "log": true,
+	"maps": true, "math": true, "mime": true, "net": true, "os": true, "path": true, "plugin": true,
+	"reflect": true, "regexp": true, "runtime": true, "slices": true, "sort": true, "strconv": true,
+	"strings": true, "structs": true, "sync": true, "syscall": true, "testing": true, "text": true,
+	"time": true, "unicode": true, "unique": true, "unsafe": true, "vendor": true, "weak": true,
+}
+
+// reGoModuleVersion is the version in a module's directory ("github.com/x/y@v1.2.3/z.go").
+var reGoModuleVersion = regexp.MustCompile(`@v\d+\.\d+\.\d+`)
+
+// goLibraryFrame is a Go standard-library or module frame the path markers miss: a function in
+// a standard-library package (wherever GOROOT is), a -trimpath standard-library file
+// ("runtime/proc.go", "net/http/server.go"), a module file outside /go/pkg/mod/ (with
+// -trimpath, "github.com/x/y@v1.2.3/z.go"), or a file in a GOROOT's runtime or net/http.
+// The app's own files carry no version, and its functions its module path, so an app laid
+// out as /src/internal/... stays in-app.
+func goLibraryFrame(function, file string) bool {
+	return goStdRoots[firstPathElement(goPackage(function))] || goStdRoots[firstPathElement(file)] ||
+		reGoModuleVersion.MatchString(file) ||
+		strings.Contains(file, "/src/runtime/") || strings.Contains(file, "/src/net/http/")
+}
+
+// goPackage is the import path of a function as Go prints it in a stack:
+// "net/http.(*conn).serve" is in "net/http", "main.run" in "main".
+func goPackage(function string) string {
+	slash := strings.LastIndex(function, "/") + 1
+	if dot := strings.Index(function[slash:], "."); dot >= 0 {
+		return function[:slash+dot]
+	}
+	return function
+}
+
+// firstPathElement is p up to its first slash ("" for an absolute path).
+func firstPathElement(p string) string {
+	first, _, _ := strings.Cut(p, "/")
+	return first
 }
 
 func hasAnyPrefix(s string, prefixes []string) bool {
