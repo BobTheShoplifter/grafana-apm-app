@@ -596,12 +596,12 @@ func (a *App) fetchConsoleEnrichment(ctx context.Context, namespace, service str
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		deployments, err := a.fetchNaisDeployments(ctx, a.naisToken)
+		page, err := a.fetchNaisDeployments(ctx, a.naisToken, "")
 		if err != nil {
 			logger.Debug("Console deployments query degraded", "error", err)
 			return
 		}
-		for _, d := range deployments {
+		for _, d := range page.deployments {
 			if d.TeamSlug != namespace {
 				continue
 			}

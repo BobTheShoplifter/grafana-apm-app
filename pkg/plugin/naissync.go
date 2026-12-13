@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -31,7 +32,11 @@ import (
 
 const (
 	naisSyncInterval = 60 * time.Second
+	naisSyncTimeout  = 30 * time.Second
 	naisSyncPageSize = 50
+	// naisSyncMaxPages bounds one pass: after a long outage it catches up on the newest
+	// naisSyncMaxPages*naisSyncPageSize deploys.
+	naisSyncMaxPages = 10
 )
 
 // Deploy-marker pruning (#128). [annotations.api] retention is org-wide and
@@ -64,30 +69,45 @@ type naisDeployment struct {
 }
 
 // startNaisDeploySync launches the background poller when a nais API URL and
-// token are configured. Disabled silently otherwise (the local/dev case).
+// token are configured. Disabled silently otherwise (the local/dev case). The
+// poller runs until Dispose: every settings save replaces the instance, and a
+// poller left behind would keep syncing with the old token.
 func (a *App) startNaisDeploySync(naisToken string) {
 	if a.settings.NaisAPIURL == "" || naisToken == "" {
 		return
 	}
 	logger := log.DefaultLogger.With("component", "nais-deploy-sync")
 	logger.Info("nais deploy sync enabled", "url", a.settings.NaisAPIURL)
+	life, stop := context.WithCancel(context.Background())
+	a.stopNaisSync = stop
 	go func() {
 		ticker := time.NewTicker(naisSyncInterval)
 		defer ticker.Stop()
 		// Stagger the first sweep: a fleet-wide restart would otherwise fire
 		// every replica's sweep at the same tick.
 		lastPrune := time.Now().Add(-deployPruneEvery + rand.N(deployPruneJitter))
-		for range ticker.C {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if err := a.syncNaisDeployments(ctx, naisToken); err != nil {
+		// syncedThrough is the newest deploy the passes have read: the next pass pages back to it.
+		var syncedThrough time.Time
+		for {
+			select {
+			case <-life.Done():
+				return
+			case <-ticker.C:
+			}
+			ctx, cancel := context.WithTimeout(life, naisSyncTimeout)
+			through, err := a.syncNaisDeployments(ctx, naisToken, syncedThrough)
+			if err != nil {
 				logger.Warn("Deploy sync failed", "error", err)
+			}
+			if through.After(syncedThrough) {
+				syncedThrough = through
 			}
 			cancel()
 
 			if time.Since(lastPrune) < deployPruneEvery {
 				continue
 			}
-			ctx, cancel = context.WithTimeout(context.Background(), deployPruneTimeout)
+			ctx, cancel = context.WithTimeout(life, deployPruneTimeout)
 			deleted, failed, err := a.pruneDeployAnnotations(ctx)
 			cancel()
 			logger.Info("Deploy annotation prune sweep finished",
@@ -100,10 +120,22 @@ func (a *App) startNaisDeploySync(naisToken string) {
 	}()
 }
 
-// naisDeploysQuery fetches recent successful deployments. The nais schema
-// exposes deployments on Query with statuses; commitSha is the release
-// identity (there is no image-tag field on Deployment).
-const naisDeploysQuery = `query($first: Int!) {
+// naisDeploysQuery fetches recent deployments, newest first, one page after the cursor. The
+// nais schema exposes deployments on Query with statuses; commitSha is the release identity
+// (there is no image-tag field on Deployment).
+const naisDeploysQuery = `query($first: Int!, $after: Cursor) {
+  deployments(first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id createdAt environmentName commitSha triggerUrl teamSlug
+      resources(first: 10) { nodes { kind name } }
+      statuses(first: 1) { nodes { state } }
+    }
+  }
+}`
+
+// naisDeploysFirstPageQuery is the newest page alone, for an API that refuses the paged query.
+const naisDeploysFirstPageQuery = `query($first: Int!) {
   deployments(first: $first) {
     nodes {
       id createdAt environmentName commitSha triggerUrl teamSlug
@@ -113,37 +145,68 @@ const naisDeploysQuery = `query($first: Int!) {
   }
 }`
 
-func (a *App) fetchNaisDeployments(ctx context.Context, naisToken string) ([]naisDeployment, error) {
-	body, err := json.Marshal(map[string]any{
-		"query":     naisDeploysQuery,
-		"variables": map[string]any{"first": naisSyncPageSize},
-	})
+// naisDeployPage is one page of deployments: the successful ones, the oldest creation time of
+// all of them, and where the next page starts.
+type naisDeployPage struct {
+	deployments []naisDeployment
+	newest      time.Time
+	oldest      time.Time
+	next        string
+}
+
+// fetchNaisDeployments reads the page after cursor (the newest without one). An API that
+// refuses the paged query (no cursor argument) is asked for its newest page alone.
+func (a *App) fetchNaisDeployments(ctx context.Context, naisToken, cursor string) (naisDeployPage, error) {
+	page, err := a.fetchNaisDeployPage(ctx, naisToken, naisDeploysQuery, cursor)
+	var gqlErr naisGraphQLError
+	if cursor == "" && errors.As(err, &gqlErr) {
+		page, err = a.fetchNaisDeployPage(ctx, naisToken, naisDeploysFirstPageQuery, "")
+		page.next = ""
+	}
+	return page, err
+}
+
+// naisGraphQLError is an error the nais API answered (as opposed to a transport failure).
+type naisGraphQLError string
+
+func (e naisGraphQLError) Error() string { return "nais API error: " + string(e) }
+
+func (a *App) fetchNaisDeployPage(ctx context.Context, naisToken, query, cursor string) (naisDeployPage, error) {
+	vars := map[string]any{"first": naisSyncPageSize}
+	if cursor != "" {
+		vars["after"] = cursor
+	}
+	body, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if err != nil {
-		return nil, err
+		return naisDeployPage{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.settings.NaisAPIURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return naisDeployPage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+naisToken)
 
 	resp, err := a.healthClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("querying nais API: %w", err)
+		return naisDeployPage{}, fmt.Errorf("querying nais API: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
-		return nil, err
+		return naisDeployPage{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("nais API returned %d: %s", resp.StatusCode, truncateStr(string(raw)))
+		return naisDeployPage{}, fmt.Errorf("nais API returned %d: %s", resp.StatusCode, truncateStr(string(raw)))
 	}
 
 	var envelope struct {
 		Data struct {
 			Deployments struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
 				Nodes []struct {
 					ID              string    `json:"id"`
 					CreatedAt       time.Time `json:"createdAt"`
@@ -163,14 +226,23 @@ func (a *App) fetchNaisDeployments(ctx context.Context, naisToken string) ([]nai
 		Errors []struct{ Message string } `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, fmt.Errorf("unmarshaling nais response: %w", err)
+		return naisDeployPage{}, fmt.Errorf("unmarshaling nais response: %w", err)
 	}
 	if len(envelope.Errors) > 0 {
-		return nil, fmt.Errorf("nais API error: %s", envelope.Errors[0].Message)
+		return naisDeployPage{}, naisGraphQLError(envelope.Errors[0].Message)
 	}
 
-	var out []naisDeployment
+	var page naisDeployPage
+	if pi := envelope.Data.Deployments.PageInfo; pi.HasNextPage {
+		page.next = pi.EndCursor
+	}
 	for _, n := range envelope.Data.Deployments.Nodes {
+		if page.oldest.IsZero() || n.CreatedAt.Before(page.oldest) {
+			page.oldest = n.CreatedAt
+		}
+		if n.CreatedAt.After(page.newest) {
+			page.newest = n.CreatedAt
+		}
 		if len(n.Statuses.Nodes) == 0 || n.Statuses.Nodes[0].State != "SUCCESS" {
 			continue
 		}
@@ -185,15 +257,35 @@ func (a *App) fetchNaisDeployments(ctx context.Context, naisToken string) ([]nai
 		for _, r := range n.Resources.Nodes {
 			d.Resources = append(d.Resources, struct{ Kind, Name string }{r.Kind, r.Name})
 		}
-		out = append(out, d)
+		page.deployments = append(page.deployments, d)
 	}
-	return out, nil
+	return page, nil
 }
 
-func (a *App) syncNaisDeployments(ctx context.Context, naisToken string) error {
-	deployments, err := a.fetchNaisDeployments(ctx, naisToken)
-	if err != nil {
-		return err
+// syncNaisDeployments mirrors the deploys since the previous pass: it pages back until it
+// reaches syncedThrough (the newest deploy the previous pass read), so a burst of more than a
+// page of deploys between two passes, or a pause, loses none (up to naisSyncMaxPages). The
+// first pass (zero syncedThrough) reads the newest page. through is the newest deploy read.
+func (a *App) syncNaisDeployments(ctx context.Context, naisToken string, syncedThrough time.Time) (through time.Time, err error) {
+	var deployments []naisDeployment
+	cursor := ""
+	for range naisSyncMaxPages {
+		page, err := a.fetchNaisDeployments(ctx, naisToken, cursor)
+		if err != nil {
+			if len(deployments) == 0 {
+				return through, err
+			}
+			log.DefaultLogger.Warn("Deploy sync stopped paging", "error", err)
+			break
+		}
+		deployments = append(deployments, page.deployments...)
+		if page.newest.After(through) {
+			through = page.newest
+		}
+		if syncedThrough.IsZero() || page.next == "" || !page.oldest.After(syncedThrough) {
+			break
+		}
+		cursor = page.next
 	}
 	store := &annotationTriageStore{ // reuse the annotations HTTP plumbing
 		grafanaURL: a.grafanaURL,
@@ -205,7 +297,7 @@ func (a *App) syncNaisDeployments(ctx context.Context, naisToken string) error {
 			log.DefaultLogger.Warn("Deploy annotation sync failed", "deploy", d.ID, "error", err)
 		}
 	}
-	return nil
+	return through, nil
 }
 
 func (a *App) syncOneDeployment(ctx context.Context, store *annotationTriageStore, d naisDeployment) error {
