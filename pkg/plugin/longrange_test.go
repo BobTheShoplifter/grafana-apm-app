@@ -889,10 +889,26 @@ func tempoInstantJSON(series []tmSeries) string {
 	return string(b)
 }
 
+// weekWindowEnd is where the week-long tests end their window: 30 seconds past a step boundary
+// of a week's plan, a few steps before now (span metrics stop spanMetricsLag before now, and
+// traces are kept tracesReach back). A trailing partial step that short is left out of the
+// read (spanMetricsMinPart), so the totals cover the week less its last 30 seconds and the
+// rates divide by that (coveredSeconds). The tests used to end a minute before now and failed
+// whenever that landed in the first minute after a boundary.
+func weekWindowEnd(t *testing.T) (from, to time.Time) {
+	t.Helper()
+	now := time.Now()
+	step := int64(planSpanMetrics(now.Add(-7*24*time.Hour), now, false).step / time.Second)
+	to = time.Unix(now.Unix()/step*step-2*step+30, 0)
+	from = to.Add(-7 * 24 * time.Hour)
+	if p := planSpanMetrics(from, to, false); p.coveredSeconds() != to.Sub(from).Seconds()-30 {
+		t.Fatalf("the plan of %v..%v covers %v s, want the week less its 30 s tail", from, to, p.coveredSeconds())
+	}
+	return from, to
+}
+
 func TestEndpointFromSpanMetricsWithTraceWindow(t *testing.T) {
-	// A minute ago: span metrics stop spanMetricsLag before now (TestSpanMetricsEnd).
-	to := time.Now().Add(-time.Minute).Truncate(time.Second)
-	from := to.Add(-7 * 24 * time.Hour)
+	from, to := weekWindowEnd(t)
 	model := serviceModel(from.Unix())
 	srv, recorded := fakeSpanMetricsStore(t, model, nil, 0)
 	a, src := longRangeApp(t, srv.URL)
@@ -941,8 +957,10 @@ func TestEndpointFromSpanMetricsWithTraceWindow(t *testing.T) {
 		t.Errorf("an endpoint has no endpoints table: %v", resp.Endpoints)
 	}
 	// The model answers for the whole service; the filter is the fake's business. What counts
-	// here is that the summary comes from span metrics over the whole week.
-	approx(t, "requests", resp.Summary.Requests, 3*to.Sub(from).Seconds())
+	// here is that the summary comes from span metrics over the whole week (less the 30 s tail
+	// too short to read), and the rate over what was read.
+	approx(t, "requests", resp.Summary.Requests, 3*(to.Sub(from).Seconds()-30))
+	approx(t, "rate", resp.Summary.Rate, 3)
 	if strings.Join(resp.TraceSections, ",") != "callers,calls out,error groups,span summary" {
 		t.Errorf("trace sections = %v", resp.TraceSections)
 	}
