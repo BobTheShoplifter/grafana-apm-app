@@ -47,6 +47,8 @@ var (
 	// V8 (Node.js): "    at fn (file:line:col)" or "    at file:line:col".
 	reV8Call     = regexp.MustCompile(`^at (?:async )?(?:new )?(.+?) \((.*)\)$`)
 	reV8Location = regexp.MustCompile(`^at (?:async )?(\S+)$`)
+	// V8's frame for a Promise combinator, at the element that failed: "at async Promise.all (index 3)".
+	reV8PromiseIndex = regexp.MustCompile(`^index \d+$`)
 	// JVM: "\tat com.example.Foo.bar(Foo.java:42)"; no space before the parenthesis.
 	reJVM = regexp.MustCompile(`^at ([^\s()]+)\(([^)]*)\)$`)
 	// .NET: "   at Ns.Type.Method(Args) in /src/File.cs:line 42".
@@ -123,6 +125,10 @@ func parseAtFrame(line string) (StackFrame, bool) {
 		return f, true
 	}
 	if m := reV8Call.FindStringSubmatch(line); m != nil {
+		if reV8PromiseIndex.MatchString(m[2]) {
+			// Not app code, and the index must not split one throw site into a group per element.
+			return StackFrame{Function: strings.TrimSpace(m[1])}, true
+		}
 		file, ln := splitLocation(m[2])
 		return withLine(pathFrame(m[1], file), ln), true
 	}

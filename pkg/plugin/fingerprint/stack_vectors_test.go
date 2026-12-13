@@ -81,6 +81,18 @@ var stackVectors = []struct {
 		stack: "goroutine 9 [running]:\ndatabase/sql.(*DB).QueryContext(0xc0001, {0x1, 0x2})\n\t/usr/lib/go-1.22/src/database/sql/sql.go:1749 +0x1f\ninternal/poll.(*FD).Read(0xc000)\n\t/usr/lib/go-1.22/src/internal/poll/fd_unix.go:165 +0x27a\nmain.(*server).checkout(0xc000010000, {0x1, 0x2})\n\t/app/cmd/server/main.go:120 +0x1d\n",
 		want:  "v1:6243f03c384b722f",
 	},
+	{
+		name:  "Promise.all frame between app frames",
+		typ:   "Error",
+		stack: "Error: upstream 503\n    at fetchItem (/app/dist/items.js:10:11)\n    at async Promise.all (index 3)\n    at async handler (/app/dist/routes.js:20:5)",
+		want:  "v1:b54d4701500efdc7",
+	},
+	{
+		name:  "Promise.allSettled frame, library frames only",
+		typ:   "Error",
+		stack: "Error: x\n    at async Promise.allSettled (index 5)\n    at /app/node_modules/pool/index.js:4:2",
+		want:  "v1:e2466942666719f1",
+	},
 }
 
 func TestComputeStackVectors(t *testing.T) {

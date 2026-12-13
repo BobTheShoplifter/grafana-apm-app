@@ -167,6 +167,34 @@ func TestParseStackInternalAndTrimpathFrames(t *testing.T) {
 	}
 }
 
+// V8 numbers a Promise combinator's frame by the element that failed; that is not app code
+// and must not split a throw site.
+func TestParseStackPromiseCombinator(t *testing.T) {
+	stack := func(frame string) string {
+		return "Error: upstream 503\n" +
+			"    at fetchItem (/app/dist/items.js:10:11)\n" +
+			"    at " + frame + "\n" +
+			"    at async handler (/app/dist/routes.js:20:5)"
+	}
+	frames := ParseStack(stack("async Promise.all (index 3)"))
+	if len(frames) != 3 || frames[1] != (StackFrame{Function: "Promise.all"}) || !frames[0].InApp || !frames[2].InApp {
+		t.Errorf("frames = %+v", frames)
+	}
+	a := ComputeStack("Error", "", stack("async Promise.all (index 3)"), "")
+	b := ComputeStack("Error", "", stack("async Promise.all (index 7)"), "")
+	c := ComputeStack("Error", "", stack("async Promise.allSettled (index 0)"), "")
+	if a.Value != b.Value || a.Value != c.Value {
+		t.Errorf("one throw site split by the combinator: %s %s %s", a.Value, b.Value, c.Value)
+	}
+	// With no app frame the top frames are the identity; the index still must not count.
+	lib := func(i string) string {
+		return "Error: x\n    at async Promise.any (index " + i + ")\n    at /app/node_modules/pool/index.js:4:2"
+	}
+	if x, y := ComputeStack("Error", "", lib("0"), ""), ComputeStack("Error", "", lib("5"), ""); x.Value != y.Value {
+		t.Errorf("library-only stack split by the index: %s %s", x.Value, y.Value)
+	}
+}
+
 func TestComputeStackGroupsByFramesNotMessage(t *testing.T) {
 	other := strings.Replace(nodeStack, `No order 4711 for customer "c-19"`, `No order 99 for customer "c-7"`, 1)
 	moved := strings.Replace(nodeStack, "order.service.js:38:19", "order.service.js:52:7", 1)
