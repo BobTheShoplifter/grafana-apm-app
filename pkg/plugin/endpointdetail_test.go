@@ -2,7 +2,12 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -529,5 +534,29 @@ func TestFormatRequestDetailFlagsGapsAndNamesDependencies(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in: %s", want, out)
 		}
+	}
+}
+
+// Tempo answers at most 7 days: a 30-day window's counts cover the last 7 days, and the rates
+// must divide by those, not by 30 days.
+func TestRequestDetailRateCoversOnlyWhatTempoAnswers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+		// One request a second over the range Tempo was asked for.
+		_, _ = io.WriteString(w, `{"series":[{"labels":[],"value":`+strconv.FormatInt(end-start, 10)+`}]}`)
+	}))
+	defer srv.Close()
+	app := endpointDetailTestApp(srv.URL)
+	to := time.Now().Truncate(time.Minute)
+	from := to.Add(-30 * 24 * time.Hour)
+	w := httptest.NewRecorder()
+	app.handleEndpointDetail(w, endpointDetailRequest(context.Background(), from, to))
+	var resp EndpointDetailResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(resp.Summary.Rate-1) > 0.01 {
+		t.Errorf("rate = %v req/s, want 1 (counts over the clamped window divided by it)", resp.Summary.Rate)
 	}
 }

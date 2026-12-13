@@ -365,6 +365,9 @@ var errorGroupQueries = map[string]bool{"errSelf": true, "errInner": true, "errS
 func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelectors, name, kind string, scope detailScope, from, to time.Time, logger log.Logger) EndpointDetailResponse {
 	serviceScope := scope.service
 	step := metricsStep(from, to)
+	// Tempo answers at most tempoMaxRange: the queries cover the clamped window, so the rates
+	// divide by it too (a 30-day window read about 4.3 times too low).
+	from = clampTempoRange(from, to, step)
 	qs := buildEndpointQueries(s, serviceScope)
 	if !scope.errorGroups {
 		qs = withoutErrorGroups(qs)
