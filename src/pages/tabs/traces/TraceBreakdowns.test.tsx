@@ -110,6 +110,35 @@ describe('TraceBreakdowns', () => {
     expect(onSelectSpan).toHaveBeenCalledWith('POST /b');
   });
 
+  it('does not seed the span search with a value it cannot find', async () => {
+    // The search matches span names and routes: "postgresql" would be searched as a span name.
+    getTraceBreakdown.mockImplementation(async (...args: unknown[]) =>
+      args[5] === 'db.system'
+        ? {
+            ...RESPONSE,
+            dimension: 'db.system',
+            rows: [{ value: 'postgresql', rate: 2, errorRate: 0, p95Ms: 5, p99Ms: 9 }],
+          }
+        : RESPONSE
+    );
+    const onSelectSpan = renderPanel();
+    await waitFor(() => expect(screen.getByText('Breakdowns by name (2)')).toBeInTheDocument());
+    openPanel();
+
+    const picker = screen.getByRole('combobox');
+    fireEvent.change(picker, { target: { value: 'DB system' } });
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.keyDown(picker, { key: 'Enter' });
+    await waitFor(() =>
+      expect(getTraceBreakdown).toHaveBeenLastCalledWith('ns', 'svc', 1000, 2000, 'prod-tempo', 'db.system')
+    );
+    const cell = await screen.findByText('postgresql');
+    fireEvent.click(cell);
+    fireEvent.keyDown(cell.closest('tr')!, { key: 'Enter' });
+    expect(onSelectSpan).not.toHaveBeenCalled();
+    expect(cell.closest('tr')).not.toHaveAttribute('role', 'button');
+  });
+
   it('renders the empty state', async () => {
     getTraceBreakdown.mockResolvedValue({ mode: 'traceql', dimension: 'name', dimensions: ['name'], rows: [] });
     renderPanel();

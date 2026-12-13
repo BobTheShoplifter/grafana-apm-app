@@ -33,6 +33,12 @@ const DIMENSION_LABELS: Record<string, string> = {
   'rpc.method': 'RPC method',
 };
 
+/**
+ * The dimensions whose values the span search finds: it matches the span name or http.route
+ * (TracesTab). A status code or a DB system typed there would search span names for it.
+ */
+const SEARCHABLE_DIMENSIONS = new Set(['name', 'http.route']);
+
 const MODE_LABEL: Record<string, string> = {
   traceql: 'TraceQL metrics',
   spanmetrics: 'span metrics',
@@ -43,7 +49,8 @@ const MODE_LABEL: Record<string, string> = {
  * Per-dimension RED breakdown of a service's spans (M6). Tempo TraceQL metrics
  * group by an attribute (span name, db.system, …) and report rate, error rate,
  * and latency percentiles. The dimension picker only offers attributes that
- * actually carry data. Row click seeds the span search below.
+ * actually carry data. Row click seeds the span search below, for the dimensions
+ * it can find (SEARCHABLE_DIMENSIONS).
  *
  * Collapsed by default (ia-review-2 rule 5: the trace list, not this summary,
  * is the primary object on this tab) — the collapse header always shows the
@@ -81,6 +88,8 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
   const dimensionOptions = availableDims.map((d) => ({ label: DIMENSION_LABELS[d] ?? d, value: d }));
 
   const collapsedLabel = `Breakdowns by ${dimension}${rows.length ? ` (${rows.length})` : ''}`;
+  // Whether the rows on screen can seed the search: they are the loaded data's dimension's.
+  const searchable = SEARCHABLE_DIMENSIONS.has(data?.dimension ?? dimension);
 
   return (
     <CollapsibleSection label={collapsedLabel} className={styles.collapse}>
@@ -137,17 +146,21 @@ export function TraceBreakdowns({ namespace, service, tracesUid, fromMs, toMs, o
             {visibleRows.map((r) => (
               <tr
                 key={r.value}
-                className={styles.row}
-                role="button"
-                tabIndex={0}
-                onClick={() => onSelectSpan(r.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectSpan(r.value);
-                  }
-                }}
-                title={`Search traces for "${r.value}"`}
+                {...(searchable
+                  ? {
+                      className: styles.row,
+                      role: 'button',
+                      tabIndex: 0,
+                      onClick: () => onSelectSpan(r.value),
+                      onKeyDown: (e: React.KeyboardEvent) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectSpan(r.value);
+                        }
+                      },
+                      title: `Search traces for "${r.value}"`,
+                    }
+                  : {})}
               >
                 <td className={styles.valueCell} title={r.value}>
                   {r.value}
