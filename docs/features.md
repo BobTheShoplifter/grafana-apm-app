@@ -82,7 +82,10 @@ stack trace, with the endpoints, newest message and traces. A group can be resol
 version), ignored, reopened or assigned. A resolved group that is thrown again shows as
 **Regressed** at the top. The resolved groups are exported as the gauge
 `apm_error_group_resolved{namespace, service, fingerprint}` on Grafana's plugin metrics endpoint
-(`/metrics/plugins/nais-apm-app`), so a metric alert can fire on a regression.
+(`/metrics/plugins/nais-apm-app`), so a metric alert can fire on a regression. Scrape that path
+with `honor_labels: true` (`honorLabels: true` on a ServiceMonitor endpoint): a Kubernetes scrape
+of Grafana adds its own `namespace` and `service` target labels, and without it the gauge's
+arrive as `exported_namespace` and `exported_service`.
 
 ![Error groups](img/error-groups.png)
 

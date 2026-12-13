@@ -27,6 +27,12 @@ import (
 // counters by fingerprint (a NestJS app's nestjs_exceptions_total, or any counter labelled
 // the same way). Read from the triage event log on scrape, kept for a minute, so the store is
 // asked at most once a minute per Grafana replica.
+//
+// The namespace and service labels are the service's, and a Kubernetes scrape of Grafana gives
+// the target labels of the same names (a ServiceMonitor adds namespace, service and pod). The
+// path must be scraped with honor_labels (honorLabels: true on the ServiceMonitor endpoint);
+// otherwise the store renames these to exported_namespace and exported_service and a rule
+// joining on namespace joins on Grafana's. The names are kept: alert rules already read them.
 
 const (
 	triageMetricsKeep    = time.Minute
