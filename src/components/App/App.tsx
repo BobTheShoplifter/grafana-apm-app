@@ -99,14 +99,17 @@ function App(props: AppRootProps) {
     >
       {/* Last-resort boundary: an uncaught render error from any page shows a
           full-section fallback instead of white-screening the plugin, and
-          recovers when the route changes. */}
+          recovers when the route changes. Each page's own boundary resets on
+          the path too: the routes render it at the same place in the tree, so
+          React reuses one instance across pages and a crash on one page would
+          otherwise keep the fallback on every page after it. */}
       <ErrorBoundary resetKeys={[pathname]}>
         <ScrollWideTables>
           <Routes>
             <Route
               path={ROUTES.ServiceOverview}
               element={
-                <ErrorBoundary label="Service overview">
+                <ErrorBoundary label="Service overview" resetKeys={[pathname]}>
                   <ServiceOverview />
                 </ErrorBoundary>
               }
@@ -114,7 +117,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.EndpointDetail}
               element={
-                <ErrorBoundary label="Endpoint detail">
+                <ErrorBoundary label="Endpoint detail" resetKeys={[pathname]}>
                   <EndpointDetail />
                 </ErrorBoundary>
               }
@@ -122,7 +125,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.ServiceWeeklyReport}
               element={
-                <ErrorBoundary label="Weekly report">
+                <ErrorBoundary label="Weekly report" resetKeys={[pathname]}>
                   <WeeklyReport />
                 </ErrorBoundary>
               }
@@ -130,7 +133,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.NamespaceWeeklyReport}
               element={
-                <ErrorBoundary label="Weekly report">
+                <ErrorBoundary label="Weekly report" resetKeys={[pathname]}>
                   <WeeklyReport />
                 </ErrorBoundary>
               }
@@ -138,7 +141,7 @@ function App(props: AppRootProps) {
             <Route
               path={`${ROUTES.ServiceOverview}/*`}
               element={
-                <ErrorBoundary label="Service overview">
+                <ErrorBoundary label="Service overview" resetKeys={[pathname]}>
                   <ServiceOverview />
                 </ErrorBoundary>
               }
@@ -146,7 +149,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.StatusBoard}
               element={
-                <ErrorBoundary label="Status board">
+                <ErrorBoundary label="Status board" resetKeys={[pathname]}>
                   <StatusBoard />
                 </ErrorBoundary>
               }
@@ -154,7 +157,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.OpsStatus}
               element={
-                <ErrorBoundary label="Ops status board">
+                <ErrorBoundary label="Ops status board" resetKeys={[pathname]}>
                   <OpsStatusBoard />
                 </ErrorBoundary>
               }
@@ -162,7 +165,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.NamespaceOverview}
               element={
-                <ErrorBoundary label="Namespace overview">
+                <ErrorBoundary label="Namespace overview" resetKeys={[pathname]}>
                   <NamespaceOverview />
                 </ErrorBoundary>
               }
@@ -170,7 +173,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.DependencyDetail}
               element={
-                <ErrorBoundary label="Dependency detail">
+                <ErrorBoundary label="Dependency detail" resetKeys={[pathname]}>
                   <DependencyDetail />
                 </ErrorBoundary>
               }
@@ -178,7 +181,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Dependencies}
               element={
-                <ErrorBoundary label="Dependencies">
+                <ErrorBoundary label="Dependencies" resetKeys={[pathname]}>
                   <Dependencies />
                 </ErrorBoundary>
               }
@@ -186,7 +189,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.QueueDetail}
               element={
-                <ErrorBoundary label="Queue detail">
+                <ErrorBoundary label="Queue detail" resetKeys={[pathname]}>
                   <QueueDetail />
                 </ErrorBoundary>
               }
@@ -194,7 +197,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Queues}
               element={
-                <ErrorBoundary label="Queues">
+                <ErrorBoundary label="Queues" resetKeys={[pathname]}>
                   <Queues />
                 </ErrorBoundary>
               }
@@ -202,7 +205,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Security}
               element={
-                <ErrorBoundary label="Security">
+                <ErrorBoundary label="Security" resetKeys={[pathname]}>
                   <Security />
                 </ErrorBoundary>
               }
@@ -210,7 +213,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.DatabaseServer}
               element={
-                <ErrorBoundary label="Database server">
+                <ErrorBoundary label="Database server" resetKeys={[pathname]}>
                   <DatabaseServer />
                 </ErrorBoundary>
               }
@@ -218,7 +221,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Databases}
               element={
-                <ErrorBoundary label="Databases">
+                <ErrorBoundary label="Databases" resetKeys={[pathname]}>
                   <Databases />
                 </ErrorBoundary>
               }
@@ -226,7 +229,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.ServiceMap}
               element={
-                <ErrorBoundary label="Service map">
+                <ErrorBoundary label="Service map" resetKeys={[pathname]}>
                   <ServiceMap />
                 </ErrorBoundary>
               }
@@ -235,7 +238,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Services}
               element={
-                <ErrorBoundary label="Service inventory">
+                <ErrorBoundary label="Service inventory" resetKeys={[pathname]}>
                   <ServiceInventory />
                 </ErrorBoundary>
               }
@@ -243,7 +246,7 @@ function App(props: AppRootProps) {
             <Route
               path={ROUTES.Jobs}
               element={
-                <ErrorBoundary label="Jobs inventory">
+                <ErrorBoundary label="Jobs inventory" resetKeys={[pathname]}>
                   <JobsInventory />
                 </ErrorBoundary>
               }
