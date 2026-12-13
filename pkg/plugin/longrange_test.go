@@ -774,8 +774,16 @@ func checkHourlyQueries(t *testing.T, recorded []fakePromCall, to time.Time) {
 	}
 }
 
+// fortnightEnd is where the 14-day tests end their window: half past an hour, a few hours ago.
+// Versions and status codes are read by the hour and a trailing part under spanMetricsMinPart
+// is left out, so a window ending in the first minute of an hour (the old "3 hours ago, to the
+// second") made the totals come out short whenever the test ran then.
+func fortnightEnd() time.Time {
+	return time.Now().Add(-3 * time.Hour).Truncate(time.Hour).Add(30 * time.Minute)
+}
+
 func TestSpanMetricsDailyWindow(t *testing.T) {
-	to := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	to := fortnightEnd()
 	from := to.Add(-14 * 24 * time.Hour)
 	srv, recorded := fakeSpanMetricsStore(t, serviceModel(from.Unix()-1), nil, 0)
 	a, src := longRangeApp(t, srv.URL)
@@ -805,7 +813,7 @@ func TestSpanMetricsDailyWindow(t *testing.T) {
 }
 
 func TestSpanMetricsDailyWindowLabelStartsToTheHour(t *testing.T) {
-	to := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	to := fortnightEnd()
 	from := to.Add(-14 * 24 * time.Hour)
 	labelsSince := from.Add(9*24*time.Hour + 5*time.Hour + 30*time.Minute).Unix()
 	srv, _ := fakeSpanMetricsStore(t, serviceModel(labelsSince), nil, 0)
