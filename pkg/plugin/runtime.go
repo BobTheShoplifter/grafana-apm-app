@@ -160,10 +160,12 @@ func (a *App) queryJVMRuntime( //nolint:gocyclo // many independent metric queri
 		name  string
 		query string
 	}{
-		// Memory: avg across pods, grouped by area
-		{"memUsed", fmt.Sprintf(`avg by (%s) (avg_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryUsed, svcFilter, lookback)},
-		{"memMax", fmt.Sprintf(`max by (%s) (max_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryMax, svcFilter, lookback)},
-		{"memCommitted", fmt.Sprintf(`avg by (%s) (avg_over_time(%s{%s}%s))`, rt.AreaLabel, rt.MemoryCommitted, svcFilter, lookback)},
+		// Memory by area: a pod's heap is its memory pools together, so the pools are summed
+		// per pod first (averaging the pool series read about a third of the heap), then
+		// averaged across pods; the max is the largest pod's (pools without a max report -1).
+		{"memUsed", fmt.Sprintf(`avg by (%s) (sum by (%s, instance) (avg_over_time(%s{%s}%s)))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryUsed, svcFilter, lookback)},
+		{"memMax", fmt.Sprintf(`max by (%s) (sum by (%s, instance) (max_over_time(%s{%s}%s) > 0))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryMax, svcFilter, lookback)},
+		{"memCommitted", fmt.Sprintf(`avg by (%s) (sum by (%s, instance) (avg_over_time(%s{%s}%s)))`, rt.AreaLabel, rt.AreaLabel, rt.MemoryCommitted, svcFilter, lookback)},
 		// GC: rate across all pods and GC types
 		{"gcCount", fmt.Sprintf(`sum(rate(%s_count{%s}%s))`, rt.GCDuration, svcFilter, lookback)},
 		{"gcSum", fmt.Sprintf(`sum(rate(%s_sum{%s}%s))`, rt.GCDuration, svcFilter, lookback)},
