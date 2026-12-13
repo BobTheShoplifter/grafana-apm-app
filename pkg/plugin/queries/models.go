@@ -315,6 +315,9 @@ type EndpointGroups struct {
 	Internal     []EndpointSummary `json:"internal"`
 	Client       []EndpointSummary `json:"client"`
 	DurationUnit string            `json:"durationUnit"`
+	// Incomplete names the groups some of whose queries the metrics store did not answer:
+	// their numbers may read 0 but are unknown. Empty when everything answered.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
 
 // ---------------------------------------------------------------------------

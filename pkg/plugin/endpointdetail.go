@@ -371,7 +371,10 @@ func (a *App) requestDetail(ctx context.Context, api *tempoAPI, s endpointSelect
 	}
 	results := runEndpointQueries(ctx, api, qs, from, to, step, logger)
 	if len(results.failed) == len(qs) {
-		return emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
+		// A failure, not an answer: Incomplete keeps it out of the response cache.
+		resp := emptyEndpointDetail(name, kind, "Tempo did not answer the TraceQL metrics queries")
+		resp.Incomplete = incompleteSections(results.failed)
+		return resp
 	}
 
 	resp := assembleEndpointDetail(name, kind, results.series, from, to, step)

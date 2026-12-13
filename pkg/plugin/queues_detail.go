@@ -206,6 +206,9 @@ func (a *App) queueDetail(ctx context.Context, prom promQuerier, api *tempoAPI, 
 			targeted = append(targeted, c.Operation)
 		}
 		data := a.queueLinks(ctx, api, as, from, to, targeted, logger)
+		if data.failed || data.partial {
+			resp.Incomplete = append(resp.Incomplete, "traces")
+		}
 		lr := linksResponse(data, as.rows)
 		pairs = queuePairsOf(data.pairs, key)
 		resp.Traces = QueueTraceSample{Mode: lr.Mode, Note: lr.Note, From: lr.From, To: lr.To, Traces: lr.Traces, Pairs: len(pairs)}

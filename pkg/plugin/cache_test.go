@@ -192,3 +192,33 @@ func endpointDetailRequest(ctx context.Context, from, to time.Time) *http.Reques
 	req.SetPathValue("service", "svc")
 	return req
 }
+
+// Every Tempo query failing is a failure, not an answer: it is not cached.
+func TestEndpointDetailTempoOutageIsNotCached(t *testing.T) {
+	var mu sync.Mutex
+	healthy := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ok := healthy
+		mu.Unlock()
+		if !ok {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"series":[{"labels":[],"value":42}]}`)
+	}))
+	defer srv.Close()
+	app := endpointDetailTestApp(srv.URL)
+	to := time.Now()
+	from := to.Add(-time.Hour)
+
+	app.handleEndpointDetail(httptest.NewRecorder(), endpointDetailRequest(context.Background(), from, to))
+	mu.Lock()
+	healthy = true
+	mu.Unlock()
+	w := httptest.NewRecorder()
+	app.handleEndpointDetail(w, endpointDetailRequest(context.Background(), from, to))
+	if w.Header().Get("X-Cache") == "HIT" || strings.Contains(w.Body.String(), `"mode":"unavailable"`) {
+		t.Errorf("the outage was cached: X-Cache=%q %s", w.Header().Get("X-Cache"), w.Body.String())
+	}
+}

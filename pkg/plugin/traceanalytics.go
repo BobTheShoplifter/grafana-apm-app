@@ -72,7 +72,13 @@ type TraceBreakdownResponse struct {
 	Dimensions []string            `json:"dimensions"`
 	Rows       []TraceBreakdownRow `json:"rows"`
 	Note       string              `json:"note,omitempty"`
+	// Incomplete names the columns whose queries did not answer ("rate", "errors", "p95",
+	// "p99"): they read 0 but are unknown. Empty when everything answered.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps an answer with failed queries out of the response cache.
+func (r TraceBreakdownResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // handleTraceBreakdown returns a per-dimension RED breakdown for a service's
 // spans. GET /services/{namespace}/{service}/traces/breakdown?from=&to=&tracesUid=&dimension=
@@ -115,9 +121,9 @@ func (a *App) queryTraceBreakdown(ctx context.Context, headers http.Header, trac
 	// this service. When Tempo answers at all, we serve TraceQL metrics.
 	dims, tempoOK := a.traceDimensionCaps(ctx, tc, tracesUID, service, from, to)
 	if tempoOK {
-		rows := a.traceQLBreakdown(ctx, tc, tracesUID, service, dimension, from, to)
+		rows, incomplete := a.traceQLBreakdown(ctx, tc, tracesUID, service, dimension, from, to)
 		if len(rows) > 0 {
-			return TraceBreakdownResponse{Mode: "traceql", Dimension: dimension, Dimensions: dims, Rows: rows}
+			return TraceBreakdownResponse{Mode: "traceql", Dimension: dimension, Dimensions: dims, Rows: rows, Incomplete: incomplete}
 		}
 		// Detection succeeded but the data queries came back empty — on busy
 		// services wide-range TraceQL metrics can exceed the client timeout
@@ -133,8 +139,8 @@ func (a *App) queryTraceBreakdown(ctx context.Context, headers http.Header, trac
 	if !caps.SpanMetrics.Detected {
 		return TraceBreakdownResponse{Mode: "unavailable", Dimension: dimension, Rows: []TraceBreakdownRow{}, Note: "trace metrics unavailable"}
 	}
-	fbDims, rows := a.spanMetricsBreakdown(ctx, caps, namespace, service, dimension, to)
-	return TraceBreakdownResponse{Mode: "spanmetrics", Dimension: dimension, Dimensions: fbDims, Rows: rows, Note: "computed from span metrics (Tempo TraceQL metrics unavailable)"}
+	fbDims, rows, incomplete := a.spanMetricsBreakdown(ctx, caps, namespace, service, dimension, to)
+	return TraceBreakdownResponse{Mode: "spanmetrics", Dimension: dimension, Dimensions: fbDims, Rows: rows, Note: "computed from span metrics (Tempo TraceQL metrics unavailable)", Incomplete: incomplete}
 }
 
 // ---------------------------------------------------------------------------
@@ -263,11 +269,14 @@ func realDimensionValue(v string) bool {
 // ---------------------------------------------------------------------------
 
 // traceQLBreakdown computes rate/error-rate/p95/p99 per value of the selected
-// dimension via three TraceQL metrics queries.
-func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, service, dimension string, from, to time.Time) []TraceBreakdownRow {
+// dimension via three TraceQL metrics queries. Without the rate query's answer
+// there are no rows (the caller falls back to span metrics): rows of quantiles
+// alone would read 0 req/s and 0% errors. incomplete names the quantiles Tempo
+// did not answer.
+func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, service, dimension string, from, to time.Time) (rows []TraceBreakdownRow, incomplete []string) {
 	dim, ok := dimensionByKey(dimension)
 	if !ok {
-		return []TraceBreakdownRow{}
+		return []TraceBreakdownRow{}, nil
 	}
 	svc := a.otelCfg.TraceQL.ServiceName
 	step := breakdownStep(from, to)
@@ -288,17 +297,24 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 	wg.Wait()
 	if rateErr != nil {
 		log.DefaultLogger.Warn("TraceQL rate query failed", "error", rateErr, "dimension", sanitizeLogValue(dimension))
+		return nil, nil
 	}
 	if p95E != nil || p99E != nil {
 		log.DefaultLogger.Warn("TraceQL quantile query failed", "p95", p95E, "p99", p99E)
 	}
+	if p95E != nil {
+		incomplete = append(incomplete, "p95")
+	}
+	if p99E != nil {
+		incomplete = append(incomplete, "p99")
+	}
 
-	rows := make(map[string]*TraceBreakdownRow)
+	byValue := make(map[string]*TraceBreakdownRow)
 	get := func(value string) *TraceBreakdownRow {
-		r, ok := rows[value]
+		r, ok := byValue[value]
 		if !ok {
 			r = &TraceBreakdownRow{Value: value}
-			rows[value] = r
+			byValue[value] = r
 		}
 		return r
 	}
@@ -317,7 +333,7 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 			errorRate[value] += s.value
 		}
 	}
-	for value, r := range rows {
+	for value, r := range byValue {
 		if r.Rate > 0 {
 			r.ErrorRate = roundTo(100*errorRate[value]/r.Rate, 1)
 		}
@@ -336,8 +352,8 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 		}
 	}
 
-	out := make([]TraceBreakdownRow, 0, len(rows))
-	for _, r := range rows {
+	out := make([]TraceBreakdownRow, 0, len(byValue))
+	for _, r := range byValue {
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -346,7 +362,7 @@ func (a *App) traceQLBreakdown(ctx context.Context, tc *tempoQueryClient, uid, s
 		}
 		return out[i].Value < out[j].Value
 	})
-	return out
+	return out, incomplete
 }
 
 // breakdownStep picks a single step spanning most of the window so 2–3 buckets
@@ -539,12 +555,13 @@ func stripQuotedLabels(in map[string]string) map[string]string {
 
 // spanMetricsBreakdown computes the breakdown from span metrics in Mimir when
 // TraceQL metrics are unavailable, grouping by the dimension's Prometheus label.
-// Returns the dimensions that have data plus the requested dimension's rows.
-func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilities, namespace, service, dimension string, at time.Time) ([]string, []TraceBreakdownRow) {
+// Returns the dimensions that have data plus the requested dimension's rows, and
+// the columns whose queries failed.
+func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilities, namespace, service, dimension string, at time.Time) ([]string, []TraceBreakdownRow, []string) {
 	logger := log.DefaultLogger.With("handler", "trace-breakdown-fallback")
 	dim, ok := dimensionByKey(dimension)
 	if !ok {
-		return []string{"name"}, []TraceBreakdownRow{}
+		return []string{"name"}, []TraceBreakdownRow{}, nil
 	}
 	callsMetric := caps.SpanMetrics.CallsMetric
 	durationBucket := caps.SpanMetrics.DurationMetric
@@ -561,9 +578,9 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 	p95Q := otelconfig.Quantile(0.95, durationBucket, filter, label, a.otelCfg.Labels.Le, rangeStr)
 	p99Q := otelconfig.Quantile(0.99, durationBucket, filter, label, a.otelCfg.Labels.Le, rangeStr)
 
-	resultMap := a.runInstantQueries(ctx, at, []QueryJob{
+	resultMap, failed := a.runInstantQueriesChecked(ctx, at, []QueryJob{
 		{"rate", rateQ},
-		{"error", errorQ},
+		{"errors", errorQ},
 		{"p95", p95Q},
 		{"p99", p99Q},
 	}, logger)
@@ -584,7 +601,7 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 		}
 		get(r).Rate = roundTo(r.Value.Float(), 3)
 	}
-	for _, r := range resultMap["error"] {
+	for _, r := range resultMap["errors"] {
 		if r.Metric[label] == "" {
 			continue
 		}
@@ -637,5 +654,5 @@ func (a *App) spanMetricsBreakdown(ctx context.Context, caps queries.Capabilitie
 			dims = append(dims, d.key)
 		}
 	}
-	return dims, out
+	return dims, out, failed
 }

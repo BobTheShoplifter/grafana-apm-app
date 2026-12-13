@@ -222,7 +222,7 @@ func TestSpanMetricsBreakdownFallback(t *testing.T) {
 	caps.SpanMetrics.DurationMetric = "traces_spanmetrics_duration_milliseconds_bucket"
 	caps.SpanMetrics.DurationUnit = "ms"
 
-	dims, rows := app.spanMetricsBreakdown(context.Background(), caps, "", "my-svc", "db.system", time.Unix(1000, 0))
+	dims, rows, _ := app.spanMetricsBreakdown(context.Background(), caps, "", "my-svc", "db.system", time.Unix(1000, 0))
 
 	if got := strings.Join(dims, ","); got != "name,db.system" {
 		t.Errorf("dims = %q, want name,db.system", got)
@@ -347,5 +347,41 @@ func TestTraceDimensionCapsDoesNotKeepFailedProbes(t *testing.T) {
 	}
 	if _, ok := app.traceDimensionCaps(context.Background(), tc, "tempo", "svc", to.Add(-time.Hour), to); !ok {
 		t.Error("the failed probe's 'Tempo down' was kept")
+	}
+}
+
+// Without the rate query's answer the TraceQL rows would read 0 req/s and 0% errors: the
+// breakdown falls back to span metrics instead.
+func TestTraceBreakdownFailedRateQueryFallsBack(t *testing.T) {
+	resetTraceDimsCache()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Queries []struct {
+				Query string `json:"query"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(req.Queries[0].Query, ", status)") {
+			http.Error(w, "timeout", http.StatusGatewayTimeout)
+			return
+		}
+		writeTempoFrames(w, []tempoFake{{map[string]string{"name": "GET /a", "p": "0.95"}, []float64{0.05}}})
+	}))
+	defer srv.Close()
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL,
+		settings: queries.PluginSettings{TracesDataSource: queries.EnvAwareDataSource{UID: "tempo"}}}
+	to := time.Now()
+	resp := app.queryTraceBreakdown(context.Background(), http.Header{}, "tempo", "team-a", "api", "name", to.Add(-time.Hour), to)
+	if resp.Mode == "traceql" {
+		t.Errorf("a failed rate query was served as TraceQL rows: %+v", resp.Rows)
+	}
+}
+
+func TestTraceBreakdownWithAFailedQuantileIsNotCached(t *testing.T) {
+	if !(TraceBreakdownResponse{Incomplete: []string{"p99"}}).uncacheable() {
+		t.Error("an answer with a failed query must not be cached")
+	}
+	if (TraceBreakdownResponse{Mode: "traceql"}).uncacheable() {
+		t.Error("a full answer must be cached")
 	}
 }

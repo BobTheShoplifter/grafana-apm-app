@@ -145,7 +145,8 @@ type queueLinkData struct {
 	from, to time.Time
 	traces   int
 	pairs    []queuePair
-	failed   bool
+	// failed: no search answered; partial: some did not, so the sample misses their part.
+	failed, partial bool
 }
 
 // quietConsumers are the consumer span names of the quiet queues, at most queueLinkQuietNames.
@@ -239,6 +240,7 @@ func (a *App) queueLinks(ctx context.Context, api *tempoAPI, as queueAssembly, f
 	}
 	wg.Wait()
 	data.failed = failures == len(searches)
+	data.partial = failures > 0 && !data.failed
 	data.traces = len(traces)
 	sort.Slice(pairs, func(i, j int) bool {
 		if pairs[i].atMs != pairs[j].atMs {
@@ -321,9 +323,11 @@ type QueueLinksResponse struct {
 	Traces  int              `json:"traces"`
 	Pairs   int              `json:"pairs"`
 	Patches []QueueLinkPatch `json:"patches"`
+	// Partial is set when some of the searches did not answer: the sample misses their part.
+	Partial bool `json:"partial,omitempty"`
 }
 
-func (r QueueLinksResponse) uncacheable() bool { return r.Mode != "traces" }
+func (r QueueLinksResponse) uncacheable() bool { return r.Mode != "traces" || r.Partial }
 
 // queueLinkPatches works out what the pairs add to the rows. Pure.
 func queueLinkPatches(rows []QueueRow, pairs []queuePair) []QueueLinkPatch {
@@ -487,6 +491,8 @@ func linksResponse(data queueLinkData, rows []QueueRow) QueueLinksResponse {
 		resp.From, resp.To = 0, 0
 	} else if data.failed {
 		resp.Mode, resp.Note = "unavailable", "Tempo did not answer the trace search"
+	} else if data.partial {
+		resp.Partial, resp.Note = true, "Tempo did not answer part of the trace search: the sample is partial"
 	}
 	return resp
 }

@@ -177,7 +177,7 @@ func (a *App) queryConnectedServices(ctx context.Context, from, to time.Time, se
 		{"smOutRate", smOutRateQ}, {"smOutErr", smOutErrQ},
 	}
 
-	resultMap := a.runInstantQueries(ctx, to, jobs, logger)
+	resultMap, failed := a.runInstantQueriesChecked(ctx, to, jobs, logger)
 
 	buildList := func(rateKey, errKey, p95Key, peerLabel string) []ConnectedService {
 		type connKey struct {
@@ -280,5 +280,5 @@ func (a *App) queryConnectedServices(ctx context.Context, from, to time.Time, se
 		return inbound[i].Rate > inbound[j].Rate
 	})
 
-	return ConnectedServicesResponse{Inbound: inbound, Outbound: outbound}
+	return ConnectedServicesResponse{Inbound: inbound, Outbound: outbound, Incomplete: failed}
 }

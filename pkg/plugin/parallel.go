@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -17,8 +18,15 @@ type QueryJob struct {
 
 // runInstantQueries executes multiple Prometheus instant queries in parallel
 // and returns a map of query name → results. Failed queries are logged and
-// omitted from the result map.
+// omitted from the result map: a caller that must tell "no series" from "no
+// answer" uses runInstantQueriesChecked.
 func (a *App) runInstantQueries(ctx context.Context, at time.Time, jobs []QueryJob, logger log.Logger) map[string][]queries.PromResult {
+	resultMap, _ := a.runInstantQueriesChecked(ctx, at, jobs, logger)
+	return resultMap
+}
+
+// runInstantQueriesChecked is runInstantQueries that also names the jobs that failed (sorted).
+func (a *App) runInstantQueriesChecked(ctx context.Context, at time.Time, jobs []QueryJob, logger log.Logger) (map[string][]queries.PromResult, []string) {
 	type queryResult struct {
 		name    string
 		results []queries.PromResult
@@ -43,12 +51,15 @@ func (a *App) runInstantQueries(ctx context.Context, at time.Time, jobs []QueryJ
 	}()
 
 	resultMap := make(map[string][]queries.PromResult)
+	var failed []string
 	for qr := range ch {
 		if qr.err != nil {
 			logger.Warn("Query failed", "query", qr.name, "error", qr.err)
+			failed = append(failed, qr.name)
 			continue
 		}
 		resultMap[qr.name] = qr.results
 	}
-	return resultMap
+	sort.Strings(failed)
+	return resultMap, failed
 }

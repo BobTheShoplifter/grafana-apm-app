@@ -102,6 +102,7 @@ Curated `dimension` values: `name`, `http.route`, `http.status_code`,
 | `dimensions` | array&lt;string&gt; | Curated dimensions that carry data for this service (UI options). |
 | `rows` | array&lt;TraceBreakdownRow&gt; | Per-value breakdown. |
 | `note` | string? | Status note. |
+| `incomplete` | array&lt;string&gt;? | Columns whose queries did not answer (`rate`, `errors`, `p95`, `p99`): they read 0 but are unknown. Such an answer is not cached. When Tempo's rate query fails the breakdown falls back to span metrics. |
 
 **TraceBreakdownRow**:
 
