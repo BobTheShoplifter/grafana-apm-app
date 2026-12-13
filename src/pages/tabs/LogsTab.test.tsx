@@ -161,6 +161,17 @@ describe('LogsTab pod filter', () => {
     await waitFor(() => expect(lastRunner('A').queries[0].expr).toContain(', pod="api-1"'));
     expect(lastRunner('A').queries[0].expr).not.toContain('k8s_pod_name');
   });
+
+  it('lists the pods of the picked window, not of the Loki default (the last 6h)', async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve({ json: () => Promise.resolve({ data: [] }) })
+    ) as unknown as typeof fetch;
+    renderTab();
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    const params = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string, 'http://localhost').searchParams;
+    expect(params.get('start')).toBe('1000000000000');
+    expect(params.get('end')).toBe('2000000000000');
+  });
 });
 
 describe('LogsTab environment scope', () => {
