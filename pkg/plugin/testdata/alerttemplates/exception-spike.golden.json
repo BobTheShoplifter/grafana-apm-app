@@ -3,6 +3,8 @@
   "name": "Exception spike – my-svc (v1:9f2ab31c04d7e655)",
   "condition": "C",
   "evaluateFor": "5m",
+  "noDataState": "OK",
+  "execErrState": "Error",
   "queries": [
     {
       "refId": "A",

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -116,7 +117,7 @@ func TestQueryServerExceptionGroupsJSONShape(t *testing.T) {
 		"sum by (message, msg, k8s_pod_name)": pods,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -172,6 +173,39 @@ func TestQueryIssuesServerErrorDegradesGracefully(t *testing.T) {
 	}
 }
 
+// One server-log shape failing drops that shape's issues: the list says which, and is not
+// cached, while the other shapes' issues still show.
+func TestQueryIssuesFlagsAFailedServerShape(t *testing.T) {
+	jsonCounts := []queries.PromResult{
+		{Metric: map[string]string{"message": "payment provider timed out"}, Value: queries.NewPromValue(0, "7")},
+	}
+	app, ds := exceptionsTestApp(t,
+		map[string][]queries.PromResult{"sum by (message, msg) (": jsonCounts},
+		map[string]string{`exception_type != ""`: "maximum number of series (5000) reached for a single query"})
+
+	resp := app.queryIssues(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0), browserFacets{})
+
+	if !resp.Sources.ServerLogs {
+		t.Error("sources.serverLogs: the other shapes answered")
+	}
+	if len(resp.Issues) != 1 || resp.Issues[0].Source != issueSourceServer || resp.Issues[0].Count != 7 {
+		t.Fatalf("issues = %+v, want the JSON-log issue", resp.Issues)
+	}
+	if len(resp.Incomplete) != 1 || resp.Incomplete[0] != issueShapeOTLP {
+		t.Errorf("incomplete = %v, want the OTLP shape", resp.Incomplete)
+	}
+	if !resp.uncacheable() {
+		t.Error("a list missing a shape's issues must not be cached")
+	}
+
+	// Every shape answering: nothing flagged, cached as before.
+	app, ds = exceptionsTestApp(t, map[string][]queries.PromResult{"sum by (message, msg) (": jsonCounts}, nil)
+	resp = app.queryIssues(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0), browserFacets{})
+	if len(resp.Incomplete) != 0 || resp.uncacheable() {
+		t.Errorf("incomplete = %v with every shape answering", resp.Incomplete)
+	}
+}
+
 func TestQueryIssuesBrowserErrorDegradesGracefully(t *testing.T) {
 	// The Faro count query fails — server issues are still returned and only
 	// sources.browser flips to false.
@@ -214,7 +248,7 @@ func TestQueryServerExceptionGroupsMsgFieldShape(t *testing.T) {
 		"sum by (message, msg) (": counts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -269,7 +303,7 @@ func TestQueryServerExceptionGroupsDedupesOTLPAndStdoutCopies(t *testing.T) {
 		}, nil,
 		map[string][]string{"drop __error__": {stdoutStackLine, stdoutStackLine}})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -315,7 +349,7 @@ func TestQueryServerExceptionGroupsDedupeUnionsPods(t *testing.T) {
 		"sum by (message, msg, k8s_pod_name)":                      jsonPods,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -341,7 +375,7 @@ func TestQueryServerExceptionGroupsKeepsStdoutOnlyIssue(t *testing.T) {
 		"sum by (message, msg) (": jsonCounts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -377,7 +411,7 @@ func TestQueryServerExceptionGroupsDoesNotCollapseDistinctErrors(t *testing.T) {
 		"sum by (message, msg) (":                      jsonCounts,
 	}, nil)
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "my-app", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -427,7 +461,7 @@ func TestQueryServerExceptionGroupsPlainTextShape(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -477,7 +511,7 @@ func TestQueryServerExceptionGroupsFiltersBootstrapNoise(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -549,7 +583,7 @@ func TestQueryServerExceptionGroupsPlainTextAllEmptyFallback(t *testing.T) {
 		nil,
 		map[string][]string{"drop __error__": sample})
 
-	issues, ok := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
+	issues, ok, _ := app.queryServerExceptionGroups(context.Background(), ds, "loki-uid", "navno-search-frontend", "", time.Unix(0, 0), time.Unix(3600, 0))
 
 	if !ok {
 		t.Fatal("expected server side to be available")
@@ -717,6 +751,62 @@ func TestFacetedIssueQueryShapes(t *testing.T) {
 		if strings.Contains(e, "exception_type") || strings.Contains(e, "sum(count_over_time(") {
 			t.Errorf("server-side query issued despite active browser facet:\n%s", e)
 		}
+	}
+}
+
+// A page facet is a URL: `?`, `=`, `&`, `+`, quotes and backslashes reach the faceted query as
+// one exactly quoted LogQL string, instead of the facet being dropped (an unfiltered list under
+// the facet's chip). Only an absurdly long value is refused.
+func TestIssuesPageFacetKeepsAnyURL(t *testing.T) {
+	var mu sync.Mutex
+	var exprs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Queries []struct {
+				RefID string `json:"refId"`
+				Expr  string `json:"expr"`
+			} `json:"queries"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		exprs = append(exprs, req.Queries[0].Expr)
+		mu.Unlock()
+		writeMock(w, map[string]any{"results": map[string]any{req.Queries[0].RefID: map[string]any{}}})
+	}))
+	t.Cleanup(srv.Close)
+	app := &App{otelCfg: otelconfig.Default(), respCache: newResponseCache(), grafanaURL: srv.URL}
+	app.settings.LogsDataSource = queries.EnvAwareDataSource{UID: "loki"}
+	mux := http.NewServeMux()
+	app.registerRoutes(mux)
+
+	page := `https://shop.example.com/cart?item=1&q=a+b "x" \y`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/shop/web/issues?"+url.Values{"page": {page}, "version": {"1.2.3+build.7"}}.Encode(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp IssuesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.FacetedSource != issueSourceBrowser {
+		t.Fatalf("facetedSource = %q (%v), want the list scoped by the facets", resp.FacetedSource, err)
+	}
+	mu.Lock()
+	var count string
+	for _, e := range exprs {
+		if strings.Contains(e, "sum by (hash, type, value)") {
+			count = e
+		}
+	}
+	mu.Unlock()
+	for _, want := range []string{`page_url="https://shop.example.com/cart?item=1&q=a+b \"x\" \\y"`, `app_version="1.2.3+build.7"`} {
+		if !strings.Contains(count, want) {
+			t.Errorf("faceted count query lacks %s:\n%s", want, count)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/services/shop/web/issues?page="+strings.Repeat("a", issueFacetMaxLen+1), nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("over-long facet: status %d, want 400", rec.Code)
 	}
 }
 

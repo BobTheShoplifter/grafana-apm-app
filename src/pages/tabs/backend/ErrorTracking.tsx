@@ -74,6 +74,7 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
   if (data.mode === 'unavailable') {
     return <p className={styles.empty}>{data.note || 'Tempo did not answer.'}</p>;
   }
+  const groupCount = data.groupCount ?? data.groups.length;
   return (
     <>
       {error && (
@@ -87,8 +88,9 @@ export function ErrorTracking({ namespace, service, tracesUid, fromMs, toMs }: P
         </Alert>
       )}
       <p className={styles.summary}>
-        {Math.round(data.errors).toLocaleString()} {data.errors === 1 ? 'error' : 'errors'} in {data.groups.length}{' '}
-        {data.groups.length === 1 ? 'group' : 'groups'}
+        {Math.round(data.errors).toLocaleString()} {data.errors === 1 ? 'error' : 'errors'} in {groupCount}{' '}
+        {groupCount === 1 ? 'group' : 'groups'}
+        {groupCount > data.groups.length && ` (the ${data.groups.length} largest listed)`}
         <DeployNote deploy={data.deploy} newGroups={data.groups.filter((g) => g.new).length} />
       </p>
       {triage.available && rows.length > 0 && (

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,9 +90,9 @@ const issueFacetLimit = 15
 
 // browserFacets are the optional /issues query params that scope the
 // browser-source aggregation. They map to Faro logfmt fields on exception
-// lines (app_version / browser_name / page_url). Values arrive pre-sanitized
-// via queries.MustSanitizeLabel — an unsafe value sanitizes to "" and is
-// simply ignored, never interpolated.
+// lines (app_version / browser_name / page_url). Values are taken as sent (a
+// page URL has `?`, `=`, `&` and `+`) and quoted as LogQL strings where they
+// are interpolated (browserFacetFilter).
 type browserFacets struct {
 	Version string
 	Browser string
@@ -134,7 +135,13 @@ type IssuesResponse struct {
 	FacetedSource string `json:"facetedSource,omitempty"`
 	// Unavailable is set when Loki is unconfigured or both sides failed.
 	Unavailable bool `json:"unavailable,omitempty"`
+	// Incomplete names the server-log shapes whose query failed: their issues are missing from
+	// the list, not absent.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
+
+// uncacheable keeps a list with a failed server-log query out of the response cache.
+func (r IssuesResponse) uncacheable() bool { return len(r.Incomplete) > 0 }
 
 // handleIssues returns the unified issues list (#63 Phase 1): Faro frontend
 // exception groups merged with backend exceptions grouped from the service's
@@ -151,10 +158,17 @@ func (a *App) handleIssues(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	from, to := parseTimeRange(req)
-	facets := browserFacets{
-		Version: parseFacetParam(req, "version"),
-		Browser: parseFacetParam(req, "browser"),
-		Page:    parseFacetParam(req, "page"),
+	var facets browserFacets
+	for _, f := range []struct {
+		name string
+		dst  *string
+	}{{"version", &facets.Version}, {"browser", &facets.Browser}, {"page", &facets.Page}} {
+		v, ok := parseFacetParam(req, f.name)
+		if !ok {
+			http.Error(w, `{"error":"facet value too long"}`, http.StatusBadRequest)
+			return
+		}
+		*f.dst = v
 	}
 
 	lokiUID := a.settings.LogsDataSource.Resolve(env).UID
@@ -165,18 +179,24 @@ func (a *App) handleIssues(w http.ResponseWriter, req *http.Request) {
 
 	orgID := req.Header.Get("X-Grafana-Org-Id")
 	ck := cacheKey("issues", orgID, namespace, service, env, roundedUnix(from), roundedUnix(to),
-		facets.Version, facets.Browser, facets.Page)
+		strconv.Quote(facets.Version), strconv.Quote(facets.Browser), strconv.Quote(facets.Page))
 	dsClient := queries.NewDsQueryClient(a.grafanaURL, a.resolveServiceToken(ctx)).WithAuthHeaders(req.Header)
 	a.writeCached(w, ck, "querying issues failed", func() (any, error) {
 		return a.queryIssues(ctx, dsClient, lokiUID, service, env, from, to, facets), nil
 	})
 }
 
-// parseFacetParam reads an optional facet query param and guards it with the
-// shared label sanitizer: an unsafe value becomes "" (facet ignored) so no
-// unsanitized text is ever interpolated into a LogQL expression.
-func parseFacetParam(req *http.Request, name string) string {
-	return queries.MustSanitizeLabel(strings.TrimSpace(req.URL.Query().Get(name)))
+// issueFacetMaxLen bounds a facet value: a long page URL fits, a query of
+// arbitrary size does not.
+const issueFacetMaxLen = 4096
+
+// parseFacetParam reads an optional facet query param, trimmed. Any text is a
+// valid value (browserFacetFilter quotes it); ok is false only for one longer
+// than issueFacetMaxLen, which the handler refuses rather than ignore: an
+// ignored facet would return the unfiltered list under the facet's chip.
+func parseFacetParam(req *http.Request, name string) (string, bool) {
+	v := strings.TrimSpace(req.URL.Query().Get(name))
+	return v, len(v) <= issueFacetMaxLen
 }
 
 // queryIssues fans out to the browser (Faro) and server (backend logs)
@@ -189,6 +209,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		browser   ExceptionGroupsResponse
 		server    []Issue
 		serverOK  bool
+		failed    []string
 		facetVals *IssueFacets
 	)
 	faceted := facets.active()
@@ -212,7 +233,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			server, serverOK = a.queryServerExceptionGroups(ctx, ds, lokiUID, service, env, from, to)
+			server, serverOK, failed = a.queryServerExceptionGroups(ctx, ds, lokiUID, service, env, from, to)
 		}()
 	}
 	wg.Wait()
@@ -247,6 +268,7 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 		SessionsWindowSeconds: browser.SessionsWindowSeconds,
 		SessionsUnavailable:   browser.SessionsUnavailable,
 		Unavailable:           browser.Unavailable && !serverOK,
+		Incomplete:            failed,
 	}
 	if faceted {
 		resp.FacetedSource = issueSourceBrowser
@@ -256,18 +278,20 @@ func (a *App) queryIssues(ctx context.Context, ds *queries.DsQueryClient, lokiUI
 
 // browserFacetFilter builds the logfmt label-filter fragment injected into the
 // faceted browser count/sessions queries — each active facet becomes a
-// ` | field="value"` filter. Values are already sanitized by the handler.
+// ` | field="value"` filter, the value quoted as a LogQL string (Go's quoting,
+// which LogQL reads back), so any text matches exactly and cannot end the
+// string early.
 func (a *App) browserFacetFilter(f browserFacets) string {
 	fl := a.otelCfg.FaroLoki
 	var b strings.Builder
 	if f.Version != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.AppVersion, f.Version)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.AppVersion, strconv.Quote(f.Version))
 	}
 	if f.Browser != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.BrowserName, f.Browser)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.BrowserName, strconv.Quote(f.Browser))
 	}
 	if f.Page != "" {
-		fmt.Fprintf(&b, ` | %s="%s"`, fl.PageURL, f.Page)
+		fmt.Fprintf(&b, ` | %s=%s`, fl.PageURL, strconv.Quote(f.Page))
 	}
 	return b.String()
 }
@@ -489,7 +513,10 @@ func (a *App) serverLogSelector(service, env string) string {
 //
 // The returned bool is false only when all shape count queries failed —
 // callers then flag sources.serverLogs=false instead of failing the endpoint.
-func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQueryClient, lokiUID, service, env string, from, to time.Time) ([]Issue, bool) {
+// failed names every shape whose issues are missing because a query failed
+// (its count, or the plain-text sample its titles come from), so a partial
+// list is flagged and not cached.
+func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQueryClient, lokiUID, service, env string, from, to time.Time) (issues []Issue, ok bool, failed []string) {
 	logger := log.DefaultLogger.With("handler", "issues")
 	sel := a.serverLogSelector(service, env)
 	window := lokiWindow(from, to)
@@ -535,15 +562,20 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 
 	if semErr != nil {
 		logger.Warn("Server exceptions semconv query failed", "error", semErr)
+		failed = append(failed, issueShapeOTLP)
 	}
 	if jsonErr != nil {
 		logger.Warn("Server exceptions json query failed", "error", jsonErr)
+		failed = append(failed, issueShapeJSON)
 	}
 	if plainErr != nil {
 		logger.Warn("Server exceptions plain-text query failed", "error", plainErr)
 	}
+	if plainErr != nil || plainSampleErr != nil {
+		failed = append(failed, issueShapePlain)
+	}
 	if semErr != nil && jsonErr != nil && plainErr != nil {
-		return nil, false
+		return nil, false, failed
 	}
 	if semPodsErr != nil {
 		logger.Warn("Server exceptions semconv pods query failed", "error", semPodsErr)
@@ -648,8 +680,15 @@ func (a *App) queryServerExceptionGroups(ctx context.Context, ds *queries.DsQuer
 		g.Impact = &IssueImpact{Pods: len(podsByFP[g.Fingerprint]), Versions: []string{}}
 		out = append(out, *g)
 	}
-	return out, true
+	return out, true, failed
 }
+
+// The server-log shapes, as IssuesResponse.Incomplete names them.
+const (
+	issueShapeOTLP  = "server exceptions (OTLP logs)"
+	issueShapeJSON  = "server log errors (JSON logs)"
+	issueShapePlain = "server log errors (plain-text logs)"
+)
 
 // shapeRow is one aggregation row's raw text tagged with the fingerprint of
 // the group it landed in, used only by dedupeOTLPStdout.

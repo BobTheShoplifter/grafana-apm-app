@@ -3,6 +3,8 @@
   "name": "Fast burn (14.4x) – SLO 99.9% – my-svc (prod-gcp)",
   "condition": "C",
   "evaluateFor": "2m",
+  "noDataState": "OK",
+  "execErrState": "Error",
   "queries": [
     {
       "refId": "A",
@@ -13,7 +15,7 @@
       },
       "datasourceUid": "mimir-prod-gcp",
       "model": {
-        "expr": "(sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[1h])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[1h])) / 0.001 * ((sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[5m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[5m])) / 0.001 \u003e= bool 14.4)",
+        "expr": "(sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[1h])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[1h])) / 0.001 * (((sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[5m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[5m])) / 0.001 \u003e= bool 14.4) or vector(0))",
         "refId": "A"
       }
     },

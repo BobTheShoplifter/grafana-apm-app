@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -67,5 +68,21 @@ func TestResolvedGroupsMetric(t *testing.T) {
 	}
 	if _, err := app.fetchAllTriageEvents(context.Background()); err != nil {
 		t.Errorf("fetch: %v", err)
+	}
+
+	// The label names are a contract with the alert rules that join on them (and the reason the
+	// path is scraped with honor_labels): renaming one breaks every rule silently.
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+	families, err := reg.Gather()
+	if err != nil || len(families) != 1 {
+		t.Fatalf("gather: %v %v", families, err)
+	}
+	var names []string
+	for _, l := range families[0].GetMetric()[0].GetLabel() {
+		names = append(names, l.GetName())
+	}
+	if strings.Join(names, ",") != "fingerprint,namespace,service" {
+		t.Errorf("labels = %v, want fingerprint, namespace, service", names)
 	}
 }

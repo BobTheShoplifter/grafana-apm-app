@@ -53,6 +53,13 @@ Missing telemetry also produces no data, so verify metric collection separately.
 It watches **all pods in the namespace**, not only the current service, and
 requires `kube_pod_container_status_waiting_reason` in the metrics datasource.
 
+`error-rate`, `exception-spike`, `web-vitals` and `slo-burn-rate` treat an
+empty result as healthy (`noDataState=OK`, `execErrState=Error`): it means no
+exception lines, no page loads, or no requests in the window. With traffic, the
+error ratios read 0 rather than empty: the error numerator carries
+`or vector(0)`, because a service that never failed has no error series, and the
+SLO burn's short-window gate does too, so a quiet short window reads as no burn.
+
 `custom` pre-fills routing labels, `severity=warning`, the APM service link,
 and the existing team folder when a unique match is found. Name and query are
 empty; the developer must supply both and review the condition and pending
@@ -153,8 +160,8 @@ and an unknown kind still returns `404` as it does without the param.
 | `name` | string | Suggested rule name. |
 | `condition` | string | Ref id of the condition query (always `"C"`). |
 | `evaluateFor` | string | Pending period, e.g. `"5m"`. |
-| `noDataState` | string (optional) | `"OK"` for new-exceptions and crash-loop-back-off, where an empty result is normal. |
-| `execErrState` | string (optional) | `"Error"` for new-exceptions and crash-loop-back-off; datasource failures are not healthy results. |
+| `noDataState` | string (optional) | `"OK"` for every kind but `custom`, where an empty result is normal. |
+| `execErrState` | string (optional) | `"Error"` for every kind but `custom`; datasource failures are not healthy results. |
 | `queries` | array&lt;alertQuery&gt; | The A (data) / B (reduce) / C (threshold) query chain. |
 | `annotations` | array&lt;{key,value}&gt; | Suggested annotations (summary, deep link). |
 | `labels` | array&lt;{key,value}&gt; | `namespace`, `team`, `env` (mapped routing environment), `service`, `severity` (`critical`, `warning`, or `info`), `source=nais-apm`. |

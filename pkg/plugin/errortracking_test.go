@@ -1,7 +1,9 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -79,7 +81,8 @@ func TestGroupErrorSeries(t *testing.T) {
 	if ex.g.FirstSeen != 60_000 || ex.g.LastSeen != 300_000 {
 		t.Errorf("first/last = %d/%d", ex.g.FirstSeen, ex.g.LastSeen)
 	}
-	if !ex.versions["v1"] || !ex.versions["v2"] {
+	// Each version with the end of its own first bucket in the window.
+	if len(ex.versions) != 2 || ex.versions["v1"] != 300_000 || ex.versions["v2"] != 120_000 {
 		t.Errorf("versions = %v", ex.versions)
 	}
 	if ex.g.Message != "No order <num>" || len(ex.g.Frames) != 2 || !strings.HasPrefix(ex.g.Frames[0], "OrderService.get (") {
@@ -166,6 +169,47 @@ func TestHistoryDeployAndNew(t *testing.T) {
 	}
 	if latestDeploy(&errVersionTimeline{}, nil, 1) != nil {
 		t.Error("no versions: no deploy")
+	}
+}
+
+// The cached version timeline does not know v3 yet. A chronic group thrown on v2 since the window
+// started and, in the last minutes, on v3 too dates v3's deploy at v3's own first error, not at
+// the group's first. With v4 showing up later still, v4 is the newest.
+func TestFreshDeployIsDatedByItsOwnErrors(t *testing.T) {
+	from := time.UnixMilli(10 * 3_600_000)
+	to := from.Add(time.Hour)
+	step := time.Minute
+	timeline := errVersionTimeline{From: from.UnixMilli() - 24*3_600_000, StepMs: 300_000, Versions: []versionSpan{
+		{Version: "v1", FirstEnd: from.UnixMilli() - 20*3_600_000, LastEnd: from.UnixMilli() - 3_600_000},
+		{Version: "v2", FirstEnd: from.UnixMilli() - 3_600_000, LastEnd: to.UnixMilli()},
+	}}
+	var chronic []tmPoint
+	for ms := from.UnixMilli() + 60_000; ms <= to.UnixMilli(); ms += 60_000 {
+		chronic = append(chronic, tmPoint{TimeMs: ms, Value: 2})
+	}
+	v3At := to.UnixMilli() - 5*60_000
+	groups := groupErrorSeries([]tmSeries{
+		errSeries("server", "GET /a", "", "", "v2", chronic...),
+		errSeries("server", "GET /a", "", "", "v3", tmPoint{TimeMs: v3At, Value: 1}, tmPoint{TimeMs: to.UnixMilli(), Value: 1}),
+	}, nil, from, to, step)
+	d := latestDeploy(&timeline, groups, step.Milliseconds())
+	if d == nil || d.Version != "v3" || d.Previous != "v2" || d.At != v3At-60_000 {
+		t.Fatalf("deploy = %+v, want v3 from %d", d, v3At-60_000)
+	}
+	markNewErrors(groups, d)
+	for _, acc := range groups {
+		if acc.g.New {
+			t.Error("a group thrown on v2 before v3 is not new")
+		}
+	}
+
+	v4At := to.UnixMilli() - 2*60_000
+	groups = groupErrorSeries([]tmSeries{
+		errSeries("server", "GET /a", "", "", "v3", tmPoint{TimeMs: v3At, Value: 1}),
+		errSeries("server", "GET /b", "", "", "v4", tmPoint{TimeMs: v4At, Value: 1}),
+	}, nil, from, to, step)
+	if d := latestDeploy(&timeline, groups, step.Milliseconds()); d.Version != "v4" || d.At != v4At-60_000 {
+		t.Errorf("two fresh versions: deploy = %+v, want v4 from %d", d, v4At-60_000)
 	}
 }
 
@@ -271,5 +315,61 @@ func TestStackType(t *testing.T) {
 	}
 	if got := stackType("    at foo (x.js:1:1)"); got != "" {
 		t.Errorf("a frame has no type: %q", got)
+	}
+}
+
+// The 7-day history is as long as Tempo's limit, so metricsRange sends a later start
+// (clampTempoRange). A group in every bucket Tempo answers for was there when the history
+// starts: first seen reads "or earlier", from the start Tempo was asked for.
+func TestErrorHistoryStartsWhereTempoWasAsked(t *testing.T) {
+	from := time.Unix(1_765_540_800, 0) // on the 10-minute grid
+	histEnd := ceilTime(from, errorHistoryStep)
+	histFrom := histEnd.Add(-errorFirstSeenLookback)
+	sent := clampTempoRange(histFrom, histEnd, errorHistoryStep)
+	if !sent.After(histFrom) {
+		t.Fatalf("the lookback is not clamped (%v): the test needs it to be", sent)
+	}
+	lbl := map[string]string{"kind": "server", "name": "GET /x", "event.exception.type": "TypeError", "event.exception.stacktrace": ""}
+	api, _ := fakeTempo(t, func(_ string, start, end time.Time, step time.Duration) []tmSeries {
+		// A chronic group: errors in every bucket, stamped at their ends from the start sent on.
+		s := tmSeries{Labels: lbl}
+		for ts := start; !ts.After(end); ts = ts.Add(step) {
+			s.Points = append(s.Points, tmPoint{TimeMs: ts.UnixMilli(), Value: 3})
+		}
+		return []tmSeries{s}
+	})
+	h, err := cachedErrorHistory(context.Background(), api, t.Name(), "{status=error}", histFrom, histEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.From != sent.UnixMilli() {
+		t.Errorf("history from %v, want the start Tempo was sent, %v", time.UnixMilli(h.From).UTC(), sent.UTC())
+	}
+	id, _ := identifyErrorSeries(lbl)
+	acc := &errorGroupAcc{g: ErrorTrackingGroup{FirstSeen: from.UnixMilli()}}
+	applyErrorHistory(map[string]*errorGroupAcc{id.fp: acc}, h)
+	if !acc.g.FirstSeenBeyond || acc.g.FirstSeen != sent.UnixMilli() {
+		t.Errorf("chronic group: FirstSeenBeyond=%v FirstSeen=%v, want true at %v",
+			acc.g.FirstSeenBeyond, time.UnixMilli(acc.g.FirstSeen).UTC(), sent.UTC())
+	}
+}
+
+// "N errors in M groups" counts every group in the window, not only the errorGroupsMax listed;
+// a failed-request group explained by an exception's group counts neither.
+func TestErrorTotalsCountEveryGroup(t *testing.T) {
+	groups := map[string]*errorGroupAcc{}
+	for i := 0; i < errorGroupsMax+30; i++ {
+		fp := fmt.Sprintf("g%03d", i)
+		groups[fp] = &errorGroupAcc{g: ErrorTrackingGroup{Fingerprint: fp, Count: 2}, versions: map[string]int64{},
+			whereCount: map[string]float64{}, endpoints: map[string]int{}, codes: map[string]int{}}
+	}
+	groups["explained"] = &errorGroupAcc{g: ErrorTrackingGroup{Fingerprint: "explained", Count: 500}, explained: 3,
+		versions: map[string]int64{}, whereCount: map[string]float64{}, endpoints: map[string]int{}, codes: map[string]int{}}
+	if listed := finishErrorGroups(groups); len(listed) >= errorGroupsMax+30 {
+		t.Fatalf("listed %d groups: the list is capped", len(listed))
+	}
+	total, count := errorTotals(groups)
+	if total != 2*float64(errorGroupsMax+30) || count != errorGroupsMax+30 {
+		t.Errorf("totals = %v errors in %d groups, want %d in %d", total, count, 2*(errorGroupsMax+30), errorGroupsMax+30)
 	}
 }

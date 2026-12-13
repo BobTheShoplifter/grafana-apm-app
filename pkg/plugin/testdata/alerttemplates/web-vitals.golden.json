@@ -3,6 +3,8 @@
   "name": "LCP p75 above 2.5s – my-svc (prod-gcp)",
   "condition": "C",
   "evaluateFor": "5m",
+  "noDataState": "OK",
+  "execErrState": "Error",
   "queries": [
     {
       "refId": "A",

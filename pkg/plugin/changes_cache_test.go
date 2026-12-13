@@ -91,6 +91,47 @@ func TestErrorTypesRangeMatchesOneScan(t *testing.T) {
 	}
 }
 
+// Tempo rounds a query's end up to the step and stamps each bucket at its end, the sample at T
+// counting (T-step, T]: the window's last partial step is the bucket stamped after to. The cut
+// scan keeps it, as one scan does, so an error type thrown only in the last minutes is seen.
+func TestErrorTypesRangeKeepsTheLastPartialBucket(t *testing.T) {
+	now := time.Now()
+	to := now.Truncate(time.Hour).Add(-2*time.Hour + 25*time.Minute + 13*time.Second)
+	from := to.Add(-9 * time.Hour)
+	step := 2 * time.Minute
+	lastStamp := to.Truncate(step).Add(step)
+	api, _ := fakeTempo(t, func(_ string, start, end time.Time, st time.Duration) []tmSeries {
+		last := end.Truncate(st)
+		if last.Before(end) {
+			last = last.Add(st)
+		}
+		a := tmSeries{Labels: map[string]string{"event.exception.type": "A"}}
+		b := tmSeries{Labels: map[string]string{"event.exception.type": "B"}}
+		for ts := start.Truncate(st); !ts.After(last); ts = ts.Add(st) {
+			a.Points = append(a.Points, tmPoint{TimeMs: ts.UnixMilli(), Value: 1})
+			if ts.Equal(lastStamp) {
+				b.Points = append(b.Points, tmPoint{TimeMs: ts.UnixMilli(), Value: changeNewErrorMinCount})
+			}
+		}
+		return []tmSeries{a, b}
+	})
+	q := `{status=error} | count_over_time() by (event.exception.type)`
+	want, err := api.metricsRange(context.Background(), q, from, to, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := errorTypesRange(context.Background(), api, q, from, to, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cut scan differs from one scan:\n got %v\nwant %v", got, want)
+	}
+	if types := newErrorTypes(got, to.Add(-time.Hour)); len(types) != 1 || types[0].Type != "B" {
+		t.Errorf("new error types = %+v, want B from the last minutes", types)
+	}
+}
+
 func TestCachedDeployTimeKeepsSettledAnswers(t *testing.T) {
 	// Off the coarse step's boundary, whatever the clock says (a deploy on it is below).
 	deploy := time.Now().Add(-5 * time.Hour).Truncate(time.Hour).Add(7 * time.Minute)

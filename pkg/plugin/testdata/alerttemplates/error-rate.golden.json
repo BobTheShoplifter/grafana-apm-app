@@ -3,6 +3,8 @@
   "name": "Error rate above 5% – my-svc (prod-gcp)",
   "condition": "C",
   "evaluateFor": "5m",
+  "noDataState": "OK",
+  "execErrState": "Error",
   "queries": [
     {
       "refId": "A",
@@ -13,7 +15,7 @@
       },
       "datasourceUid": "mimir-prod-gcp",
       "model": {
-        "expr": "sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[5m]))",
+        "expr": "(sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\", status_code=\"STATUS_CODE_ERROR\"}[5m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{service_name=\"my-svc\", service_namespace=\"team-a\", k8s_cluster_name=\"prod-gcp\"}[5m]))",
         "refId": "A"
       }
     },

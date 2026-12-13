@@ -34,12 +34,13 @@ gates and bots read.
 | query | `environment` | `parseEnvironment` (CSV, each `MustSanitizeLabel`) | Filter to one or more environments, e.g. `prod` or `prod,prod-fss`. |
 | query | `from` | epoch seconds, default `now-1h` | Range start. |
 | query | `to` | epoch seconds, default `now` | Range end. |
-| query | `version` | `MustSanitizeLabel` of trimmed value | Facet: restrict to a browser app version. |
-| query | `browser` | `MustSanitizeLabel` | Facet: restrict to a browser. |
-| query | `page` | `MustSanitizeLabel` | Facet: restrict to a page URL. |
+| query | `version` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a browser app version. |
+| query | `browser` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a browser. |
+| query | `page` | trimmed; any text, quoted as a LogQL string | Facet: restrict to a page URL (query strings included). |
 
 When any of `version`/`browser`/`page` is set, the list is scoped to **browser**
-telemetry only (server side is skipped) and `facetedSource` is `"browser"`.
+telemetry only (server side is skipped) and `facetedSource` is `"browser"`. A
+facet value longer than 4096 bytes → `400 {"error":"facet value too long"}`.
 
 ### Response — `IssuesResponse`
 
@@ -53,6 +54,7 @@ telemetry only (server side is skipped) and `facetedSource` is `"browser"`.
 | `sessionsWindowSeconds` | int? | Narrower window used for session counts (fallback). |
 | `sessionsUnavailable` | bool? | Session counts could not be computed. |
 | `unavailable` | bool? | Loki not configured, or both sides failed. |
+| `incomplete` | array&lt;string&gt;? | Server-log shapes whose query failed (OTLP, JSON or plain-text logs): their issues are missing, not absent. |
 
 **Issue** (a browser or server issue):
 
@@ -80,7 +82,8 @@ telemetry only (server side is skipped) and `facetedSource` is `"browser"`.
 ### Caching
 
 Cached (30 s). Key includes org id, namespace, service, environment, the 30 s
-rounded `from`/`to`, and the three facet values. `X-Cache: HIT` on hit.
+rounded `from`/`to`, and the three facet values. `X-Cache: HIT` on hit. A list
+with `incomplete` set is not cached.
 
 ### Example
 

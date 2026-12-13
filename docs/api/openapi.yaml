@@ -469,7 +469,8 @@ paths:
                 properties:
                   mode: { type: string, enum: [traceql, unavailable] }
                   note: { type: string }
-                  errors: { type: number }
+                  errors: { type: number, description: Errors in the window, every group together. }
+                  groupCount: { type: integer, description: Groups in the window; groups lists the 50 largest. }
                   bucketMs: { type: integer }
                   lookbackFrom: { type: integer, description: Unix ms where first seen starts looking. }
                   incomplete: { type: array, items: { type: string } }
@@ -690,16 +691,16 @@ paths:
         - { $ref: "#/components/parameters/to" }
         - name: version
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 4096 }
           description: Facet - restrict to a browser app version.
         - name: browser
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 4096 }
           description: Facet - restrict to a browser.
         - name: page
           in: query
-          schema: { type: string }
-          description: Facet - restrict to a page URL.
+          schema: { type: string, maxLength: 4096 }
+          description: Facet - restrict to a page URL, query string included.
       responses:
         "200":
           description: Issue list.
@@ -2916,6 +2917,10 @@ components:
         sessionsWindowSeconds: { type: integer }
         sessionsUnavailable: { type: boolean }
         unavailable: { type: boolean }
+        incomplete:
+          type: array
+          items: { type: string }
+          description: Server-log shapes whose query failed; their issues are missing. Such a list is not cached.
     Issue:
       allOf:
         - $ref: "#/components/schemas/ExceptionGroup"

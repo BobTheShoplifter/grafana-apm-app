@@ -52,12 +52,15 @@ const nodeTaintKeys = `ToBeDeletedByClusterAutoscaler|node\\.kubernetes\\.io/(no
 const nodeRecoveryKeys = `node\\.kubernetes\\.io/(not-ready|unreachable)`
 
 // podNamePattern matches the pods of a service's workload: <name>-<template hash>-<id> for a
-// Deployment or Rollout, <name>-<ordinal> for a StatefulSet. Matches every pod without one.
+// Deployment or Rollout, <name>-<ordinal> for a StatefulSet, <name>-<id> for a Job (and
+// <name>-<minutes>-<id> for a CronJob's). Matches every pod without one. The generated parts use
+// Kubernetes' alphabet, so a sibling's pods (StatefulSet api-redis: api-redis-0) are not the
+// service's (api).
 func podNamePattern(service string) string {
 	if service == "" {
 		return ".+"
 	}
-	return promRegexLiteral(service) + "-[a-z0-9]+(-[a-z0-9]+)?"
+	return promRegexLiteral(service) + "-" + k8sPodSuffix
 }
 
 // legBuilder writes the legs of one change query.

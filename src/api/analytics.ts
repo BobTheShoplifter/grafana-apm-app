@@ -219,7 +219,10 @@ export interface ErrorTrackingResponse {
   mode: 'traceql' | 'unavailable';
   note?: string;
   groups: ErrorTrackingGroup[];
+  /** Errors in the window, every group together. */
   errors: number;
+  /** Groups in the window; `groups` lists the largest of them. */
+  groupCount?: number;
   bucketMs: number;
   lookbackFrom: number;
   deploy?: ErrorDeploy;

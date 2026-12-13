@@ -96,6 +96,25 @@ describe('ErrorTracking', () => {
     expect(screen.getAllByRole('row')).toHaveLength(15);
   });
 
+  it('counts every group in the window, not only the ones listed', async () => {
+    mockGetServiceErrors.mockResolvedValue(
+      response(
+        Array.from({ length: 14 }, (_, i) => group(i)),
+        { errors: 160, groupCount: 80 }
+      )
+    );
+    renderErrors();
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          (_, el) =>
+            el?.tagName === 'P' && /^160 errors in 80 groups \(the 14 largest listed\)/.test(el.textContent ?? '')
+        )
+      ).toBeInTheDocument()
+    );
+  });
+
   it('says when nothing failed, when a deploy is older and when details are missing', async () => {
     mockGetServiceErrors.mockResolvedValue(
       response([], { deploy: { version: 'v2', at: 0 }, incomplete: ['first seen before the window'] })

@@ -235,9 +235,9 @@ func pickEventJob(jobs []string) string {
 var eventStreamAnswers = newChangeMemo[*k8sEventStream]()
 
 // detectEventStream finds the Kubernetes event stream in Loki and how it is labelled, kept for a
-// while per datasource. nil when there is none (or Loki did not answer).
+// while per datasource and org. nil when there is none (or Loki did not answer).
 func (a *App) detectEventStream(ctx context.Context, l *lokiSource) *k8sEventStream {
-	s, err := eventStreamAnswers.do(ctx, l.base, changeDetectKeep, func() (*k8sEventStream, error) {
+	s, err := eventStreamAnswers.do(ctx, lokiIdentity(l), changeDetectKeep, func() (*k8sEventStream, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		now := time.Now()
@@ -307,18 +307,31 @@ func parseLokiStreams(body []byte) ([]lokiStream, error) {
 	return streams, nil
 }
 
-// k8sGenerated is the alphabet of the generated parts of Kubernetes names (template hashes, pod ids).
-const k8sGenerated = "[a-z0-9]+"
+// The parts Kubernetes adds to a workload's name. A template hash and a pod's id are drawn from
+// its own alphabet, without vowels or 0, 1 and 3, so a word ("redis", "worker") is not one.
+const (
+	// k8sGenerated is one character of that alphabet.
+	k8sGenerated = "[bcdfghjklmnpqrstvwxz2456789]"
+	// k8sOwnerPart is what a workload adds for its ReplicaSets (the template hash), a CronJob for
+	// its Jobs (the scheduled minute) and a StatefulSet for its pods (the ordinal).
+	k8sOwnerPart = "[bcdfghjklmnpqrstvwxz0-9]{1,10}"
+	// k8sPodSuffix is what follows "<workload>-" in a pod's name: the ordinal, or the pod's id
+	// after the owner's part. A name over 58 characters is cut before the id is added, which can
+	// leave the id run into a cut hash.
+	k8sPodSuffix = "(" + k8sOwnerPart + "|(" + k8sOwnerPart + "-)?" + k8sGenerated + "{5,15})"
+)
 
 // eventObjectPattern matches the names of a service's objects in its events: the workload and its
-// autoscaler (named after it, or keda-hpa-<name>), its ReplicaSets and pods. RE2, anchored by
-// LogQL. Empty for a namespace target.
+// autoscaler (named after it, or keda-hpa-<name>), its ReplicaSets (and a CronJob's Jobs) and its
+// pods, but not a sibling's (api-redis, api-redis-0 for api). A sibling named from Kubernetes'
+// alphabet alone (api-db) still reads as a ReplicaSet of the service. RE2, anchored by LogQL.
+// Empty for a namespace target.
 func eventObjectPattern(service string) string {
 	if service == "" {
 		return ""
 	}
 	s := regexp.QuoteMeta(service)
-	return fmt.Sprintf(`%s|keda-hpa-%s|%s-%s|%s-%s-%s`, s, s, s, k8sGenerated, s, k8sGenerated, k8sGenerated)
+	return fmt.Sprintf(`%s|keda-hpa-%s|%s-%s`, s, s, s, k8sPodSuffix)
 }
 
 // warningEventsQuery builds the LogQL for t's Warning events.

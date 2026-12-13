@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,7 +66,7 @@ func TestWorkloadChangeLegsForAService(t *testing.T) {
 	q := joinLegs(a.workloadChangeLegs(changeTarget{namespace: "shop", service: "checkout"}, time.Minute, allChangeMetrics(a)))
 	for _, want := range []string{
 		`kube_pod_container_status_restarts_total{container="checkout", namespace="shop"}[60s] offset 60s`,
-		`pod=~"checkout-[a-z0-9]+(-[a-z0-9]+)?"`,
+		`pod=~"checkout-` + k8sPodSuffix + `"`,
 		`scaletargetref_name="checkout"`,
 		`rollout_phase{exported_namespace="shop", name="checkout"}[60s]`,
 		`rollout_phase{namespace="shop", name="checkout"}[60s]`,
@@ -375,7 +376,7 @@ func TestWarningEventsQuery(t *testing.T) {
 	for _, want := range []string{
 		`{job="kubernetes-events", namespace="shop", ` + a.otelCfg.Labels.DeploymentEnv + `="prod"}`,
 		"|= `type=Warning` | logfmt | type=\"Warning\"",
-		"| name=~`web\\.app|keda-hpa-web\\.app|web\\.app-[a-z0-9]+|web\\.app-[a-z0-9]+-[a-z0-9]+`",
+		"| name=~`web\\.app|keda-hpa-web\\.app|web\\.app-" + k8sPodSuffix + "`",
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("query lacks %q:\n%s", want, q)
@@ -385,6 +386,42 @@ func TestWarningEventsQuery(t *testing.T) {
 	q = a.warningEventsQuery(s, changeTarget{namespace: "shop"}, "prod")
 	if !strings.Contains(q, "| json") || !strings.Contains(q, "| namespace=`shop`") || strings.Contains(q, "name=~") || strings.Contains(q, "prod") {
 		t.Errorf("JSON stream without labels, whole namespace:\n%s", q)
+	}
+}
+
+// A service's pods and objects are told from a sibling's by the parts Kubernetes generates: the
+// StatefulSet checkout-redis (pods checkout-redis-0) or the Job checkout-migrate are not checkout's.
+func TestServiceObjectPatternsSkipSiblings(t *testing.T) {
+	pods := regexp.MustCompile("^(?:" + podNamePattern("checkout") + ")$")
+	objects := regexp.MustCompile("^(?:" + eventObjectPattern("checkout") + ")$")
+	long := strings.Repeat("c", 50)
+	longPods := regexp.MustCompile("^(?:" + podNamePattern(long) + ")$")
+	for _, name := range []string{
+		"checkout-5f7b9c8d64-x2k4p", // Deployment or Rollout
+		"checkout-0", "checkout-12", // StatefulSet
+		"checkout-x7k2p",          // Job
+		"checkout-29421840-x7k2p", // a CronJob's Job
+	} {
+		if !pods.MatchString(name) || !objects.MatchString(name) {
+			t.Errorf("%s is the service's pod", name)
+		}
+	}
+	// Over 58 characters the ReplicaSet's name is cut before the pod's id is added.
+	if name := long + "-5f7b9c8" + "x2k4p"; !longPods.MatchString(name) {
+		t.Errorf("%s is the service's pod", name)
+	}
+	for _, name := range []string{"checkout", "checkout-5f7b9c8d64", "keda-hpa-checkout", "checkout-29421840"} {
+		if !objects.MatchString(name) {
+			t.Errorf("%s is the service's object", name)
+		}
+	}
+	for _, name := range []string{
+		"checkout-redis-0", "checkout-redis", "checkout-worker-5f7b9c8d64-x2k4p", "checkout-worker-x7k2p",
+		"checkout-migrate-x7k2p", "checkout-api-0",
+	} {
+		if pods.MatchString(name) || objects.MatchString(name) {
+			t.Errorf("%s is a sibling's, not the service's", name)
+		}
 	}
 }
 
@@ -495,6 +532,37 @@ func TestFinishChanges(t *testing.T) {
 	got := finishChanges(all, time.Unix(500, 0), time.Unix(100_000, 0))
 	if len(got) != changeMaxEvents || got[0].Time != 1010 || got[len(got)-1].Time != int64(1000+changeMaxEvents+9) {
 		t.Errorf("kept %d, first %d", len(got), got[0].Time)
+	}
+}
+
+// A 24h window ending now, 7 minutes past a 10-minute boundary: the query's last point is 3
+// minutes after to, and a scale-up seen there happened in the window's last 7 minutes. It is kept,
+// at to, with the part of the step inside the window; an exact change after to is not.
+func TestFinishChangesKeepsTheLastPartialStep(t *testing.T) {
+	a := newTimelineApp()
+	to := time.Unix(1_765_539_600+7*60, 0) // 1_765_539_600 is on the 10-minute grid
+	from := to.Add(-24 * time.Hour)
+	step := changeEventStep(from, to)
+	start, end := alignRange(from, to, step)
+	if !end.After(to) {
+		t.Fatalf("end %v is not past to %v", end, to)
+	}
+	lbl := map[string]string{"horizontalpodautoscaler": "checkout", "scaletargetref_name": "checkout"}
+	s := changeSeries{
+		legScaledTo:   {series(lbl, [2]float64{float64(end.Unix()), 6})},
+		legScaledFrom: {series(lbl, [2]float64{float64(end.Unix()), 3})},
+	}
+	evs := a.workloadChanges(changeTarget{namespace: "shop", service: "checkout"}, s, step, start.Unix())
+	if len(evs) != 1 {
+		t.Fatalf("changes = %+v", evs)
+	}
+	evs = append(evs, ChangeEvent{Time: to.Unix() + 60, Kind: changeKindEvent, Title: "after the window"})
+	got := finishChanges(evs, from, to)
+	if len(got) != 1 || got[0].Kind != changeKindScaling {
+		t.Fatalf("kept = %+v, want the scale-up only", got)
+	}
+	if got[0].Time != to.Unix() || got[0].Approx != 7*60 {
+		t.Errorf("scale-up at %d within %ds, want at to (%d) within the window's last 420s", got[0].Time, got[0].Approx, to.Unix())
 	}
 }
 

@@ -116,6 +116,8 @@ type ErrorTrackingResponse struct {
 	Groups []ErrorTrackingGroup `json:"groups"`
 	// Errors is the number of errors in the window, all groups together.
 	Errors float64 `json:"errors"`
+	// GroupCount is the number of groups in the window; Groups lists the largest of them.
+	GroupCount int `json:"groupCount"`
 	// BucketMs is the width of a trend bucket.
 	BucketMs int64 `json:"bucketMs"`
 	// LookbackFrom is where first seen starts looking (unix ms).
@@ -288,9 +290,7 @@ func (a *App) queryServiceErrors(ctx context.Context, api *tempoAPI, scope, name
 		a.searchMissingExamples(ctx, api, namespace, service, groups, from, to, logger)
 	}
 	resp.Groups = finishErrorGroups(groups)
-	for _, g := range resp.Groups {
-		resp.Errors += g.Count
-	}
+	resp.Errors, resp.GroupCount = errorTotals(groups)
 	if len(resp.Incomplete) > 0 {
 		resp.Note = "Tempo did not answer for: " + strings.Join(resp.Incomplete, ", ")
 	}
@@ -304,7 +304,10 @@ func ceilTime(t time.Time, d time.Duration) time.Time {
 	return t
 }
 
-// cachedErrorHistory runs the lookback query, cached per service and lookback end.
+// cachedErrorHistory runs the lookback query, cached per service and lookback end. The history
+// starts where Tempo was asked from: metricsRange moves a lookback as long as Tempo's limit
+// forward (clampTempoRange), and a group in the first bucket Tempo answers for was there when
+// the history starts (FirstSeenBeyond, "or earlier").
 func cachedErrorHistory(ctx context.Context, api *tempoAPI, scope, query string, from, to time.Time) (*errorHistory, error) {
 	key := cacheKey("errhistory", scope, query, roundedUnix(to))
 	if _, failed := errorHistoryMisses.get(key); failed {
@@ -316,7 +319,7 @@ func cachedErrorHistory(ctx context.Context, api *tempoAPI, scope, query string,
 			errorHistoryMisses.set(key, []byte("1"))
 			return nil, err
 		}
-		return buildErrorHistory(series, from, errorHistoryStep), nil
+		return buildErrorHistory(series, clampTempoRange(from, to, errorHistoryStep), errorHistoryStep), nil
 	})
 	if err != nil {
 		return nil, err
@@ -434,7 +437,9 @@ type errorGroupAcc struct {
 	firstEnd int64
 	stepMs   int64
 	lastEnd  int64
-	versions map[string]bool
+	// versions maps each version the group was thrown on to the end of its first bucket with
+	// that version in the window.
+	versions map[string]int64
 	// Where the error is most often recorded (a stack group can span several span names).
 	whereCount map[string]float64
 	stackCount float64
@@ -483,6 +488,7 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 			continue // only outside the window
 		}
 		var count float64
+		var seriesFirst int64
 		acc := groups[id.fp]
 		for _, p := range se.Points {
 			v := finite(p.Value)
@@ -496,6 +502,9 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 			}
 			acc.g.Buckets[idx] += v
 			count += v
+			if seriesFirst == 0 || p.TimeMs < seriesFirst {
+				seriesFirst = p.TimeMs
+			}
 			if acc.firstEnd == 0 || p.TimeMs < acc.firstEnd {
 				acc.firstEnd = p.TimeMs
 			}
@@ -512,7 +521,9 @@ func groupErrorSeries(series, totals []tmSeries, from, to time.Time, step time.D
 		acc.g.Count += count
 		acc.whereCount[id.where] += count
 		if ver := se.Labels["resource.service.version"]; ver != "" {
-			acc.versions[ver] = true
+			if cur, seen := acc.versions[ver]; !seen || seriesFirst < cur {
+				acc.versions[ver] = seriesFirst
+			}
 		}
 		// The busiest stack variant names the frames and the message. A series is one variant on
 		// one version, so its lines are that version's code.
@@ -541,7 +552,7 @@ func newErrorGroupAcc(id errorIdentity, buckets int, stepMs int64) *errorGroupAc
 		},
 		rawType:    id.exType,
 		stepMs:     stepMs,
-		versions:   map[string]bool{},
+		versions:   map[string]int64{},
 		whereCount: map[string]float64{},
 		endpoints:  map[string]int{},
 		codes:      map[string]int{},
@@ -591,7 +602,9 @@ func applyErrorHistory(groups map[string]*errorGroupAcc, h *errorHistory) {
 
 // latestDeploy is the version serving at the end and when it started. A version the error
 // query saw that the (cached) timeline does not know yet is newer still: it started in the
-// window.
+// window, at the first error bucket that version shows up in (not the group's: a group thrown
+// on the old version all along is thrown on the new one only since it serves). Of several such
+// versions, the one that showed up last is the newest.
 func latestDeploy(t *errVersionTimeline, groups map[string]*errorGroupAcc, stepMs int64) *ErrorDeploy {
 	if t == nil {
 		return nil
@@ -624,13 +637,19 @@ func latestDeploy(t *errVersionTimeline, groups map[string]*errorGroupAcc, stepM
 		}
 	}
 	// Newer than the timeline: the first error bucket that version shows up in.
+	freshStart := map[string]int64{}
+	for _, acc := range groups {
+		for v, firstEnd := range acc.versions {
+			if cur, seen := freshStart[v]; !known[v] && (!seen || firstEnd-stepMs < cur) {
+				freshStart[v] = firstEnd - stepMs
+			}
+		}
+	}
 	var fresh string
 	var freshAt int64
-	for _, acc := range groups {
-		for v := range acc.versions {
-			if !known[v] && (freshAt == 0 || acc.firstEnd-stepMs < freshAt) {
-				fresh, freshAt = v, acc.firstEnd-stepMs
-			}
+	for v, at := range freshStart {
+		if fresh == "" || at > freshAt || (at == freshAt && v > fresh) {
+			fresh, freshAt = v, at
 		}
 	}
 	if fresh != "" {
@@ -812,6 +831,23 @@ func (a *App) searchMissingExamples(ctx context.Context, api *tempoAPI, namespac
 // spanKinds are the values span:kind takes, safe to put in a query unquoted.
 var spanKinds = map[string]bool{"server": true, "client": true, "producer": true, "consumer": true, "internal": true}
 
+// explainedOnly is a failed-request group whose sampled requests all held an exception: those
+// errors are that exception's group, so it is not a group of its own.
+func (acc *errorGroupAcc) explainedOnly() bool { return acc.explained > 0 && acc.unexplained == 0 }
+
+// errorTotals counts the errors and groups in the window, every group and not only the
+// errorGroupsMax listed. Pure.
+func errorTotals(groups map[string]*errorGroupAcc) (total float64, count int) {
+	for _, acc := range groups {
+		if acc.explainedOnly() {
+			continue
+		}
+		total += acc.g.Count
+		count++
+	}
+	return total, count
+}
+
 func topErrorGroups(groups map[string]*errorGroupAcc, n int) []*errorGroupAcc {
 	out := make([]*errorGroupAcc, 0, len(groups))
 	for _, acc := range groups {
@@ -844,7 +880,7 @@ func finishErrorGroups(groups map[string]*errorGroupAcc) []ErrorTrackingGroup {
 	accs := topErrorGroups(groups, errorGroupsMax)
 	out := make([]ErrorTrackingGroup, 0, len(accs))
 	for _, acc := range accs {
-		if acc.explained > 0 && acc.unexplained == 0 {
+		if acc.explainedOnly() {
 			continue
 		}
 		g := acc.g
