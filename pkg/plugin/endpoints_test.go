@@ -319,3 +319,87 @@ func TestSafeFloat(t *testing.T) {
 		})
 	}
 }
+
+// A group is named in Incomplete only when something on screen is unknown: its rows, when the
+// rate query that defines them failed, or columns of the rows it has. An HTTP-only service
+// whose gRPC p99 got a 429 (common: the Backend tab sends ~30 instant queries at once) has no
+// gRPC calls, not unknown ones, and showed an empty gRPC section with "?".
+func TestEndpointGroupsAreIncompleteOnlyWhenSomethingIsUnknown(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	const (
+		grpcCalls = `rpc_service!="", span_kind="SPAN_KIND_CLIENT"`
+		inbound   = `span_kind="SPAN_KIND_SERVER"`
+	)
+	isP99 := func(q string) bool { return strings.HasPrefix(q, "histogram_quantile(0.99") }
+	isRate := func(q string) bool {
+		return strings.HasPrefix(q, "sum by") && !strings.Contains(q, "STATUS_CODE_ERROR")
+	}
+	cases := []struct {
+		name string
+		fail func(q string) bool
+		want string
+	}{
+		{"an empty group's p99 failed", func(q string) bool { return strings.Contains(q, grpcCalls) && isP99(q) }, ""},
+		{"an empty group's rate failed", func(q string) bool { return strings.Contains(q, grpcCalls) && isRate(q) }, "grpc"},
+		{"a group with rows lost its p99", func(q string) bool { return strings.Contains(q, inbound) && isP99(q) }, "http"},
+		{"a group with rows lost its gRPC marker", func(q string) bool {
+			return strings.Contains(q, inbound+`, rpc_service!=""`)
+		}, "http"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// One inbound HTTP endpoint; every other group, and the gRPC marker, has no rows.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.FormValue("query")
+				if tc.fail(q) {
+					http.Error(w, `{"status":"error","error":"too many outstanding requests"}`, http.StatusTooManyRequests)
+					return
+				}
+				results := []queries.PromResult{}
+				if strings.Contains(q, inbound) && !strings.Contains(q, `rpc_service!=""`) {
+					results = append(results, queries.PromResult{Metric: fakeLabels("span_name", "GET /a"), Value: queries.NewPromValue(float64(now.Unix()), "0.5")})
+				}
+				_ = json.NewEncoder(w).Encode(queries.PromResponse{Status: "success", Data: queries.PromData{ResultType: "vector", Result: results}})
+			}))
+			defer srv.Close()
+
+			app := newTestApp(t, srv.URL, defaultCaps())
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/services/shop/checkout/endpoints?from=%d&to=%d", now.Add(-time.Hour).Unix(), now.Unix()), nil)
+			req.SetPathValue("namespace", "shop")
+			req.SetPathValue("service", "checkout")
+			w := httptest.NewRecorder()
+			app.handleEndpoints(w, req)
+			var groups queries.EndpointGroups
+			if err := json.Unmarshal(w.Body.Bytes(), &groups); err != nil {
+				t.Fatal(err)
+			}
+			if len(groups.HTTP) != 1 || len(groups.GRPC) != 0 {
+				t.Fatalf("http = %+v, grpc = %+v", groups.HTTP, groups.GRPC)
+			}
+			if got := strings.Join(groups.Incomplete, ","); got != tc.want {
+				t.Errorf("incomplete = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEndpointGroupIncomplete(t *testing.T) {
+	cases := []struct {
+		failed []string
+		rows   int
+		want   bool
+	}{
+		{nil, 3, false},
+		{[]string{"rate"}, 0, true},
+		{[]string{"p50", "rate"}, 2, true},
+		{[]string{"error", "p95", "p99"}, 0, false},
+		{[]string{"grpc"}, 0, false},
+		{[]string{"p99"}, 1, true},
+		{[]string{"grpc"}, 4, true},
+	}
+	for _, tc := range cases {
+		if got := endpointGroupIncomplete(tc.failed, tc.rows); got != tc.want {
+			t.Errorf("endpointGroupIncomplete(%v, %d) = %v, want %v", tc.failed, tc.rows, got, tc.want)
+		}
+	}
+}

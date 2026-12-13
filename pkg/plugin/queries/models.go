@@ -315,8 +315,10 @@ type EndpointGroups struct {
 	Internal     []EndpointSummary `json:"internal"`
 	Client       []EndpointSummary `json:"client"`
 	DurationUnit string            `json:"durationUnit"`
-	// Incomplete names the groups some of whose queries the metrics store did not answer:
-	// their numbers may read 0 but are unknown. Empty when everything answered.
+	// Incomplete names the groups some of whose queries the metrics store did not answer, where
+	// that leaves something unknown: their numbers may read 0 but are unknown. An empty group is
+	// named only when its rate query, which defines the rows, failed: its endpoints are unknown,
+	// not absent. Empty when nothing is missing.
 	Incomplete []string `json:"incomplete,omitempty"`
 }
 

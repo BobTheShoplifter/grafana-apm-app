@@ -62,7 +62,8 @@ func (a *App) handleEndpoints(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// endpointsAnswer is the endpoints payload: one with failed queries is served but not cached.
+// endpointsAnswer is the endpoints payload: one with something unknown (Incomplete) is served but
+// not cached. A query that failed on an empty group leaves nothing unknown, so that one is kept.
 type endpointsAnswer struct{ queries.EndpointGroups }
 
 func (r endpointsAnswer) uncacheable() bool { return len(r.Incomplete) > 0 }
@@ -189,9 +190,9 @@ func (a *App) queryEndpoints(
 	}
 
 	type categoryResult struct {
-		name      string
-		endpoints []queries.EndpointSummary
-		failed    bool
+		name       string
+		endpoints  []queries.EndpointSummary
+		failedJobs []string
 	}
 
 	var wg sync.WaitGroup
@@ -201,8 +202,8 @@ func (a *App) queryEndpoints(
 		wg.Add(1)
 		go func(c endpointCategory) {
 			defer wg.Done()
-			eps, failed := a.queryEndpointCategory(ctx, logger, c, callsMetric, durationBucket, rangeStr, durationUnit, to)
-			ch <- categoryResult{name: c.name, endpoints: eps, failed: failed}
+			eps, failedJobs := a.queryEndpointCategory(ctx, logger, c, callsMetric, durationBucket, rangeStr, durationUnit, to)
+			ch <- categoryResult{name: c.name, endpoints: eps, failedJobs: failedJobs}
 		}(cat)
 	}
 
@@ -212,27 +213,40 @@ func (a *App) queryEndpoints(
 	}()
 
 	for r := range ch {
-		if r.failed {
+		eps := r.endpoints
+		if r.name == "http" || r.name == "client" {
+			eps = filterNoisyEndpoints(eps)
+		}
+		if endpointGroupIncomplete(r.failedJobs, len(eps)) {
 			groups.Incomplete = append(groups.Incomplete, r.name)
 		}
 		switch r.name {
 		case "http":
-			groups.HTTP = filterNoisyEndpoints(r.endpoints)
+			groups.HTTP = eps
 		case "grpc":
-			groups.GRPC = r.endpoints
+			groups.GRPC = eps
 		case "database":
-			groups.Database = r.endpoints
+			groups.Database = eps
 		case "messaging":
-			groups.Messaging = r.endpoints
+			groups.Messaging = eps
 		case "internal":
-			groups.Internal = r.endpoints
+			groups.Internal = eps
 		case "client":
-			groups.Client = filterNoisyEndpoints(r.endpoints)
+			groups.Client = eps
 		}
 	}
 	sort.Strings(groups.Incomplete)
 
 	return groups
+}
+
+// endpointGroupIncomplete reports whether a group's failed queries (failedJobs) leave something
+// on screen unknown, so EndpointGroups.Incomplete names it: its rows, when the rate query that
+// defines them failed, or columns of the rows it has (rows: how many it shows). An error,
+// latency or gRPC-marker query that fails on a group with no rows leaves nothing missing: an
+// HTTP-only service whose gRPC p99 got a 429 has no gRPC calls, not unknown ones.
+func endpointGroupIncomplete(failedJobs []string, rows int) bool {
+	return containsString(failedJobs, "rate") || (len(failedJobs) > 0 && rows > 0)
 }
 
 // endpointCategory is one group of the endpoints response: the spans its filter matches, one
@@ -252,7 +266,7 @@ func (a *App) queryEndpointCategory(
 	c endpointCategory,
 	callsMetric, durationBucket, rangeStr, durationUnit string,
 	at time.Time,
-) (eps []queries.EndpointSummary, failed bool) {
+) (eps []queries.EndpointSummary, failedJobs []string) {
 	filter, groupBy, keyExtract := c.filter, c.groupBy, c.keyExtract
 	rateQ := otelconfig.Rate(callsMetric, filter, groupBy, rangeStr)
 	errorQ := otelconfig.Rate(callsMetric, a.otelCfg.ErrorFilter(filter), groupBy, rangeStr)
@@ -330,7 +344,7 @@ func (a *App) queryEndpointCategory(
 	for _, ep := range epsMap {
 		eps = append(eps, *ep)
 	}
-	return eps, len(failedJobs) > 0
+	return eps, failedJobs
 }
 
 // noisyPathSegments are framework-generated route segments that clutter the

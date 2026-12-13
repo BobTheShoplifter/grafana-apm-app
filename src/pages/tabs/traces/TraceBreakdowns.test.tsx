@@ -229,6 +229,17 @@ describe('TraceBreakdowns columns whose query got no answer', () => {
     expect(screen.queryByRole('table', { name: 'Span breakdown' })).not.toBeInTheDocument();
   });
 
+  it('shows the normal empty state when only latency columns got no answer and there are no rows', async () => {
+    getTraceBreakdown.mockResolvedValue({ ...RESPONSE, mode: 'spanmetrics', rows: [], incomplete: ['p95', 'p99'] });
+    renderPanel();
+    await waitFor(() => expect(getTraceBreakdown).toHaveBeenCalled());
+    openPanel();
+
+    // The Rate query, which finds the rows, answered: there are none, not unknown ones.
+    expect(await screen.findByText('No spans for this dimension in the selected time range.')).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+
   it('says nothing when every column answered', async () => {
     getTraceBreakdown.mockResolvedValue(RESPONSE);
     renderPanel();

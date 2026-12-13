@@ -179,6 +179,39 @@ describe('DependenciesTab', () => {
     ).toBeInTheDocument();
   });
 
+  it('leaves out an empty section when only its column queries got no answer', () => {
+    renderWithRouter(
+      <DependenciesTab
+        service="my-service"
+        callers={[]}
+        callersIncomplete={['inP95', 'smInErr']}
+        dependencies={mockDeps}
+        onNavigateService={noop}
+      />
+    );
+
+    // No callers came back and the queries that find them answered: there are none.
+    expect(screen.queryByText(/Callers/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Dependencies \(2\)/)).toBeInTheDocument();
+  });
+
+  it('shows the normal empty state when only column queries got no answer on empty lists', () => {
+    renderWithRouter(
+      <DependenciesTab
+        service="my-service"
+        callers={[]}
+        callersIncomplete={['inP95']}
+        dependencies={[]}
+        depsIncomplete={['p95', 'error']}
+        onNavigateService={noop}
+      />
+    );
+
+    expect(screen.getByText('No callers or dependencies detected')).toBeInTheDocument();
+    expect(screen.queryByText(/No answer for/)).not.toBeInTheDocument();
+  });
+
   it('says nothing when only outbound connection queries failed (they feed nothing here)', () => {
     renderWithRouter(
       <DependenciesTab

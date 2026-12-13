@@ -11,7 +11,13 @@ import { QueueRow } from '../../api/queues';
 import { LoadWhenVisible } from '../../components/LoadWhenVisible';
 import { ServiceQueues } from './ServiceQueues';
 import { MissingNote } from '../endpoint/Section';
-import { CALLER_QUERIES, DEPENDENCY_QUERIES, missingParts } from '../../utils/incomplete';
+import {
+  CALLER_QUERIES,
+  CALLER_ROW_QUERIES,
+  DEPENDENCY_QUERIES,
+  DEPENDENCY_ROW_QUERIES,
+  missingListParts,
+} from '../../utils/incomplete';
 
 interface DependenciesTabProps {
   service: string;
@@ -56,9 +62,10 @@ export function DependenciesTab({
   const loading = callersLoading || depsLoading;
 
   const depGroups = useMemo(() => groupDependencies(depList), [depList]);
-  // Parts whose query got no answer: their rows are missing or their numbers read 0.
-  const callersMissing = missingParts(callersIncomplete, CALLER_QUERIES);
-  const depsMissing = missingParts(depsIncomplete, DEPENDENCY_QUERIES);
+  // Parts whose query got no answer: their rows are missing or their numbers read 0. On an empty
+  // list only a failed rows query counts: a failed P95 or error rate leaves it empty, not unknown.
+  const callersMissing = missingListParts(callersIncomplete, CALLER_QUERIES, CALLER_ROW_QUERIES, callerList.length);
+  const depsMissing = missingListParts(depsIncomplete, DEPENDENCY_QUERIES, DEPENDENCY_ROW_QUERIES, depList.length);
   const showCallers = callerList.length > 0 || callersMissing.length > 0;
   const showDeps = depGroups.length > 0 || depsMissing.length > 0;
 

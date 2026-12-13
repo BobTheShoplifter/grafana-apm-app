@@ -14,7 +14,7 @@ import { useFetch } from '../utils/useFetch';
 import { useConfiguredEnvironments } from '../utils/datasources';
 import { useSearchParams } from 'react-router-dom';
 import { MissingNote } from './endpoint/Section';
-import { DEPENDENCY_QUERIES, missingParts } from '../utils/incomplete';
+import { DEPENDENCY_QUERIES, DEPENDENCY_ROW_QUERIES, missingListParts } from '../utils/incomplete';
 
 function Dependencies() {
   const styles = useStyles2(getStyles);
@@ -57,8 +57,9 @@ function Dependencies() {
     [fromMs, toMs, envFilter]
   );
   const deps = useMemo(() => depsResp?.dependencies ?? [], [depsResp]);
-  // Parts whose query got no answer: their dependencies are missing or their numbers read 0.
-  const missing = missingParts(depsResp?.incomplete, DEPENDENCY_QUERIES);
+  // Parts whose query got no answer: their dependencies are missing or their numbers read 0. On an
+  // empty list only a failed rows query counts: a failed P95 leaves "no dependencies" true.
+  const missing = missingListParts(depsResp?.incomplete, DEPENDENCY_QUERIES, DEPENDENCY_ROW_QUERIES, deps.length);
 
   // Auto-refresh. For relative ranges (now-1h), re-resolving the range updates
   // fromMs/toMs and the useFetch above refetches via its deps — without this

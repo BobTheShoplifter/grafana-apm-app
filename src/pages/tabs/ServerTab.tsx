@@ -93,7 +93,9 @@ export function ServerTab({
 
   const { endpoints, graphql } = data;
   const inboundTitle = inboundEndpointsTitle(endpoints.http);
-  // Groups some of whose queries got no answer: shown even when empty, with a note in them.
+  // Groups some of whose queries got no answer: shown even when empty, with a note in them. The
+  // backend names an empty group only when the query that defines its rows failed (its endpoints
+  // are unknown); a failed latency or error query on an empty group is not named, so it stays out.
   const missing = new Set(endpoints.incomplete ?? []);
 
   const hasHTTP = endpoints.http.length > 0 || missing.has('http');
@@ -287,7 +289,10 @@ function EndpointSection({
   icon: string;
   color: string;
   endpoints: EndpointSummary[];
-  /** Some of the group's queries got no answer (EndpointGroups.incomplete names it). */
+  /**
+   * Some of the group's queries got no answer (EndpointGroups.incomplete names it). With no
+   * endpoints, it was the one that defines the rows: they are unknown, not absent.
+   */
   incomplete?: boolean;
   durationUnit: string;
   renderName: (ep: EndpointSummary) => React.ReactNode;
