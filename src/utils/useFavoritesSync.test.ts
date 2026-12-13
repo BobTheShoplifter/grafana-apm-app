@@ -7,9 +7,14 @@ jest.mock('@grafana/data', () => ({
   usePluginContext: () => mockPluginContext,
 }));
 
-// --- Mock @grafana/runtime (UserStorage) ---
+// --- Mock @grafana/runtime (UserStorage, and the config the keepalive write reads) ---
 let mockUserStorage: PluginUserStorage | null = null;
 jest.mock('@grafana/runtime', () => ({
+  config: {
+    appSubUrl: '/grafana',
+    namespace: 'default',
+    bootData: { user: { isSignedIn: true, uid: 'user-1', id: 7, orgId: 3 } },
+  },
   UserStorage: class {
     constructor(_pluginId: string) {
       // Return the mock instance for test control
@@ -25,6 +30,7 @@ jest.mock('@grafana/runtime', () => ({
 
 // Import after mocks are set up (jest.mock is hoisted, but require is not)
 const { useFavoritesSync } = require('./useFavoritesSync');
+const { config: mockConfig } = require('@grafana/runtime');
 
 // Helper: flush microtasks + timers for async hydration
 async function flushAll(): Promise<void> {
@@ -140,11 +146,25 @@ describe('useFavoritesSync', () => {
 
   describe('a toggle still waiting for the debounce', () => {
     const { favoritesStore } = require('./favoritesStorage');
-    afterEach(() => favoritesStore.replaceAll(new Set()));
+    const realFetch = global.fetch;
+    let fetchMock: jest.Mock;
 
-    async function hydratedHook() {
+    beforeEach(() => {
+      fetchMock = jest.fn(() => Promise.resolve({ ok: true }));
+      global.fetch = fetchMock as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      favoritesStore.replaceAll(new Set());
+      global.fetch = realFetch;
+      mockConfig.bootData.user.isSignedIn = true;
+    });
+
+    async function hydratedHook(remote: string[] = ['shop/cart']) {
       mockPluginContext = { meta: { id: 'test-plugin' } };
-      remoteData['favorites'] = JSON.stringify(['shop/cart']);
+      if (remote.length > 0) {
+        remoteData['favorites'] = JSON.stringify(remote);
+      }
       const hook = renderHook(() => useFavoritesSync());
       await flushAll();
       (mockUserStorage!.setItem as jest.Mock).mockClear();
@@ -159,15 +179,61 @@ describe('useFavoritesSync', () => {
       hook.unmount();
       expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
       expect(JSON.parse(remoteData['favorites']).sort()).toEqual(['shop/cart', 'shop/checkout']);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('is written when the page is hidden (tab closed or reloaded)', async () => {
+    it('is sent with keepalive when the page is hidden (tab closed or reloaded)', async () => {
       const hook = await hydratedHook();
       window.dispatchEvent(new Event('pagehide'));
-      expect(JSON.parse(remoteData['favorites']).sort()).toEqual(['shop/cart', 'shop/checkout']);
+
+      // The request UserStorage would send, under the sub-path, one that outlives the page.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(
+        '/grafana/apis/userstorage.grafana.app/v0alpha1/namespaces/default/user-storage/test-plugin:user-1'
+      );
+      expect(init).toMatchObject({
+        method: 'PATCH',
+        keepalive: true,
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/merge-patch+json', 'X-Grafana-Org-Id': '3' },
+      });
+      const sent = JSON.parse(init.body).spec.data.favorites;
+      expect(JSON.parse(sent).sort()).toEqual(['shop/cart', 'shop/checkout']);
+      expect(mockUserStorage!.setItem).not.toHaveBeenCalled();
+
       // Nothing left to send on unmount.
       hook.unmount();
+      expect(mockUserStorage!.setItem).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('is written once more as usual when the page comes back from the back/forward cache', async () => {
+      const hook = await hydratedHook();
+      window.dispatchEvent(new Event('pagehide'));
+      // Restored from the cache: UserStorage's copy is brought up to date.
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
       expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(remoteData['favorites']).sort()).toEqual(['shop/cart', 'shop/checkout']);
+      hook.unmount();
+    });
+
+    it('is written as usual when the page is hidden before any remote storage is known', async () => {
+      // Nothing remote and nothing local to seed: a patch could not create the storage.
+      const hook = await hydratedHook([]);
+      window.dispatchEvent(new Event('pagehide'));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
+      hook.unmount();
+    });
+
+    it('is written as usual when no user is signed in (UserStorage keeps it locally)', async () => {
+      mockConfig.bootData.user.isSignedIn = false;
+      const hook = await hydratedHook();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockUserStorage!.setItem).toHaveBeenCalledTimes(1);
+      hook.unmount();
     });
   });
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { config } from '@grafana/runtime';
 import { LogsTab } from './LogsTab';
 import { otel } from '../../otelconfig';
 
@@ -171,6 +172,23 @@ describe('LogsTab pod filter', () => {
     const params = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string, 'http://localhost').searchParams;
     expect(params.get('start')).toBe('1000000000000');
     expect(params.get('end')).toBe('2000000000000');
+  });
+
+  it("asks for the pods under Grafana's sub-path", async () => {
+    const subUrl = config.appSubUrl;
+    config.appSubUrl = '/grafana';
+    try {
+      global.fetch = jest.fn(() =>
+        Promise.resolve({ json: () => Promise.resolve({ data: [] }) })
+      ) as unknown as typeof fetch;
+      renderTab();
+      await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+      expect((global.fetch as jest.Mock).mock.calls[0][0]).toMatch(
+        /^\/grafana\/api\/datasources\/proxy\/uid\/loki-uid\/loki\/api\/v1\/label\//
+      );
+    } finally {
+      config.appSubUrl = subUrl;
+    }
   });
 });
 

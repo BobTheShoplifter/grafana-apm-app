@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useStyles2, MultiCombobox, Input, Icon, Switch, Combobox, LinkButton } from '@grafana/ui';
 import { GrafanaTheme2 } from '@grafana/data';
+import { config } from '@grafana/runtime';
 import { css } from '@emotion/css';
 import { GraphDrawStyle, StackingMode } from '@grafana/schema';
 import {
@@ -94,9 +95,10 @@ export function LogsTab({
     const selector = encodeURIComponent(`{${serviceNameLabel}="${sanitizeLabelValue(service)}"${clusterMatcher}}`);
     // Loki takes nanoseconds; string concatenation keeps them exact.
     const window = `&start=${Math.floor(fromMs)}000000&end=${Math.floor(toMs)}000000`;
+    // A raw fetch, so it adds Grafana's sub-path itself (getBackendSrv would).
     const podsFor = (label: string): Promise<string[]> =>
       fetch(
-        `/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/label/${label}/values?query=${selector}${window}`,
+        `${config.appSubUrl ?? ''}/api/datasources/proxy/uid/${encodeURIComponent(logsUid)}/loki/api/v1/label/${label}/values?query=${selector}${window}`,
         { signal: controller.signal }
       )
         .then((r) => r.json())
