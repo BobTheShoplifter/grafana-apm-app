@@ -134,7 +134,7 @@ func TestNormalizeStatement_KeyValue(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"GET pdl::medFamilie:12345678901", "GET ?"},                                     // raw key dropped (PII)
+		{"GET pdl::medFamilie:12345678901", "GET ?"},                                      // raw key dropped (PII)
 		{"GET 415be5aa5916dd44f97110bfe7425eaa8ba180e32bf0d0c162e7dd2589ae07dc", "GET ?"}, // hashed key dropped
 		{"PING", "PING"},
 		{"set mykey myvalue", "SET ?"},
@@ -203,6 +203,11 @@ func TestNormalizeStatement_LiteralsThatLeaked(t *testing.T) {
 	}{
 		{"mysql", `UPDATE users SET bio = 'I\'m John Smith, secret' WHERE id = 5`, "UPDATE users SET bio = ? WHERE id = ?"},
 		{"mariadb", `SELECT id FROM t WHERE path = 'C:\\' AND owner = 'John Smith'`, "SELECT id FROM t WHERE path = ? AND owner = ?"},
+		// MySQL reads "..." as a string literal; backticks quote identifiers.
+		{"mysql", "SELECT `name` FROM users WHERE email = \"john@example.com\" AND note = \"say \\\"John Smith\\\"\"", "SELECT `name` FROM users WHERE email = ? AND note = ?"},
+		{"mysql", `SELECT a FROM t WHERE b = "John Smith`, "SELECT a FROM t WHERE b = ?"},
+		// Postgres reads "..." as an identifier, which stays.
+		{"postgresql", `SELECT "userId" FROM "Users" WHERE id = 7`, `SELECT "userId" FROM "Users" WHERE id = ?`},
 		{"mysql", long, "INSERT INTO notes (body) VALUES (?"},
 		{"postgresql", long, "INSERT INTO notes (body) VALUES (?"},
 		// Postgres reads a backslash as itself in a standard literal, and as an escape in E'...'.

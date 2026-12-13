@@ -42,8 +42,10 @@ var (
 	reSQLStringOrComment = regexp.MustCompile(`(?s)\b[Ee]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*|'.*|/\*.*`)
 	// The same for MySQL and MariaDB, where a backslash escapes the next character in every
 	// literal ('I\'m'): read with the standard grammar, that literal ends at \' and the rest of
-	// it stays in the statement.
-	reMySQLStringOrComment = regexp.MustCompile(`(?s)'(?:[^'\\]|\\.|'')*'|/\*.*?\*/|--[^\n]*|'.*|/\*.*`)
+	// it stays in the statement. A double-quoted "..." is a string literal there too (identifiers
+	// take backticks); under ANSI_QUOTES it is an identifier, which then reads as ? — a coarser
+	// group, never a leaked value.
+	reMySQLStringOrComment = regexp.MustCompile(`(?s)'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|/\*.*?\*/|--[^\n]*|'.*|".*|/\*.*`)
 	reHex                  = regexp.MustCompile(`\b0[xX][0-9a-fA-F]+\b`)
 	// Standalone numeric literals. Word boundaries keep digits that are part of
 	// an identifier (Hibernate aliases like `fd1_0`) untouched.
@@ -119,7 +121,7 @@ func backslashEscapes(system string) bool {
 // (re is reSQLStringOrComment or reMySQLStringOrComment).
 func stripLiteralsAndComments(re *regexp.Regexp, s string) string {
 	return re.ReplaceAllStringFunc(s, func(m string) string {
-		if strings.HasPrefix(m, "'") || strings.HasPrefix(m, "E'") || strings.HasPrefix(m, "e'") {
+		if strings.HasPrefix(m, "'") || strings.HasPrefix(m, `"`) || strings.HasPrefix(m, "E'") || strings.HasPrefix(m, "e'") {
 			return "?"
 		}
 		return " "
